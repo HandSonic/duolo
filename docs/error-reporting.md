@@ -20,7 +20,7 @@
 |---|---|---|
 | Rust panic | `errors::install` 装的 panic hook，桌面应用、命令行、`duolo serve` 都装 | 源码位置、每一帧的模块名和模块内偏移；panic 信息只有在源码里就是固定字符串时才记 |
 | 界面异常 | `app/src/lib/errorReport.ts`：`error`、`unhandledrejection`、`ErrorBoundary` | 错误类型、堆栈和组件栈里属于 Duolo 自己脚本的位置 |
-| 命令失败 | `app/src/lib/invoke.ts`：界面调用的命令返回错误时；`errors::failed` 用于后台 | 命令名、`UserError` 错误码；内部错误另记类别（`io.NotFound`），不记原文 |
+| 命令失败 | `app/src/lib/invoke.ts`：界面调用的命令返回错误时；`errors::failed` 用于后台 | 命令名、`UserError` 错误码；内部错误另记类别（`io.NotFound`），不记原文；主机没连上（`hostNotConnected`）不算命令失败，不记 |
 | 原生崩溃 | `duolo-app/src/crashes.rs`：下次启动时读系统写的崩溃报告（macOS 的 `.ips`、Windows 的 `Report.wer`） | 信号或异常码、每一帧的模块名和偏移（Windows 只有出错的那一个地址） |
 | 没有正常退出 | `duolo-app/src/uptime.rs` 发现上次没有正常退出，又找不到系统的崩溃报告（Linux 总是这样） | 只有这件事本身；断电、强制退出也算 |
 

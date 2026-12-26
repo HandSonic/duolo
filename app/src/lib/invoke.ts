@@ -3,6 +3,10 @@ import { invoke as call, type InvokeArgs } from "@tauri-apps/api/core";
 /** Commands whose failing is an answer, or that report failures themselves. */
 const UNRECORDED = new Set(["log", "ui_error", "command_failed"]);
 
+/** Not failures of the command: whatever is asked of a host that isn't connected gets this, every few seconds while a
+ *  task of its is shown. That the connection was lost is recorded where that happens. */
+const EXPECTED = new Set(["hostNotConnected"]);
+
 /** Runs a backend command. One that fails is recorded by its name and the kind of error, never what it was given or
  *  said (docs/error-reporting.md); a remote host's command under its own name. */
 export function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
@@ -10,6 +14,7 @@ export function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
   if (UNRECORDED.has(cmd)) return result;
   return result.catch((err: unknown) => {
     const { code, cause } = (err && typeof err === "object" ? err : {}) as { code?: unknown; cause?: unknown };
+    if (typeof code === "string" && EXPECTED.has(code)) throw err;
     // Tauri's own refusals (arguments that don't fit) are plain text.
     const method = cmd === "host_call" && (args as Record<string, unknown>).method;
     const failed = {
