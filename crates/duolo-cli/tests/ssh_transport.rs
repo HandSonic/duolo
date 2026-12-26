@@ -5,7 +5,7 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -56,23 +56,32 @@ impl Server {
             .collect();
         std::fs::write(at("authorized_keys"), allowed).unwrap();
         std::fs::set_permissions(at("authorized_keys"), std::fs::Permissions::from_mode(0o600)).unwrap();
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let config = format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {0}/host_ed25519\nHostKey {0}/host_ecdsa\n\
-             AuthorizedKeysFile {0}/authorized_keys\nPidFile none\nStrictModes no\nUsePAM no\n\
-             PasswordAuthentication no\nKbdInteractiveAuthentication no\n",
-            dir.path().display()
-        );
-        std::fs::write(at("sshd_config"), config).unwrap();
-        let log = std::fs::File::create(at("sshd.log")).unwrap();
-        let sshd = Command::new(SSHD).args(["-D", "-e", "-f"]).arg(at("sshd_config")).stderr(log).spawn().unwrap();
-        let server = Self { dir, port, sshd: Mutex::new(sshd) };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            assert!(Instant::now() < deadline, "sshd didn't start: {}", server.read("sshd.log"));
-            std::thread::sleep(Duration::from_millis(50));
+        // The port is free when it is chosen; another test's `sshd` may have it by the time this one starts. That one
+        // would answer too, so it goes by what this one says.
+        for _ in 0..10 {
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let config = format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {0}/host_ed25519\nHostKey {0}/host_ecdsa\n\
+                 AuthorizedKeysFile {0}/authorized_keys\nPidFile none\nStrictModes no\nUsePAM no\n\
+                 PasswordAuthentication no\nKbdInteractiveAuthentication no\n",
+                dir.path().display()
+            );
+            std::fs::write(at("sshd_config"), config).unwrap();
+            let log = std::fs::File::create(at("sshd.log")).unwrap();
+            let mut sshd =
+                Command::new(SSHD).args(["-D", "-e", "-f"]).arg(at("sshd_config")).stderr(log).spawn().unwrap();
+            let said = || std::fs::read_to_string(at("sshd.log")).unwrap_or_default();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !said().contains("Server listening on") && sshd.try_wait().unwrap().is_none() {
+                assert!(Instant::now() < deadline, "sshd didn't start: {}", said());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if sshd.try_wait().unwrap().is_none() {
+                return Some(Self { dir, port, sshd: Mutex::new(sshd) });
+            }
+            assert!(said().contains("in use"), "sshd didn't start: {}", said());
         }
-        Some(server)
+        panic!("no free port for sshd");
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -246,6 +255,33 @@ fn a_silent_server_doesnt_hold_up_the_list() {
     let said = String::from_utf8_lossy(&said);
     assert!(since.elapsed() < std::time::Duration::from_secs(25), "took {:?}: {said}", since.elapsed());
     assert_eq!(said.matches("timed out").count(), 2, "{said}");
+}
+
+/// `ssh` can lose its connection in the middle of an answer without a word: half of it must not pass for all.
+#[test]
+fn says_that_the_connection_ended_when_ssh_doesnt() {
+    let home = tempfile::tempdir().unwrap();
+    let at = |name: &str| home.path().join(name);
+    // Runs what it is given, then ends as `ssh` does when it fails.
+    std::fs::write(at("ssh"), "#!/bin/sh\nfor command; do :; done\nsh -c \"$command\"\nexit 255\n").unwrap();
+    std::fs::set_permissions(at("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launch = serde_json::json!({ "kind": "ssh", "target": "box", "mode": "system" });
+    let hosts = serde_json::json!({ "hosts": [{ "id": "ssh:box", "name": "box", "launch": launch }] });
+    std::fs::write(at("hosts.json"), hosts.to_string()).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(home.path().to_path_buf()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_duolo"))
+        .args(["rename", "ssh:box/1", "x"])
+        .env("PATH", path.unwrap())
+        .env("HOME", home.path())
+        .env("DUOLO_HOME", home.path())
+        .env("DUOLO_LANG", "en")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && said.contains("ssh:box"), "{output:?}");
 }
 
 /// A config that runs a command of its own at each login doesn't get in the way of Duolo's.
