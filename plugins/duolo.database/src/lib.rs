@@ -270,7 +270,11 @@ pub fn run(connection: &Connection, secrets: &Secrets, op: &Operation, access: A
             Target::File { path, .. } => return sqlite::run(path, op),
             Target::Server(server) => server,
         };
-        ensure!(!server.host.trim().is_empty() && !server.user.trim().is_empty(), "Missing connection details");
+        ensure!(
+            !server.host.trim().is_empty() && !server.user.trim().is_empty(),
+            "{}",
+            duolo_core::t("db.missingDetails")
+        );
         // Held until the statement is done. A tunnel being opened doesn't count as the statement's time.
         let tunnel =
             server.ssh.as_ref().map(|ssh| tunnel::open(ssh, &secrets.ssh, &server.host, server.port)).transpose()?;

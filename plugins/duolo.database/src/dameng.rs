@@ -89,7 +89,7 @@ impl Session {
         };
         let frame = session.ask_as(hello, true).await?;
         let hello = msg::StartupResponse::parse_with(&frame, CLIENT.1)?;
-        ensure!(!hello.bdta, "The server only sends results in a form Duolo doesn't read");
+        ensure!(!hello.bdta, "{}", t("db.dameng.resultForm"));
         session.encoding = hello.encoding;
         session.version = hello.msg_version.min(CLIENT.1);
         session.codec.crc = hello.crc;
@@ -160,7 +160,7 @@ impl Session {
         let mut raw = vec![0; HEADER_LEN];
         self.stream.read_exact(&mut raw).await?;
         let len = Codec::body_len(&raw)?;
-        ensure!(len <= LARGEST, "The server's answer is too large");
+        ensure!(len <= LARGEST, "{}", t("db.answerTooLarge"));
         raw.resize(HEADER_LEN + len, 0);
         self.stream.read_exact(&mut raw[HEADER_LEN..]).await?;
         let frame = self.codec.decode(raw, startup)?;

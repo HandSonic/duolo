@@ -63,7 +63,7 @@ impl Challenge {
         }
         let stored = body.get_u32();
         if stored != 2 || body.len() < 72 {
-            return Err(invalid(&format!("the server keeps this password in a way Duolo doesn't support ({stored})")));
+            return Err(io::Error::other(crate::Refusal(duolo_core::t("db.gaussPassword"))));
         }
         let (salt, token) = (unhex(&body[..64])?, unhex(&body[64..72])?);
         body.advance(72);

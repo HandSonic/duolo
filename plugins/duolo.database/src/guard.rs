@@ -2,6 +2,28 @@
 //! it, in standard SQL as Dameng and Db2 write it; the MySQL family and SQL Server have rules of their own.
 //! [`reaches_out`]: no functions that act outside the transaction, for PostgreSQL.
 
+/// How long the number `text` starts with is. A word may follow it with nothing in between: `1e5INTO` is a number and
+/// `INTO` to a server.
+pub(super) fn number(text: &str) -> usize {
+    let digits = |text: &str, radix: u32| text.find(|c: char| !c.is_digit(radix)).unwrap_or(text.len());
+    let lower = text.as_bytes().get(..2).map(<[u8]>::to_ascii_lowercase);
+    match lower.as_deref() {
+        Some(b"0x") => return 2 + digits(&text[2..], 16),
+        Some(b"0b") => return 2 + digits(&text[2..], 2),
+        _ => {}
+    }
+    let mut len = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
+    if len > 0 && text[len..].starts_with(['e', 'E']) {
+        len += 1;
+        let signed = usize::from(text[len..].starts_with(['+', '-']));
+        let exponent = digits(&text[len + signed..], 10);
+        if exponent > 0 {
+            len += signed + exponent;
+        }
+    }
+    len
+}
+
 /// `sql` when it is a single `SELECT` or `WITH`, without the `;` people end SQL with. Where the servers might read
 /// a text another way than this does (comments in comments, other ways of quoting), it doesn't count as one.
 pub(super) fn one_query(sql: &str) -> Option<&str> {
@@ -41,6 +63,12 @@ pub(super) fn one_query(sql: &str) -> Option<&str> {
                 return None;
             }
             i += len + 2;
+        } else if c.is_ascii_digit() {
+            i += number(rest);
+            // `1d` and `1f` are numbers as well; what follows may be a word either way.
+            let suffix = sql[i..].strip_prefix(['d', 'D', 'f', 'F']).unwrap_or_default();
+            let len = suffix.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(suffix.len());
+            words.push(suffix[..len].to_uppercase());
         } else if c.is_alphanumeric() || matches!(c, '_' | '$' | '#') {
             let len = rest.find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$' | '#')).unwrap_or(rest.len());
             let word = rest[..len].to_uppercase();
@@ -183,6 +211,7 @@ mod tests {
             "(SELECT 1 FROM t) UNION (SELECT 2 FROM t)",
             "WITH a AS (SELECT 1 x FROM t) SELECT * FROM a",
             "SELECT updated_at, \"delete\" FROM t",
+            "SELECT 1e5, 0x1F, 2.5d, t1into, x_2into FROM t2",
             "SELECT TRUNCATE(n, 2), insert (name, 1, 2, 'x') FROM t",
         ] {
             assert_eq!(one_query(sql), Some(sql), "{sql}");
@@ -198,6 +227,11 @@ mod tests {
             "SELECT 1; DELETE FROM t",
             "SELECT 1;;",
             "SELECT * INTO x FROM t",
+            "SELECT 1INTO x FROM t",
+            "SELECT 1e5INTO x FROM t",
+            "SELECT 1.5E-3INTO x FROM t",
+            "SELECT 0x1fINTO x FROM t",
+            "SELECT 1dINTO x FROM t",
             "SELECT * FROM FINAL TABLE (DELETE FROM t)",
             "SELECT * FROM FINAL TABLE (INSERT INTO t VALUES (1))",
             "WITH FUNCTION f RETURN INT AS BEGIN RETURN 1; END; SELECT f() FROM t",

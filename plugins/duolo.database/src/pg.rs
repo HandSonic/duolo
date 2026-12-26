@@ -229,7 +229,7 @@ pub(super) fn run(s: &Server, via: Option<SocketAddr>, password: &str, op: &Oper
 }
 
 fn attempt(s: &Server, via: Option<SocketAddr>, password: &str, op: &Operation) -> Result<Output> {
-    ensure!(!s.database.trim().is_empty(), "Missing connection details");
+    ensure!(!s.database.trim().is_empty(), "{}", t("db.missingDetails"));
     if op.action == Action::Query {
         if let Some(name) = guard::reaches_out(&op.sql) {
             anyhow::bail!("{}", tf("db.sideEffect", &[("name", &name)]));
@@ -250,7 +250,10 @@ fn attempt(s: &Server, via: Option<SocketAddr>, password: &str, op: &Operation) 
     // Without TLS too, for the client to go through `Connector`: "direct" is TLS without asking the server first.
     let negotiation = if tls.is_some() { SslNegotiation::Postgres } else { SslNegotiation::Direct };
     let gauss = matches!(s.driver.kind, "gaussdb" | "opengauss");
-    let mut client = cfg.ssl_mode(SslMode::Require).ssl_negotiation(negotiation).connect(Connector { tls, gauss })?;
+    // A socket's folder instead of a host: the client has no TLS without a host's name, so no `Connector` either, and
+    // a row of any size is taken in.
+    let mode = if s.host.starts_with('/') && !s.tls { SslMode::Disable } else { SslMode::Require };
+    let mut client = cfg.ssl_mode(mode).ssl_negotiation(negotiation).connect(Connector { tls, gauss })?;
     let mut tx = client.build_transaction().read_only(op.action != Action::Execute).start()?;
     tx.batch_execute(limits(s.driver.kind))?;
     let (sql, values) = statement(op,
@@ -334,15 +337,25 @@ fn attempt(s: &Server, via: Option<SocketAddr>, password: &str, op: &Operation) 
     tx.commit()?;
     if !unread.is_empty() {
         // Apart from the statement, which this can't undo any more.
-        let written = (|| {
+        let mut write = |part: &[Unread]| {
             let mut tx = client.build_transaction().read_only(true).start()?;
             tx.batch_execute(limits(s.driver.kind))?;
-            let texts = write_out(&mut tx, s.driver.kind, &unread)?;
+            let texts = write_out(&mut tx, s.driver.kind, part)?;
             tx.commit()?;
-            anyhow::Ok(texts)
-        })();
-        for (at, text) in unread.iter().zip(written.unwrap_or_default()) {
-            out.set(at.row, at.column, text);
+            for (at, text) in part.iter().zip(texts) {
+                out.set(at.row, at.column, text);
+            }
+            anyhow::Ok(())
+        };
+        let begun = std::time::Instant::now();
+        if write(&unread).is_err() {
+            // One value the server doesn't take back (a `ROW(…)`) fails them all: each type by itself then.
+            unread.sort_by_key(|u| u.ty.oid());
+            for part in unread.chunk_by(|a, b| a.ty == b.ty) {
+                if begun.elapsed() < TIMEOUT {
+                    let _ = write(part);
+                }
+            }
         }
     }
     Ok(out)

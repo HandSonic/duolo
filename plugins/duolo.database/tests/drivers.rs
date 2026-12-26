@@ -143,6 +143,9 @@ fn postgres_types_and_what_reads_may_call() {
     ] {
         assert_eq!(read(&format!("SELECT {sql}, NULL::int[]")).unwrap().rows, [[Some(text.into()), None]], "{sql}");
     }
+    let mixed = read("SELECT ROW(1, 2), ARRAY[1,2], '1 day'::interval").unwrap().rows.remove(0);
+    assert!(mixed[0].as_deref().unwrap().starts_with("0x"), "the server doesn't take this back: {mixed:?}");
+    assert_eq!(mixed[1..], ["{1,2}", "1 day"].map(|v| Some(v.into())), "the others are written all the same");
     let added = write("INSERT INTO feelings VALUES ('ok', '{sad}') RETURNING *").unwrap();
     assert_eq!((added.affected, &added.rows[0][1]), (Some(1), &Some("{sad}".into())));
     let begun = std::time::Instant::now();
@@ -481,6 +484,10 @@ fn mysql_family_server() {
     // A read must return columns: what returns none (`SET`, `DO`) can change things too.
     let err = run(&c, &password, &op(Action::Query, "SET @duolo = 1", vec![]), Access::Read).unwrap_err();
     assert!(format!("{err:#}").contains(&t("db.queryNeedsRows")), "{err:#}");
+    for sql in ["SELECT 1e5INTO OUTFILE '/tmp/duolo'", "SELECT 1 INTO OUTFILE '/tmp/duolo'"] {
+        let err = run(&c, &password, &op(Action::Query, sql, vec![]), Access::Read).unwrap_err();
+        assert!(format!("{err:#}").contains(&t("db.queryNeedsRows")), "{sql}: {err:#}");
+    }
     let empty = read("SELECT 1 AS n WHERE 1=0", vec![]);
     assert_eq!(empty.columns, ["n"]);
     assert!(empty.rows.is_empty());
@@ -1010,6 +1017,21 @@ fn duckdb_file() {
         assert_eq!(page.rows[0][0], Some(format!("c{offset}")));
     }
     write("DROP SCHEMA many CASCADE", vec![]).unwrap();
+    // Statements at once, as the user's and an agent's may be: none is lost.
+    write("CREATE TABLE busy (id INT)", vec![]).unwrap();
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            scope.spawn(move || {
+                for i in 0..10 {
+                    write("INSERT INTO busy VALUES ($1)", vec![json!(writer * 10 + i)]).unwrap();
+                    read("SELECT count(*) FROM busy", vec![]).unwrap();
+                }
+            });
+        }
+    });
+    let kept = read("SELECT count(*), count(DISTINCT id) FROM busy", vec![]).unwrap().rows;
+    assert_eq!(kept, [[some("40"), some("40")]]);
+    write("DROP TABLE busy", vec![]).unwrap();
     for sql in [
         "DESCRIBE items",
         "SHOW TABLES",

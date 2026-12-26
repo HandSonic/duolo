@@ -301,7 +301,7 @@ fn start(ssh: &Ssh, secret: &str, host: &str, port: u16) -> Result<Tunnel> {
             }
             match why {
                 mpsc::RecvTimeoutError::Timeout => bail!(timed_out(OPEN)),
-                mpsc::RecvTimeoutError::Disconnected => bail!("ssh ended without an error message"),
+                mpsc::RecvTimeoutError::Disconnected => bail!(t("db.ssh.ended")),
             }
         }
     }

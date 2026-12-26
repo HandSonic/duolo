@@ -329,6 +329,7 @@ it("takes a relative SQLite path from the project's folder, and never from the f
   expect(parseDatabaseUrl("sqlite:./data.db", "/shop", drivers)).toEqual({ kind: "sqlite", path: "/shop/data.db" });
   expect(parseDatabaseUrl("sqlite:./data.db", "", drivers)).toBeNull();
   expect(parseDatabaseUrl("sqlite:/abs/data.db", "", drivers)).toEqual({ kind: "sqlite", path: "/abs/data.db" });
+  expect(parseDatabaseUrl("sqlite:/abs/50%_off.db", "", drivers)).toEqual({ kind: "sqlite", path: "/abs/50%_off.db" });
   expect(parseDatabaseUrl("sqlite+aiosqlite:////abs/data.db", "/shop", drivers)).toEqual({ kind: "sqlite", path: "/abs/data.db" });
   expect(parseDatabaseUrl("sqlite+aiosqlite:///data.db", "/shop", drivers)).toEqual({ kind: "sqlite", path: "/shop/data.db" });
 });

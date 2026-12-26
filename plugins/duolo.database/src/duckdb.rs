@@ -4,10 +4,11 @@
 // Calling a C library; each block says why it is sound.
 #![allow(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use anyhow::{bail, ensure, Context, Result};
 use duolo_core::{t, tf};
@@ -174,9 +175,13 @@ impl Database {
             if state != 0 {
                 let text = string(error);
                 (api.free)(error.cast());
-                bail!(if text.is_empty() { "DuckDB can't open the file".into() } else { text });
+                bail!(if text.is_empty() { tf("db.openFailed", &[("database", &"DuckDB")]) } else { text });
             }
-            ensure!((api.connect)(opened.db, &mut opened.connection) == 0, "DuckDB can't connect to the file");
+            ensure!(
+                (api.connect)(opened.db, &mut opened.connection) == 0,
+                "{}",
+                tf("db.openFailed", &[("database", &"DuckDB")])
+            );
             Ok(opened)
         }
     }
@@ -346,6 +351,9 @@ fn without_end(sql: &str) -> impl Iterator<Item = &str> {
     std::iter::once(sql).chain(ends.map(|at| &sql[..at]))
 }
 
+/// One per file. DuckDB keeps two from writing a file at once with a lock that holds between programs, not within one.
+static FILES: Mutex<BTreeMap<PathBuf, Arc<RwLock<()>>>> = Mutex::new(BTreeMap::new());
+
 pub(super) fn run(path: &Path, op: &Operation) -> Result<Output> {
     ensure!(path.is_absolute() && path.is_file(), "{}", tf("db.fileMissing", &[("database", &"DuckDB")]));
     if let Err(e) = crate::client::DUCKDB.load() {
@@ -361,6 +369,15 @@ pub(super) fn run(path: &Path, op: &Operation) -> Result<Output> {
         r#"instr(lower("name"), lower($1)) > 0"#,
         Paging::Limit,
     );
+    let file = path.canonicalize()?;
+    let file = FILES.lock().unwrap_or_else(PoisonError::into_inner).entry(file).or_default().clone();
+    // Each statement has a time limit, so the wait has an end.
+    let (_reading, _writing);
+    if write {
+        _writing = file.write().unwrap_or_else(PoisonError::into_inner);
+    } else {
+        _reading = file.read().unwrap_or_else(PoisonError::into_inner);
+    }
     let db = Database::open(api, path, write)?;
     db.interrupted_after(|| {
         // The statement as it was written first, so that an error speaks of that.

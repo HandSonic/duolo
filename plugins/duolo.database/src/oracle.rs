@@ -224,7 +224,7 @@ fn descriptor(host: &str, port: u16, service: &str, tls: bool) -> Result<String>
 }
 
 pub(super) fn run(s: &Server, via: Option<SocketAddr>, password: &str, op: &Operation) -> Result<Output> {
-    ensure!(!s.database.trim().is_empty(), "Missing connection details");
+    ensure!(!s.database.trim().is_empty(), "{}", duolo_core::t("db.missingDetails"));
     if let Err(e) = crate::client::ORACLE.load() {
         bail!(crate::Refusal(e));
     }

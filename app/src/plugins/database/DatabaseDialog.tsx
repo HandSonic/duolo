@@ -442,7 +442,12 @@ export function parseDatabaseUrl(text: string, root: string, drivers: DatabaseDr
   if (driver.defaultPort === null) {
     // With a client library named it is SQLAlchemy's form, where the path starts after the third slash.
     const start = /^[a-z0-9]+(\+[a-z0-9_]+:(\/\/\/?)?|:(\/\/)?)/i;
-    let path = decodeURIComponent(url.replace(start, "").replace(/\?.*$/, ""));
+    let path = url.replace(start, "").replace(/\?.*$/, "");
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      // A `%` of the file's own name: as it is written then.
+    }
     if (!path) return null;
     if (!/^([/\\]|[a-z]:)/i.test(path)) {
       if (!root) return null;
