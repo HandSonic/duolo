@@ -197,6 +197,39 @@ private actor Seen {
         await session.close()
     }
 
+    /// The news that the computer came online can be behind a terminal opened since, and its going away behind its
+    /// coming back: neither touches a stream that is newer.
+    @Test func lateNewsOfTheLinkLeavesANewerStreamAlone() async throws {
+        let rig = try Rig()
+        try await rig.online()
+        let session = await rig.engine.openTerminal(task: 7)
+        let seen = Seen()
+        let reader = Task { for await event in session.events { await seen.add(event) } }
+        defer { reader.cancel() }
+        await rig.engine.terminals.linkChanged(online: false, time: 0)
+        await rig.engine.terminals.linkChanged(online: true, time: 1)
+        #expect(sent(rig, "terminal_open").count == 1)
+        await rig.engine.terminals.linkChanged(online: false, time: 1)
+        try await until("offline") { await seen.events == [.state(.offline)] }
+        await rig.engine.terminals.linkChanged(online: true, time: 2)
+        #expect(sent(rig, "terminal_open").count == 2)
+        await session.close()
+    }
+
+    /// Away and back before anybody looked: the computer dropped the stream all the same.
+    @Test func aShortAbsenceOpensANewStreamToo() async throws {
+        let rig = try Rig()
+        try await rig.online()
+        let session = await rig.engine.openTerminal(task: 7)
+        for round in 0..<20 {
+            for online in [false, true] {
+                rig.relay.push(.object(["type": .string("presence"), "device": .string("mac"), "online": .bool(online)]))
+            }
+            try await until("opened again") { sent(rig, "terminal_open").count == round + 2 }
+        }
+        await session.close()
+    }
+
     @Test func aReconnectOpensANewStream() async throws {
         let rig = try Rig()
         try await rig.online()

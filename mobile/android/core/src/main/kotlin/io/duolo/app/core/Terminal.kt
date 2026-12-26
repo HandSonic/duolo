@@ -361,6 +361,8 @@ class TerminalSession internal constructor(
     private var open = false
     private var closed = false
     private var ticker: Job? = null
+    /** Which time online the stream was opened in; 0: not yet. */
+    private var openedIn = 0L
     /** The phone's size the terminal should take (`terminal_fit`), sent again with every new stream; null: the desktop's. */
     private var fitted: Pair<Int, Int>? = null
 
@@ -379,7 +381,8 @@ class TerminalSession internal constructor(
             set(State.Connecting)
             engine.terminals.register(this, id)
             // Not sent (the computer is offline): shown offline, and opened again when it is back (relinked).
-            if (!send(TerminalWire.open(id, now(), task))) {
+            openedIn = engine.sendOnline(TerminalWire.open(id, now(), task))
+            if (openedIn == 0L) {
                 set(State.Offline)
             } else {
                 fitted?.let { send(TerminalWire.fit(id, it.first, it.second)) }
@@ -475,14 +478,16 @@ class TerminalSession internal constructor(
         }
     }
 
-    /** The connection came back with the computer online: a new stream (the computer dropped the old one). */
-    internal suspend fun relinked() {
-        val again = lock.withLock { !closed && (open || state == State.Offline) }
+    /** The computer came online for the [time]th time: a new stream (it dropped the old one), unless this one was
+     *  opened since, before the news got here. */
+    internal suspend fun relinked(time: Long) {
+        val again = lock.withLock { !closed && openedIn < time && (open || state == State.Offline) }
         if (again) reopen()
     }
 
-    internal suspend fun wentOffline() {
-        lock.withLock { if (open) set(State.Offline) }
+    /** The [time]th time online ended. */
+    internal suspend fun wentOffline(time: Long) {
+        lock.withLock { if (open && openedIn <= time) set(State.Offline) }
     }
 
     private fun set(next: State) {
@@ -537,7 +542,7 @@ class TerminalHub {
     }
 
     /** The link changed: online again reopens the streams; anything else shows them offline. */
-    internal suspend fun linkChanged(online: Boolean) {
-        for (session in sessions.values.toSet()) if (online) session.relinked() else session.wentOffline()
+    internal suspend fun linkChanged(online: Boolean, time: Long) {
+        for (session in sessions.values.toSet()) if (online) session.relinked(time) else session.wentOffline(time)
     }
 }
