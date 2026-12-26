@@ -2,6 +2,14 @@
 //! it, in standard SQL as Dameng and Db2 write it; the MySQL family and SQL Server have rules of their own.
 //! [`reaches_out`]: no functions that act outside the transaction, for PostgreSQL.
 
+/// How long the comment `text` starts with is, its line's end included. `None` with a carriage return alone in it, which
+/// ends it for some servers and not for others.
+pub(super) fn line_comment(text: &str) -> Option<usize> {
+    let line = text.split_inclusive('\n').next().unwrap_or_default();
+    let comment = line.strip_suffix("\r\n").unwrap_or(line);
+    (!comment.contains('\r')).then_some(line.len())
+}
+
 /// How long the number `text` starts with is. A word may follow it with nothing in between: `1e5INTO` is a number and
 /// `INTO` to a server.
 pub(super) fn number(text: &str) -> usize {
@@ -34,7 +42,7 @@ pub(super) fn one_query(sql: &str) -> Option<&str> {
     while let Some(c) = sql[i..].chars().next() {
         let rest = &sql[i..];
         if rest.starts_with("--") {
-            i += rest.find('\n').unwrap_or(rest.len());
+            i += line_comment(rest)?;
             continue;
         }
         // Its end is looked for after its opening: `/*/` doesn't close itself.
@@ -205,6 +213,7 @@ mod tests {
     #[test]
     fn takes_one_query_and_drops_its_end() {
         assert_eq!(one_query(" SELECT 1 FROM t ; -- done\n"), Some("SELECT 1 FROM t"));
+        assert_eq!(one_query("-- a\r\nSELECT 1 FROM t"), Some("-- a\r\nSELECT 1 FROM t"));
         for sql in [
             "select ';' as \"a;b\" from t",
             "/* a; b */ SELECT 'it''s' FROM t -- ; DROP TABLE t",
@@ -225,6 +234,7 @@ mod tests {
             "DELETE FROM t",
             "BEGIN NULL; END;",
             "SELECT 1; DELETE FROM t",
+            "SELECT 1 FROM t -- \r; DELETE FROM t",
             "SELECT 1;;",
             "SELECT * INTO x FROM t",
             "SELECT 1INTO x FROM t",

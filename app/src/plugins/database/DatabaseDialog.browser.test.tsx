@@ -371,6 +371,10 @@ it("reads the ways a SQL Server address is written", () => {
   expect(read("mssql+pyodbc://app:p%3Bw@db.example/shop?driver=ODBC+Driver+18&TrustServerCertificate=true")).toEqual({ ...shop, tls: false });
   expect(read("jdbc:sqlserver://db.example:1433;databaseName=shop;user=app;password=pw;encrypt=true")).toEqual({ ...shop, password: "pw", tls: true });
   expect(read("sqlserver://db.example;database=shop;user=app;password=pw;encrypt=false")).toEqual({ ...shop, password: "pw", tls: false });
+  expect(read("sqlserver://db.example;database=shop;user=app;password={p;w};encrypt=false")).toEqual({ ...shop, tls: false });
+  expect(read("sqlserver://db.example;password={a}};b=c};database=shop;user=app")).toEqual({ ...shop, password: "a};b=c", tls: true });
+  expect(read("sqlserver://db.example;password={open;database=shop;user=app")).toEqual({ ...shop, password: "{open", tls: true });
+  expect(withoutPassword("sqlserver://db.example;password={a}};b};user=app")).toBe("sqlserver://db.example;password=••••;user=app");
   expect(read("postgres://app@db.example/shop")).toBeNull();
 });
 

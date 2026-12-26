@@ -51,7 +51,7 @@ fn tokens(sql: &str, escapes: bool) -> Option<Vec<Token<'_>>> {
             if c == '-' && rest[2..].chars().next().is_some_and(|c| !c.is_whitespace()) {
                 return None;
             }
-            at += rest.find('\n').map_or(rest.len(), |i| i + 1);
+            at += guard::line_comment(rest)?;
         } else if matches!(c, '\'' | '"' | '`') {
             let mut chars = rest[1..].char_indices();
             // A doubled quote ends one string and starts the next at once, which comes to the same.
@@ -247,7 +247,7 @@ mod tests {
     fn statements_that_only_read() {
         for sql in [
             "SELECT 'go into', `into` FROM t -- into\n",
-            "# note\nWITH a AS (SELECT 1) SELECT * FROM a",
+            "# note\r\nWITH a AS (SELECT 1) SELECT * FROM a",
             "(SELECT 1);",
             "SHOW TABLES",
             "EXPLAIN SELECT 1",
@@ -271,6 +271,7 @@ mod tests {
             "SELECT 0x1e5INTO OUTFILE '/tmp/x'",
             "SELECT 1INTO OUTFILE '/tmp/x'",
             r#"SELECT 1 AS "a\" INTO OUTFILE '/tmp/x' -- ""#,
+            "WITH a AS (SELECT 1) -- \r DELETE FROM t USING a",
             "SELECT 'open",
             "EXPLAIN ANALYZE DELETE FROM t",
             "WITH a AS (SELECT 1) DELETE FROM t USING a",

@@ -56,7 +56,8 @@ fn tokens(sql: &str) -> Vec<Token> {
     while i < chars.len() {
         let c = chars[i];
         if c == '-' && at(i + 1) == '-' {
-            while i < chars.len() && chars[i] != '\n' {
+            // A carriage return alone ends it too; no other character does.
+            while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
                 i += 1;
             }
         } else if c == '/' && at(i + 1) == '*' {
@@ -438,6 +439,7 @@ mod tests {
             "SELECT 1; SELECT 2",
             "SELECT 1 DELETE FROM t",
             "SELECT 1COMMIT",
+            "SELECT 1 --\r ROLLBACK; DELETE FROM t",
             "SELECT 1e5ROLLBACK",
             "SELECT 0xCOMMIT DROP TABLE t",
             "SELECT 'a''b' COMMIT",

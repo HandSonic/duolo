@@ -672,15 +672,16 @@ fn sqlserver_server() {
         "SELECT 1 DELETE FROM driver_rows",
         "SELECT 1COMMIT DELETE FROM driver_rows",
         "SELECT 1 -- x\r\n COMMIT DELETE FROM driver_rows",
+        "SELECT 1 --\r ROLLBACK; DELETE FROM driver_rows",
         "SELECT * INTO driver_copy FROM driver_rows",
         "EXEC sp_rename 'driver_rows', 'gone'",
         "BEGIN TRAN",
     ] {
         assert!(read(sql, vec![]).is_err(), "{sql}");
     }
-    // Where this and the server may disagree on what ends a comment, the server still refuses the write.
+    // What doesn't end a comment here doesn't for the server either.
     for end in ["\r", "\u{85}", "\u{2028}", "\u{b}", "\u{c}"] {
-        let _ = read(&format!("SELECT 1 --{end} DELETE FROM driver_rows"), vec![]);
+        let _ = read(&format!("SELECT 1 --{end} ROLLBACK; DELETE FROM driver_rows"), vec![]);
         assert_eq!(count(), "1", "{end:?}");
     }
 

@@ -458,7 +458,7 @@ export function parseDatabaseUrl(text: string, root: string, drivers: DatabaseDr
   // SQL Server's own form keeps everything after the host in properties: `sqlserver://host:1433;database=shop;user=app`.
   // Db2's puts them after the database: `db2://host:50000/shop:user=app;password=…;`.
   const parts = kind === "db2" ? url.replace(/^(db2:\/\/[^/]+\/[^:;?]+):/i, "$1;") : url;
-  const [address, ...properties] = kind === "sqlserver" || kind === "db2" ? parts.split(";") : [url];
+  const [address, ...properties] = kind === "sqlserver" || kind === "db2" ? (parts.match(/(?:=\s*\{(?:[^}]|\}\})*\}|[^;])+/g) ?? [""]) : [url];
   let parsed: URL;
   let part: (v: string) => string;
   try {
@@ -473,8 +473,11 @@ export function parseDatabaseUrl(text: string, root: string, drivers: DatabaseDr
   const options = new Map([...parsed.searchParams].map(([k, v]) => [k.toLowerCase(), v]));
   for (const property of properties) {
     const at = property.indexOf("=");
-    // A value with a `;` or `}` in it is written in braces.
-    if (at > 0) options.set(property.slice(0, at).trim().toLowerCase(), property.slice(at + 1).trim().replace(/^\{(.*)\}$/, "$1"));
+    if (at <= 0) continue;
+    const value = property.slice(at + 1).trim();
+    // One with a `;` or `}` in it is written in braces, the `}` twice.
+    const braced = /^\{(.*)\}$/.exec(value)?.[1].replace(/\}\}/g, "}");
+    options.set(property.slice(0, at).trim().toLowerCase(), braced ?? value);
   }
   const option = (...names: string[]) => names.map((n) => options.get(n)).find((v) => v !== undefined) ?? "";
   const ssl = option("sslmode", "ssl-mode", "ssl", "usessl", "encrypt", "secure", "sslconnection").toLowerCase();
@@ -497,7 +500,7 @@ export function parseDatabaseUrl(text: string, root: string, drivers: DatabaseDr
 
 /** An address as it is shown, without its password. */
 export const withoutPassword = (url: string) =>
-  url.replace(/(\/\/[^:/@]+):[^@]*@/, "$1:••••@").replace(/([;?&:]\s*(?:password|pwd)\s*=\s*)(\{[^}]*\}|[^;&]*)/gi, "$1••••");
+  url.replace(/(\/\/[^:/@]+):[^@]*@/, "$1:••••@").replace(/([;?&:]\s*(?:password|pwd)\s*=\s*)(\{(?:[^}]|\}\})*\}|[^;&]*)/gi, "$1••••");
 
 /** The form's fields for a saved connection (its password stays saved, not shown). */
 function fieldsOf(target: DatabaseTarget, drivers: DatabaseDriver[]): Fields {
