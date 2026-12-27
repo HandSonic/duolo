@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { changesSql, countEdits, movedRows, NO_EDITS, keysSql, literal, pageSql, sqliteKeys, statementAt, without, writes, type Column, type Edits } from "./sql";
+import { changesSql, countEdits, effectOf, movedRows, NO_EDITS, keysSql, literal, pageSql, sqliteKeys, statementAt, without, writes, type Column, type Edits } from "./sql";
 
 const pg = { kind: "postgres", quote: ['"', '"'] as [string, string] };
 const mysql = { kind: "mysql", quote: ["`", "`"] as [string, string] };
@@ -125,4 +125,30 @@ it("runs the statement at the cursor, not the ones around it", () => {
   expect(statementAt("mysql", escaped, 3, 3)).toBe("SELECT 'it\\'s; one' # two; three");
   expect(writes("-- note\n(SELECT 1)")).toBe(false);
   expect(writes("/* x */ delete from t")).toBe(true);
+});
+
+it("tells what a plain write would change, and nothing it can't be sure of", () => {
+  expect(effectOf("postgres", `UPDATE shop."Orders" SET status = 'it''s done', "total" = -1.5, note = NULL WHERE id IN (SELECT id FROM late) AND x <> 'a;b';`)).toEqual({
+    table: `shop."Orders"`,
+    sql: `SELECT * FROM shop."Orders" WHERE id IN (SELECT id FROM late) AND x <> 'a;b'`,
+    set: [{ column: "status", value: "it's done" }, { column: "total", value: "-1.5" }, { column: "note", value: null }],
+    removes: false,
+  });
+  expect(effectOf("mysql", "delete from `a b`.t where x = 'it\\'s'")).toEqual({ table: "`a b`.t", sql: "SELECT * FROM `a b`.t where x = 'it\\'s'", set: [], removes: true });
+  for (const sql of [
+    "UPDATE t SET a = 1", // every row
+    "UPDATE t SET a = a + 1 WHERE id = 1",
+    "UPDATE t SET a = 1 + 2 WHERE id = 1",
+    "UPDATE t SET a = now() WHERE id = 1",
+    "UPDATE t SET a = 'x' || b WHERE id = 1",
+    "UPDATE t SET a = 1 FROM u WHERE u.id = t.id",
+    "UPDATE t x SET a = 1 WHERE x.id = 1",
+    "UPDATE t SET a = 1 WHERE id = 1 ORDER BY id LIMIT 1",
+    "DELETE FROM t WHERE id = 1 RETURNING id",
+    "DELETE FROM t WHERE id = 1 -- AND a = 2",
+    "DELETE FROM t WHERE id = 1; DROP TABLE t",
+    "DELETE FROM t WHERE (id = 1",
+    "INSERT INTO t VALUES (1)",
+  ]) expect(effectOf("postgres", sql), sql).toBeNull();
+  expect(effectOf("mysql", "UPDATE t SET a = 'x\\n' WHERE id = 1")).toBeNull();
 });

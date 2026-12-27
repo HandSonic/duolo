@@ -8,11 +8,14 @@ import { beginPaneResize } from "../lib/paneResize";
  */
 export function PaneDivider({
   vertical,
+  onStart,
   onDrag,
   onEven,
 }: {
   /** 竖线（左右两格之间）；否则是横线（上下两行之间）。 */
   vertical: boolean;
+  /** A drag begins. */
+  onStart?(): void;
   onDrag(delta: number): void;
   onEven(): void;
 }) {
@@ -35,6 +38,7 @@ export function PaneDivider({
         const total = vertical ? box.width : box.height;
         let last = vertical ? e.clientX : e.clientY;
         const finishPaneResize = beginPaneResize();
+        onStart?.();
         let captured = false;
         if (el.setPointerCapture) {
           try {

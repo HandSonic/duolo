@@ -17,7 +17,7 @@ import { errorMessage, useT } from "../i18n";
 import { api, type Image, type Task } from "../lib/api";
 import { draftOf, resetDrafts, setDraft } from "../lib/drafts";
 import { composing, kbd, matches } from "../lib/platform";
-import { onReferences, takeReferences } from "../lib/taskReferences";
+import { onReferences, onTaskFocus, takeReferences } from "../lib/taskReferences";
 import { TaskNumber } from "../lib/taskNumber";
 import type { ContextChoice, Reference, TaskSource } from "../ui";
 
@@ -223,6 +223,7 @@ function useWorkspace(task: Task) {
     take();
     return onReferences(task.id, take);
   }, [task.id, published, attach]);
+  useEffect(() => onTaskFocus(task.id, () => setFocus((i) => i + 1)), [task.id]);
   const appendText = useCallback((snippet: string) => {
     setText((prev) => {
       const glue = prev && !/\s$/.test(prev) ? " " : "";

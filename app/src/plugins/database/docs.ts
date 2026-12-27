@@ -14,13 +14,31 @@ export interface TableDoc extends TableName {
   hidden: string[];
   edits: Edits;
 }
-export interface SqlDoc { id: string; kind: "sql"; connection: string; sql: string; number: number; report?: Report }
-/** What an agent read. */
-export interface ReportDoc { id: string; kind: "report"; connection: string; task: number; record: string; time: number; report?: Report }
+/** `offer`: an agent's suggestion it was opened for. */
+export interface SqlDoc { id: string; kind: "sql"; connection: string; sql: string; number: number; report?: Report; offer?: string }
+/** One result on the analysis page. */
+export interface Block {
+  id: string;
+  connection: string;
+  /** The connection's `version` when it was read: leading elsewhere now, it is no longer this one's data. */
+  version: string;
+  title: string;
+  measure?: string;
+  /** Unix milliseconds. */
+  at: number;
+  /** The user put it there; the others an agent read. */
+  mine?: boolean;
+  report: Report;
+}
+/** Everything read in one conversation, by its agent or put there by the user, as one page. `gone`: results taken out
+ *  again, which aren't fetched a second time. */
+export interface AnalysisDoc { id: string; kind: "analysis"; connection: null; task: number; blocks: Block[]; gone: string[] }
+/** What a write waiting for the user would change. */
+export interface PreviewDoc { id: string; kind: "preview"; connection: string; task: number; request: string; sql: string }
 export interface SettingsDoc { id: string; kind: "settings"; connection: string }
 export interface HistoryDoc { id: string; kind: "history"; connection: string }
 export interface AddDoc { id: string; kind: "add"; connection: null }
-export type Doc = TableDoc | SqlDoc | ReportDoc | SettingsDoc | HistoryDoc | AddDoc;
+export type Doc = TableDoc | SqlDoc | AnalysisDoc | PreviewDoc | SettingsDoc | HistoryDoc | AddDoc;
 
 export interface Open { docs: Doc[]; active: string | null; connection: string; tree: boolean; numbers: number }
 export let kept: Open = { docs: [], active: null, connection: "", tree: true, numbers: 0 };
@@ -42,6 +60,30 @@ export const tableDoc = (connection: string, { schema, table }: TableName, filte
   edits: NO_EDITS,
 });
 
+export const analysisId = (task: number) => `analysis:${task}`;
+/** A page keeps this many results, the oldest given up first. */
+const BLOCKS = 40;
+/** Adds results to the conversation's page, making it when there is none. `back`: one asked for, even if taken out. */
+export function addBlocks(state: Open, task: number, blocks: Block[], back?: string): Open {
+  const id = analysisId(task);
+  const doc = state.docs.find((d): d is AnalysisDoc => d.id === id) ?? { id, kind: "analysis", connection: null, task, blocks: [], gone: [] };
+  const fresh = blocks.filter((b) => !doc.blocks.some((x) => x.id === b.id));
+  const all = [...doc.blocks, ...fresh].sort((a, b) => a.at - b.at);
+  const gone = [...doc.gone.filter((x) => x !== back), ...all.slice(0, -BLOCKS).map((b) => b.id)];
+  const next = { ...doc, blocks: all.slice(-BLOCKS), gone };
+  return { ...state, docs: state.docs.some((d) => d.id === id) ? state.docs.map((d) => (d.id === id ? next : d)) : [...state.docs, next] };
+}
+
+/** Changes the page's results as they are now, not as they were when the change was begun. */
+export const changeBlocks = (state: Open, task: number, update: (blocks: Block[]) => Block[]): Open => ({
+  ...state,
+  docs: state.docs.map((d) => {
+    if (d.kind !== "analysis" || d.task !== task) return d;
+    const blocks = update(d.blocks);
+    return { ...d, blocks, gone: [...d.gone, ...d.blocks.filter((b) => !blocks.some((x) => x.id === b.id)).map((b) => b.id)] };
+  }),
+});
+
 /** Opens a document, or shows it when it is open. One only looked at gives its place to another. */
 export function show(state: Open, doc: Doc): Open {
   const connection = doc.connection ?? state.connection;
@@ -60,7 +102,7 @@ export function close(state: Open, id: string): Open {
   return { ...state, docs, active: state.active === id ? (next?.id ?? null) : state.active, connection: next?.connection ?? state.connection };
 }
 
-export const change = (state: Open, id: string, patch: Partial<TableDoc> | Partial<SqlDoc> | Partial<ReportDoc>): Open => ({
+export const change = (state: Open, id: string, patch: Partial<TableDoc> | Partial<SqlDoc>): Open => ({
   ...state,
   docs: state.docs.map((d) => (d.id === id ? ({ ...d, ...patch } as Doc) : d)),
 });

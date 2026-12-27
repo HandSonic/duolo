@@ -1,5 +1,6 @@
 // What a built-in plugin's panel gets from Duolo: calls made as the plugin, which go through the plugin host's
 // capability check like a plugin program's requests.
+import type { ReactNode } from "react";
 import type { Project } from "../lib/api";
 
 export interface PanelContext {
@@ -39,6 +40,8 @@ export interface PluginPageProps {
   task: number | null;
   /** Whether that task is in view, on the left. */
   beside: boolean;
+  /** Beside the task, but only as a strip at the window's edge: the page stays mounted and draws that strip. */
+  folded: boolean;
   /** Changes only when the task's plugin produced new activity or the window resumed. */
   activityRevision: number;
   /** Counts the times the page was asked for from the task's toolbar. */
@@ -46,9 +49,33 @@ export interface PluginPageProps {
   exportCsv(data: string): Promise<void>;
   /** Adds a reference to a task's composer and shows that task beside the page. */
   onReference(task: number, ref: Reference): void;
+  /** Sends a message to an agent and shows its task on the left. False when it wasn't sent; the user was told why. */
+  onAsk(ask: PageAsk): Promise<boolean>;
+  /** Puts the keyboard in the message box of the task beside the page. */
+  onFocusTask(): void;
   /** Covers the task, or shows it on the left again. */
   onExpand(full: boolean): void;
+  /** Puts the page away as a strip at the window's edge, or gives it its room back. */
+  onFold(folded: boolean): void;
   onClose(): void;
+}
+
+/** What the user asks an agent from a page. */
+export interface PageAsk {
+  text: string;
+  refs: Reference[];
+  /** A task of theirs, or a new one: in a project, or a quick task of its own (`project: null`). */
+  to: { task: number } | { project: string | null };
+  /** Runs once the task exists and before its agent reads the message, e.g. to let it use what is referred to. */
+  prepare?(project: string, task: number): Promise<void>;
+}
+
+/** Something a plugin shows in the conversation of a task, where it happened. */
+export interface ChatCard {
+  id: string;
+  /** Unix milliseconds. */
+  at: number;
+  body: ReactNode;
 }
 
 /** User-selected context is always reviewed in the composer. A provider cannot submit it. */
@@ -81,12 +108,20 @@ export interface TaskSource {
   source?: string;
   versions?: string[];
   attention?: boolean;
+  /** Results shown in the task's chat, each after what the agent had done by then. */
+  cards?: ChatCard[];
+  /** What waits for the user's answer, at the end of the chat. */
+  asking?: ReactNode;
+  /** A control beside the button that adds references, in the chat's input. */
+  control?: ReactNode;
 }
 
 export interface PluginTaskProps {
   ctx: PanelContext;
   project: string;
   task: number;
+  /** The agent that writes in it. */
+  agent: number | null;
   open: boolean;
   /** Changes only when this task's plugin produced new activity or the window resumed. */
   activityRevision: number;

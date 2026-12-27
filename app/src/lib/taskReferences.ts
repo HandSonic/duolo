@@ -20,6 +20,19 @@ export function takeReferences(task: number, ready: (ref: Reference) => boolean)
   return taken;
 }
 
+const FOCUS = "duolo:task-focus";
+/** Puts the keyboard in the task's message box, when it is on screen. */
+export function focusTask(task: number) {
+  window.dispatchEvent(new CustomEvent(FOCUS, { detail: task }));
+}
+export function onTaskFocus(task: number, handle: () => void): () => void {
+  const listener = (e: Event) => {
+    if ((e as CustomEvent<number>).detail === task) handle();
+  };
+  window.addEventListener(FOCUS, listener);
+  return () => window.removeEventListener(FOCUS, listener);
+}
+
 export function onReferences(task: number, handle: () => void): () => void {
   const listener = (e: Event) => {
     if ((e as CustomEvent<number>).detail === task) handle();

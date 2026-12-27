@@ -115,6 +115,27 @@ export function measures({ columns, rows }: DatabaseResult) {
   });
 }
 
+/** Which columns hold only numbers, to line them up. */
+export function alignsNumbers({ columns, rows }: DatabaseResult) {
+  return columns.map((_, i) => rows.length > 0 && rows.every((r) => r[i] === null || /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(r[i]!)));
+}
+
+/** The longest query handed over whole: as long as one an agent may suggest in its place. */
+export const QUERY_LIMIT = 16384;
+/** A query the user is writing, as text: what it returned stays here. Its number tells an agent which one to change. */
+export function queryRef(c: DatabaseConnection, name: string, number: number, sql: string): Reference {
+  return {
+    source: SOURCE,
+    version: version(c),
+    id: JSON.stringify([c.id, "query", number]),
+    kind: "query",
+    presentation: "code",
+    alias: `query:${number}`,
+    label: `${c.name} · ${name}`,
+    data: { connection: c.id, dialect: c.target.kind, query: number, sql: clip(sql, QUERY_LIMIT), truncated: sql.length > QUERY_LIMIT },
+  };
+}
+
 export function resultRef(t: Translate, c: DatabaseConnection, report: Report): Reference {
   const data = sample(c, report, report.selected ?? []);
   const count = t("db.sample", { n: data.rows.length, total: data.selected });
