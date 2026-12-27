@@ -201,7 +201,7 @@ cargo install --path ../crates/duolo-cli        # 可选：单独的命令行 du
 
 ## 快捷键
 
-下面是 macOS 的写法。Windows / Linux 上 `⌘` 换成 `Ctrl`，`⌥` 换成 `Alt`；`⌘` 加字母的再加上 `Shift`（`⌘N` → `Ctrl+Shift+N`，`⌘K` → `Ctrl+Shift+K`），因为 `Ctrl` 加字母要留给终端里的 Agent。终端里有选中文字时 `Ctrl+C` 复制，`Ctrl+V` 粘贴。界面上的提示会自动按当前系统显示。
+下面是 macOS 的写法。Windows / Linux 上 `⌘` 换成 `Ctrl`，`⌥` 换成 `Alt`；`⌘` 加字母的再加上 `Shift`（`⌘N` → `Ctrl+Shift+N`，`⌘K` → `Ctrl+Shift+K`），因为 `Ctrl` 加字母要留给终端里的 Agent。作用在眼前内容上的键不加：`Ctrl+S` 保存、`Ctrl+F` 查找，表格里 `Ctrl+C`、`Ctrl+A`、`Ctrl+R` 是复制、全选、刷新。终端里有选中文字时 `Ctrl+C` 复制，`Ctrl+V` 粘贴。界面上的提示会自动按当前系统显示。
 
 | 按键 | 作用 |
 |---|---|

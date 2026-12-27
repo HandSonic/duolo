@@ -48,8 +48,12 @@ export const VOICE_SHORTCUTS = [
   { id: "mod-shift-space", keys: "⌘⇧Space" },
 ] as const;
 
-/** The editing keys that ⌘ plus the letter doesn't add Shift to: undo, and saving in the text editor. */
-const EDIT_KEYS = new Set(["Z", "S"]);
+/**
+ * The letters ⌘ doesn't add Shift to: undo, save, copy, select all, find and refresh. They work on what is shown, never
+ * on a terminal, so there is no Ctrl key of its programs to leave alone, and people expect Ctrl+C to copy. With Shift
+ * they would also be the same keys as Duolo's own ⌘⇧F and ⌘⇧R.
+ */
+const EDIT_KEYS = new Set(["Z", "S", "C", "A", "F", "R"]);
 
 interface Combo {
   cmd: boolean;

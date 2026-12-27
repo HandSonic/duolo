@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { changesSql, countEdits, keysSql, literal, pageSql, sqliteKeys, statementAt, without, writes, type Column, type Edits } from "./sql";
+import { changesSql, countEdits, movedRows, NO_EDITS, keysSql, literal, pageSql, sqliteKeys, statementAt, without, writes, type Column, type Edits } from "./sql";
 
 const pg = { kind: "postgres", quote: ['"', '"'] as [string, string] };
 const mysql = { kind: "mysql", quote: ["`", "`"] as [string, string] };
@@ -40,11 +40,15 @@ it("filters with what was typed as a value, wildcards included", () => {
   expect(where(pg, [{ column: "name", operator: "contains", value: "50%" }])).toBe("CAST(\"name\" AS TEXT) ILIKE '%50!%%' ESCAPE '!'");
   expect(where(mysql, [{ column: "name", operator: "startsWith", value: "a'b" }])).toBe("`name` LIKE 'a''b%'");
   expect(where(click, [{ column: "name", operator: "contains", value: "a_b" }])).toBe("toString(`name`) ILIKE '%a\\\\_b%'");
+  // On its own a backslash would be LIKE's escape character.
+  expect(where(pg, [{ column: "name", operator: "contains", value: "C:\\Users" }])).toBe("CAST(\"name\" AS TEXT) ILIKE E'%C:\\\\Users%' ESCAPE '!'");
+  expect(where(mysql, [{ column: "name", operator: "contains", value: "C:\\Users" }])).toBe("`name` LIKE '%C:\\\\Users%' ESCAPE '!'");
 });
 
 it("writes one statement for each changed row, by the key as it was read", () => {
   const edits: Edits = {
     changed: { '["7"]': { id: "8", name: null }, '["9"]': { name: "x" } },
+    was: { '["7"]': { id: "7", name: "seven" }, '["9"]': { name: "nine" } },
     removed: ['["9"]'],
     added: [{ id: "n1", values: { name: "new" } }, { id: "n2", values: {} }],
   };
@@ -58,10 +62,40 @@ it("writes one statement for each changed row, by the key as it was read", () =>
   expect(countEdits(edits)).toBe(4);
   const left = changes.reduce(without, edits);
   expect(countEdits(left)).toBe(0);
+  expect(left.was).toEqual({});
+});
+
+it("finds the changed rows that aren't as they were read any more", async () => {
+  const key = (i: number) => `["${i}"]`;
+  const all = Array.from({ length: 250 }, (_, i) => i);
+  const edits: Edits = {
+    ...NO_EDITS,
+    changed: Object.fromEntries(all.map((i) => [key(i), { name: "new" }])),
+    was: Object.fromEntries(all.map((i) => [key(i), { name: i === 3 ? null : `n${i}` }])),
+    removed: [key(9)],
+  };
+  // 4 was changed, 5 set to NULL, 6 is gone. An answer holds 60 rows at most.
+  const now = (i: number) => (i === 4 ? "theirs" : i === 3 || i === 5 ? null : `n${i}`);
+  const asked: string[] = [];
+  const moved = await movedRows(pg, table, columns, edits, async (sql) => {
+    asked.push(sql);
+    const ids = [...sql.matchAll(/"id" = (\d+)/g)].map((m) => +m[1]).filter((i) => i !== 6);
+    return { rows: ids.slice(0, 60).map((i) => [String(i), now(i)]) };
+  });
+  expect([...moved].sort()).toEqual([key(4), key(5), key(6)]);
+  expect(asked[0]).toMatch(/^SELECT "id", "name" FROM "public"\."orders" WHERE \("id" = 0\) OR \("id" = 1\)/);
+  expect(asked.join()).not.toContain('"id" = 9)');
+  // A changed key is read once.
+  const rekeyed: Edits = { ...NO_EDITS, changed: { [key(1)]: { id: "8", name: "x" } }, was: { [key(1)]: { id: "1", name: "n1" } } };
+  const read = async (sql: string) => {
+    expect(sql).toMatch(/^SELECT "id", "name" FROM /);
+    return { rows: [["1", "n1"]] };
+  };
+  expect((await movedRows(pg, table, columns, rekeyed, read)).size).toBe(0);
 });
 
 it("never changes rows it can't tell apart", () => {
-  const edits: Edits = { changed: { "[]": { name: "x" } }, removed: [], added: [] };
+  const edits: Edits = { ...NO_EDITS, changed: { "[]": { name: "x" } } };
   expect(() => changesSql(pg, table, [col("name", "text")], edits)).toThrow();
   expect(() => changesSql(pg, table, columns, { ...edits, changed: { "[null]": { name: "x" } } })).toThrow();
 });

@@ -1722,7 +1722,16 @@ fn codex_goes_back_to_the_configured_default_after_starting_on_a_chosen_model() 
     assert_eq!(c.model_in_use(), Some(("personal".into(), Some("high".into()))));
     // The config's level is for any model that has it, as when Codex itself is started with another one.
     c.set_model(Some("gpt-a".into()), None);
-    assert_eq!(c.model_in_use(), None, "still to be applied");
+    // Until it is applied, which takes a question to Codex, none is told: never the one before.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let next = loop {
+        if let Some(next) = c.model_in_use() {
+            break next;
+        }
+        assert!(Instant::now() < deadline, "never applied");
+        std::thread::yield_now();
+    };
+    assert_eq!(next, ("gpt-a".into(), Some("high".into())));
     c.send("Again");
     let updates = until(&mut c, "the next turn", |c, u| {
         c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))

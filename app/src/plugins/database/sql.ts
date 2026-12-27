@@ -67,7 +67,8 @@ function condition(d: Dialect, { column, operator, value }: Filter, columns: Col
   if (operator !== "contains" && operator !== "startsWith") return `${name} ${compared[operator]} ${literal(d, value, type)}`;
   const strict = isPostgres(d.kind) || d.kind === "duckdb" || d.kind === "clickhouse";
   const text = !strict ? name : d.kind === "clickhouse" ? `toString(${name})` : `CAST(${name} AS ${d.kind === "duckdb" ? "VARCHAR" : "TEXT"})`;
-  const wild = /[%_!]/.test(value);
+  // A backslash too: PostgreSQL's and MySQL's own escape character as long as ESCAPE names no other.
+  const wild = /[%_!\\]/.test(value);
   // ClickHouse, StarRocks and Doris have no ESCAPE: their escape character is the backslash.
   const slash = !editsRows(d.kind);
   const escaped = slash ? value.replace(/[%_\\]/g, "\\$&") : wild ? value.replace(/[%_!]/g, "!$&") : value;
@@ -96,24 +97,57 @@ export const countSql = (d: Dialect, read: Read) => `SELECT COUNT(*) ${from(d, r
  *  a change stays with its row on another page or in another order. */
 export interface Edits {
   changed: Record<string, Record<string, string | null>>;
+  /** What the changed values were when they were read: another value there by now is somebody else's change. */
+  was: Record<string, Record<string, string | null>>;
   removed: string[];
   added: { id: string; values: Record<string, string | null> }[];
 }
-export const NO_EDITS: Edits = { changed: {}, removed: [], added: [] };
+export const NO_EDITS: Edits = { changed: {}, was: {}, removed: [], added: [] };
 export const rowKey = (values: (string | null)[]) => JSON.stringify(values);
 export const countEdits = (e: Edits) => Object.keys(e.changed).filter((k) => !e.removed.includes(k)).length + e.removed.length + e.added.length;
+
+/** The row a key (`rowKey`) stands for. */
+function whereKey(d: Dialect, columns: Column[], key: string) {
+  const keys = columns.filter((c) => c.key);
+  const values = JSON.parse(key) as (string | null)[];
+  if (!keys.length || values.length !== keys.length || values.includes(null)) throw new Error("a row without a key can't be changed");
+  return keys.map((c, i) => `${quoteName(d, c.name)} = ${literal(d, values[i], c.type)}`).join(" AND ");
+}
+
+/** Rows asked for at once, to see whether they are still as they were read. */
+const CHECKED = 100;
+/** The changed rows that are no longer as they were read, or gone. Values are compared as they are shown, which holds
+ *  for every type; a database's own `=` doesn't (floating point, JSON). */
+export async function movedRows(d: Dialect, table: TableName, columns: Column[], edits: Edits, ask: (sql: string) => Promise<{ rows: (string | null)[][] }>) {
+  const moved = new Set<string>();
+  const keys = columns.filter((c) => c.key).map((c) => c.name);
+  let left = Object.keys(edits.changed).filter((key) => !edits.removed.includes(key));
+  while (left.length) {
+    const some = left.slice(0, CHECKED);
+    // Each column once, a changed key too.
+    const read = [...new Set([...keys, ...some.flatMap((key) => Object.keys(edits.changed[key]))])];
+    const list = read.map((c) => quoteName(d, c)).join(", ");
+    const { rows } = await ask(`SELECT ${list} FROM ${tableName(d, table)} WHERE ${some.map((key) => `(${whereKey(d, columns, key)})`).join(" OR ")}`);
+    const found = new Map(rows.map((row) => [rowKey(row.slice(0, keys.length)), row]));
+    for (const key of some) {
+      const now = found.get(key);
+      const was = edits.was[key] ?? {};
+      if (now && Object.keys(edits.changed[key]).some((c) => now[read.indexOf(c)] !== was[c])) moved.add(key);
+    }
+    // An answer has room for only so much: the others are asked for again, until none of them comes.
+    const missing = some.filter((key) => !found.has(key));
+    if (missing.length === some.length) missing.forEach((key) => moved.add(key));
+    left = [...(missing.length === some.length ? [] : missing), ...left.slice(CHECKED)];
+  }
+  return moved;
+}
 
 export interface Change { sql: string; kind: "changed" | "removed" | "added"; key: string }
 /** One statement for each row: removed first, to make room for what is added. */
 export function changesSql(d: Dialect, table: TableName, columns: Column[], edits: Edits): Change[] {
   const name = tableName(d, table);
   const type = (column: string) => columns.find((c) => c.name === column)?.type;
-  const keys = columns.filter((c) => c.key);
-  const where = (key: string) => {
-    const values = JSON.parse(key) as (string | null)[];
-    if (!keys.length || values.length !== keys.length || values.includes(null)) throw new Error("a row without a key can't be changed");
-    return keys.map((c, i) => `${quoteName(d, c.name)} = ${literal(d, values[i], c.type)}`).join(" AND ");
-  };
+  const where = (key: string) => whereKey(d, columns, key);
   const none = isMysql(d.kind) ? "() VALUES ()" : "DEFAULT VALUES";
   return [
     ...edits.removed.map((key): Change => ({ kind: "removed", key, sql: `DELETE FROM ${name} WHERE ${where(key)}` })),
@@ -136,7 +170,8 @@ export function changesSql(d: Dialect, table: TableName, columns: Column[], edit
 export function without(edits: Edits, { kind, key }: Change): Edits {
   if (kind === "added") return { ...edits, added: edits.added.filter((r) => r.id !== key) };
   const { [key]: _, ...changed } = edits.changed;
-  return { ...edits, changed, removed: edits.removed.filter((k) => k !== key) };
+  const { [key]: __, ...was } = edits.was;
+  return { ...edits, changed, was, removed: edits.removed.filter((k) => k !== key) };
 }
 
 /** Asks for a table's foreign keys of one column: the column, then the schema, table and column it refers to. SQLite
