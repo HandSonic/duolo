@@ -156,7 +156,7 @@ duolo tui                                                         # Terminal-Obe
 
 ## Community
 
-- **In der App.** Der Sprechblasen-Knopf unten in der Seitenleiste öffnet die Duolo-Community neben deinen Aufgaben. Melde Fehler, wünsch dir Funktionen und bekomm Antworten dort, ohne deine Arbeit zu verlassen.
+- **In der App.** Der Personen-Knopf oben in der Seitenleiste öffnet die Duolo-Community neben deinen Aufgaben. Melde Fehler, wünsch dir Funktionen und bekomm Antworten dort, ohne deine Arbeit zu verlassen.
 - **WeChat-Gruppe** (auf Chinesisch). Wer neue Builds als Erster ausprobieren und mitentscheiden will, was als Nächstes kommt, scannt den Code mit WeChat. Ein Gruppencode gilt sieben Tage; ist dieser abgelaufen, findest du uns in der Community in der App.
 - **GitHub.** [Issues](https://github.com/OtterMind/duolo/issues) werden ebenfalls gelesen.
 
