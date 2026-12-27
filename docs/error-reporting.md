@@ -51,9 +51,10 @@
 - **发送**（`duolo_host::reports`）：只有桌面应用发。启动 45 秒后第一次，之后每 15 分钟看一次；没有待发的不联网；
   失败后加倍等待，最长 6 小时。同一个错误一天最多发一次，每天最多 20 个，崩溃先于命令失败。
 - **服务端**（`server/src/reports.ts`）：`POST /v1/reports`，有不认识的字段就整个拒绝（格式的样例见 `mobile/contract/reports.json`，
-  桌面、服务端、两个手机端的测试都读它）。不带账号、设备 ID、安装 ID；按地址限流只在内存里；应用、Nginx、APISIX 都不为这些接口记录地址。
+  桌面、服务端、两个手机端的测试都读它）。不带账号、设备 ID、安装 ID；按地址限流只在内存里；应用和 Nginx 不为这些接口记录地址；
+  国内那套的 APISIX 和别的业务共用，它的访问日志仍有 IP、时间和接口路径（不含内容），隐私政策里写明了。
   保留 30 天。
-- **聚合和告警**：同一个错误归为一组（`groupOf`）。没见过的、一小时内突然变多的发到 `REPORTS_WEBHOOK_URL`，同一组一天最多一次；
+- **聚合和告警**：同一个错误归为一组（`groupOf`）。没见过的、一小时内突然变多的发到 `REPORTS_WEBHOOK_URL`（飞书机器人或 `{ text }`，见 `server/src/alert.ts`），同一组一天最多一次；
   用户自己能处理的错误（有 `UserError` 错误码的）和“没有正常退出”只计数，不告警。
 - **查看**：`GET /v1/reports/groups` 和 `/v1/reports/groups/<编号>`，带 `REPORTS_ADMIN_TOKEN`。
 - **什么时候不发**（`reports::State`）：用户还没回应过提示（先留在本机）；关掉了；设了 `DO_NOT_TRACK` 或在 CI 里；

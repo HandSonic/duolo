@@ -124,7 +124,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       .map((d) => d.trim().toLowerCase())
       .filter(Boolean),
     apkDir: env.APK_DIR ?? "",
-    reports: { adminToken: env.REPORTS_ADMIN_TOKEN ?? "", webhookUrl: env.REPORTS_WEBHOOK_URL ?? "" },
+    reports: {
+      adminToken: env.REPORTS_ADMIN_TOKEN ?? "",
+      webhookUrl: env.REPORTS_WEBHOOK_URL ?? "",
+      webhookSecret: env.REPORTS_WEBHOOK_SECRET ?? "",
+    },
     adminEmails,
     account: {
       required: env.AUTH_REQUIRED !== "false",

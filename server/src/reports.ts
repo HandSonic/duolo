@@ -15,13 +15,16 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
 
+import { postWebhook } from "./alert.js";
 import { RateLimiter } from "./push.js";
 
 export interface ReportsConfig {
   /** Opens the developers' endpoints; empty leaves them closed. */
   adminToken: string;
-  /** Told about errors never seen before and ones suddenly common: gets `{ text }` as JSON. Empty: nobody is. */
+  /** Told about errors never seen before and ones suddenly common: see alert.ts. Empty: nobody is. */
   webhookUrl: string;
+  /** Signs what goes to a Feishu bot that checks signatures. */
+  webhookSecret: string;
 }
 
 export const REPORT_DAYS = 30;
@@ -175,13 +178,7 @@ export function registerReports(
   app: FastifyInstance,
   pool: Pool,
   config: ReportsConfig,
-  alert: Alert = (text) =>
-    fetch(config.webhookUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text }),
-      signal: AbortSignal.timeout(10_000),
-    }),
+  alert: Alert = (text) => postWebhook({ url: config.webhookUrl, secret: config.webhookSecret }, text),
 ) {
   const reportLimit = new RateLimiter(REPORT_LIMIT, LIMIT_WINDOW_MS);
   const bundleLimit = new RateLimiter(BUNDLE_LIMIT, LIMIT_WINDOW_MS);
@@ -219,9 +216,9 @@ export function registerReports(
       [group.id],
     );
     if (!rowCount || !alertLimit.allow("all")) return;
-    const text = `${created ? "New error" : "Error suddenly common"}: ${group.title} [${group.id}, ${record.version}, ${record.os}]`;
+    const text = `Duolo: ${created ? "new error" : "error suddenly common"}: ${group.title} [${group.id}, ${record.version}, ${record.os}]`;
     // Not waited for: the app sending has nothing to do with it.
-    void alert(text).catch(() => app.log.warn("error alert not delivered"));
+    void alert(text).catch((err: Error) => app.log.warn({ reason: err.message }, "error alert not delivered"));
   }
 
   async function spiking(id: string) {

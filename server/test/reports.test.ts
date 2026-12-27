@@ -96,7 +96,7 @@ it("tells the developers once about a new error, and not about one the user can 
   await send("POST", "/v1/reports", { reports: [panic] });
   await send("POST", "/v1/reports", { reports: [panic] });
   expect(alerts).toHaveLength(1);
-  expect(alerts[0]).toContain("New error: panic at crates/duolo-core/src/log.rs");
+  expect(alerts[0]).toContain("Duolo: new error: panic at crates/duolo-core/src/log.rs");
   const known = { ...failure, record: { ...failure.record, code: "notGitRepo" } };
   await send("POST", "/v1/reports", { reports: [known] });
   expect(alerts).toHaveLength(1);
