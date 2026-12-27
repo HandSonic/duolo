@@ -22,7 +22,8 @@ struct SignInView: View {
     @State private var failure: AppError?
     /// The nonce the Apple sign-in in progress asked for, as the server checks it.
     @State private var appleNonce = ""
-    @FocusState private var focused: Bool
+    /// One value for each field: with one for both, going from the email to the code changes nothing, and neither has it.
+    @FocusState private var focused: Field?
 
     var body: some View {
         let t = model.t
@@ -88,8 +89,9 @@ struct SignInView: View {
         if codeSent {
             Text(t("mobile.signIn.codeSent", ["email": email])).font(.app(14, relativeTo: .subheadline)).foregroundStyle(Palette.muted)
                 .multilineTextAlignment(compact ? .leading : .center).frame(maxWidth: .infinity, alignment: compact ? .leading : .center)
-            field(t("mobile.signIn.code"), text: $code)
+            field(t("mobile.signIn.code"), text: $code, .code)
                 .textContentType(.oneTimeCode).keyboardType(.numberPad)
+                .task { focused = .code }
                 .onChange(of: code) { _, next in
                     let digits = String(next.filter(\.isNumber).prefix(6))
                     // Tidied up, it comes back here once more: sent then.
@@ -111,16 +113,18 @@ struct SignInView: View {
             }
             .font(.app(14, relativeTo: .subheadline)).foregroundStyle(Palette.greenText).padding(.top, 4)
         } else {
-            field(t("mobile.signIn.email"), text: $email)
+            field(t("mobile.signIn.email"), text: $email, .email)
                 .textContentType(.emailAddress).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.send).onSubmit(sendCode)
             Button(t("mobile.signIn.sendCode"), action: sendCode).buttonStyle(PrimaryButtonStyle(small: true)).disabled(!looksLikeEmail)
         }
     }
 
-    private func field(_ placeholder: String, text: Binding<String>) -> some View {
+    private enum Field { case email, code }
+
+    private func field(_ placeholder: String, text: Binding<String>, _ focus: Field) -> some View {
         TextField(placeholder, text: text)
-            .focused($focused)
+            .focused($focused, equals: focus)
             .font(.app(15))
             .padding(.horizontal, 20).frame(minHeight: 44)
             .background(Palette.raised, in: .capsule)
@@ -175,7 +179,6 @@ struct SignInView: View {
                 try await model.sendCode(email: email, server: server)
                 codeSent = true
                 code = ""
-                focused = true
             } catch {
                 failure = error as? AppError ?? .server
             }
