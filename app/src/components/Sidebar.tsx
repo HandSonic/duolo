@@ -48,7 +48,7 @@ import { ProviderUsageRows, UsageMeter } from "./UsageMeter";
 import { usePhoneEntry } from "./PhoneEntry";
 import { decideCount } from "./Bot";
 import { DuoloMark } from "./DuoloMark";
-import { composing, isMac, kbd, modKey } from "../lib/platform";
+import { composing, isMac, kbd, macWindow, modKey } from "../lib/platform";
 import { beginPaneDrag } from "../lib/paneDrag";
 import { startEdgeResize } from "../lib/paneResize";
 import { onViewRequest } from "../lib/viewRequests";
@@ -56,7 +56,7 @@ import { WallpaperLayer } from "./WallpaperLayer";
 import { onWindowsDrive, useHosts } from "../lib/hosts";
 import { useStatusText } from "./WslSettings";
 import { isSsh } from "../lib/remoteLinks";
-import { folderEntry } from "../lib/folderMenu";
+import { desktopOnly, folderEntry } from "../lib/folderMenu";
 
 /** A project still being cloned (Add Project, finished before the clone): shown above the projects until added. */
 export interface CloningProjectView {
@@ -195,7 +195,7 @@ export function Sidebar(props: Props) {
     ...windowActions.map((action) => ({ label: action.title, run: () => openWindow(action, project.id, null) })),
     { label: t("projectRepos.menu"), run: () => setReposOf(project.id) },
     { label: t("projectSetup.menu"), run: () => setSetupOf(project.id) },
-    folderEntry(t, project.root, project.host, props.onError),
+    ...desktopOnly(folderEntry(t, project.root, project.host, props.onError)),
     { sep: true },
     { label: t("project.remove"), danger: true, run: () => props.onRemoveProject(project.id) },
   ];
@@ -330,13 +330,13 @@ export function Sidebar(props: Props) {
     ...(accountPlugins.tokens
       ? [{ id: "tokens", title: t("tokens.title"), icon: ChartColumn, on: view.kind === "tokens", run: props.onTokens }]
       : []),
-    {
+    ...desktopOnly({
       id: "notes",
       title: `${t("notes.title")} (${kbd("⌘⇧M")})`,
       icon: NotebookPen,
       on: view.kind === "notes",
       run: props.onNotes,
-    },
+    }),
     {
       id: "automations",
       title: t("automation.title"),
@@ -377,7 +377,7 @@ export function Sidebar(props: Props) {
     >
       {!props.collapsed && <WallpaperLayer region="sidebar" />}
       <div className="sidebar-top" data-tauri-drag-region>
-        {isMac && props.onToggleCollapse && (
+        {macWindow && props.onToggleCollapse && (
           <button
             className="icon-btn sidebar-collapse"
             title={`${t("sidebar.hide")} (${kbd("⌘B")})`}
@@ -449,7 +449,7 @@ export function Sidebar(props: Props) {
             <FolderPlus {...TOOL_ICON} />
           </button>
         )}
-        {!isMac && props.onToggleCollapse && (
+        {!macWindow && props.onToggleCollapse && (
           <button
             className="side-tool sidebar-collapse"
             title={`${t("sidebar.hide")} (${kbd("⌘B")})`}
@@ -464,7 +464,7 @@ export function Sidebar(props: Props) {
       </div>
 
       <div className="side-scroll">
-        {snap?.dispatch && !needle && (
+        {!__WEB__ && snap?.dispatch && !needle && (
           <BotRow
             snap={snap}
             active={view.kind === "task" && view.task === snap.bot}
@@ -626,7 +626,7 @@ export function Sidebar(props: Props) {
       </div>
 
       <SidebarWidgets />
-      {phone.card}
+      {!__WEB__ && phone.card}
       {accountPlugins.meter && <ProviderUsageRows />}
       <footer className="sidebar-foot">
         {accountPlugins.meter && (
@@ -673,7 +673,7 @@ export function Sidebar(props: Props) {
         />
         {/* Plugins can add any number of these: past the footer's width they scroll, and Settings stays in view. */}
         <div className="foot-icons">
-          {phone.button}
+          {!__WEB__ && phone.button}
           {footerEntries.map((entry) => {
             // Only built-in plugins open windows from here, and they have no folder for an icon of their own.
             const Icon = pluginIcon(entry.icon);
@@ -812,10 +812,10 @@ function TaskRow({
     ...(task.inPlace ? [] : [{ label: t("menu.review"), run: () => onOpenReview(task.id) }]),
     { label: t("sidebar.handoff"), run: () => onHandoff(task.id) },
     { sep: true },
-    folderEntry(t, task.worktree, task.host, onError),
+    ...desktopOnly(folderEntry(t, task.worktree, task.host, onError)),
     ...pluginMenu,
     { label: t("shell.openHere"), run: () => onOpenShell(task.id) },
-    { label: t("task.openTerminal"), run: () => void api.openTerminal(task.worktree, task.host) },
+    ...desktopOnly({ label: t("task.openTerminal"), run: () => void api.openTerminal(task.worktree, task.host) }),
     // 直接在项目文件夹里运行的没有分支。
     ...(task.inPlace ? [] : [{ label: t("sidebar.copyBranch"), run: () => void navigator.clipboard.writeText(task.branch) }]),
     { sep: true },

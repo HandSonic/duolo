@@ -6,12 +6,14 @@
 //! 这个 crate 不依赖任何 UI 库，以后搬进守护进程时可以原样复用。
 
 mod detect;
+mod folder;
 pub mod holder;
 mod session;
 mod status;
 mod title;
 
 pub use detect::{classify, shows_dialog, AgentState, Rules};
-pub use session::{Exit, Mirror, OutputHook, OutputSink, Session, SessionSpec, Size};
+pub use folder::terminal_directory;
+pub use session::{Exit, Mirror, OutputHook, OutputSink, Session, SessionSpec, Shown, Size, Watcher};
 pub use status::Reported;
 pub use vt100::Screen;

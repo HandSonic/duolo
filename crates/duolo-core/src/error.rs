@@ -218,6 +218,8 @@ pub enum UserError {
     InvalidFileName { name: String },
     #[error("cannot save {path}: {detail}")]
     CannotSaveFile { path: String, detail: String },
+    #[error("cannot serve browsers on {address}: {detail}")]
+    CannotListen { address: String, detail: String },
     #[error("cannot move {path} to the trash")]
     CannotTrashFile { path: String },
     #[error("access denied to project folder {path}")]
@@ -564,6 +566,7 @@ impl UserError {
             Self::FileExists { .. } => "fileExists",
             Self::InvalidFileName { .. } => "invalidFileName",
             Self::CannotSaveFile { .. } => "cannotSaveFile",
+            Self::CannotListen { .. } => "cannotListen",
             Self::CannotTrashFile { .. } => "cannotTrashFile",
             Self::ProjectAccessDenied { .. } => "projectAccessDenied",
             Self::ProjectTooBroad { .. } => "projectTooBroad",
@@ -782,6 +785,10 @@ impl UserError {
             | Self::AgentPluginInvalid { path, detail }
             | Self::CannotSaveFile { path, detail } => {
                 params.insert("path", path.clone());
+                params.insert("detail", detail.clone());
+            }
+            Self::CannotListen { address, detail } => {
+                params.insert("address", address.clone());
                 params.insert("detail", detail.clone());
             }
             Self::InvalidSchedule { expr } => {
@@ -1067,6 +1074,7 @@ mod tests {
             UserError::FileExists { path: "/x".into() },
             UserError::InvalidFileName { name: "n".into() },
             UserError::CannotSaveFile { path: "/x".into(), detail: "d".into() },
+            UserError::CannotListen { address: "127.0.0.1:1".into(), detail: "d".into() },
             UserError::CannotTrashFile { path: "/x".into() },
             UserError::ProjectAccessDenied { path: "/x".into() },
             UserError::ProjectTooBroad { path: "/x".into() },

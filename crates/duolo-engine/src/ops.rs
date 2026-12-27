@@ -901,6 +901,18 @@ pub fn add_folder(engine: &Mutex<Engine>, path: &str) -> Result<ProjectId> {
     lock(engine).add_project(&path)
 }
 
+/// Adds the repository just cloned to `dest` as a project. Git is asked for its top folder before taking the lock.
+pub fn add_cloned_project(engine: &Mutex<Engine>, dest: &Path) -> Result<ProjectId> {
+    let root = duolo_git::repo_root(dest).unwrap_or_else(|_| dest.to_path_buf());
+    Ok(lock(engine).add_project_as(&root, false)?.0)
+}
+
+/// Adds the repository just cloned to `dest`, outside the project's folder, to `project`; as [`add_cloned_project`].
+pub fn add_cloned_repo(engine: &Mutex<Engine>, project: &ProjectId, dest: &Path) -> Result<PathBuf> {
+    let root = duolo_git::repo_root(dest).map_err(|_| UserError::NoRepository)?;
+    lock(engine).add_repo_at(project, root)
+}
+
 /// The folder a clone of `url` goes to: `name` when given, else the repository's name; refused when `url` isn't one.
 pub fn clone_name(url: &str, name: Option<&str>) -> Result<String> {
     let from_url = duolo_git::repo_name_from_url(url)
@@ -1304,6 +1316,19 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         git(dir, &["init", "-q", "-b", "main"]);
         git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+    }
+
+    #[test]
+    fn adding_a_clone_runs_nothing_slow_under_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, web) = (dir.path().join("api"), dir.path().join("web"));
+        repo_at(&api);
+        repo_at(&web);
+        let engine = Mutex::new(Engine::open(Paths::at(dir.path().join("home"))).unwrap());
+        assert_eq!(slow_calls_held(|| drop(add_cloned_project(&engine, &api).unwrap())), 0);
+        let project = lock(&engine).state().projects[0].id.clone();
+        assert_eq!(slow_calls_held(|| drop(add_cloned_repo(&engine, &project, &web).unwrap())), 0);
+        assert_eq!(lock(&engine).state().projects[0].extra_repos.len(), 1);
     }
 
     /// Typing and the window wait for the engine's lock: git and the look for the agent's program go on without it.

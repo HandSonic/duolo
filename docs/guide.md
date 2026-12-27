@@ -42,7 +42,7 @@ When a new version is out, a small icon appears next to the settings gear; click
 
 With Homebrew, `brew upgrade --cask duolo` updates too, and `brew uninstall --cask duolo` removes Duolo (add `--zap` to also delete `~/.duolo`).
 
-**On a server without a desktop**, install only the `duolo` command (Linux x86_64 or ARM, glibc 2.31+, also in WSL): `curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only`, then use `duolo tui` over SSH. It creates tasks and runs the terminal UI; automations and Duolo Bot run only in the desktop app.
+**On a server without a desktop**, install only the `duolo` command (Linux x86_64 or ARM, glibc 2.31+, also in WSL): `curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only`, then use `duolo tui` over SSH, or `duolo serve --web` to use it [in a browser](#duolo-in-a-browser). Automations run in the desktop app and in `duolo serve`; Duolo Bot only in the desktop app.
 
 **Coming soon:** winget and an apt repository.
 
@@ -93,7 +93,7 @@ For development, `cd app && pnpm tauri dev` reloads the interface as you edit.
 
 ### Agents
 
-- **The real CLIs.** The main pane is the agent itself (Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot, OpenCode, Grok and 36 more), and you can switch between them per task. Duolo doesn't change how they behave.
+- **The real CLIs.** The main pane is the agent itself (Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot, OpenCode, Grok and 37 more), and you can switch between them per task. Duolo doesn't change how they behave.
 - **Terminal or chat.** Claude Code, Codex, Pi and agents that speak ACP (OpenCode, Grok, Antigravity, Gemini CLI, GitHub Copilot, Qwen Code, DeepSeek Harness, Hermes, Kimi Code, Kilo Code, goose, WorkBuddy Code, Cline, TRAE CLI, Cursor CLI, Droid, Kiro, Qoder CLI and Auggie) can also run in chat mode: Duolo draws the conversation, tool calls and approval buttons itself, and streams the reply as it is written. Commands and consecutive tool calls appear as a count. Click it to show or hide the individual steps. You can keep writing while the agent works: Claude Code and Codex read your message within the running turn, the others once it ends. Until then it waits at the end of the chat, where you can edit it, take it back, or stop the agent and send it right away. Stopping the agent puts the messages it has not read on hold, also when the agent restarts: send them one by one, or write another message and they go first. Drag the ones the agent was not handed yet to change their order. Messages still waiting and what you had started to write are kept when you restart Duolo; the messages come back on hold. The phone app shows what the agent has not read too, and can send it now or take it back. Switch with the icons in the bar at the bottom of the task, next to its permission (⚡); it continues the same session, and new tasks use your last choice.
 - **Hand off to another agent.** Click the agent's name at the left of the task's bottom bar (or right-click the task) and choose who takes over in the same folder or continues in a new task. A new task copies the current code, uncommitted changes included, to its own branch, and the original agent keeps working, so both run side by side. Either way the new agent gets the request and the recent conversation, plus an optional note from you, and looks at the current changes first. Switch back within a day and the earlier agent picks up its own conversation, told what happened while it was away. Use `duolo handoff <task> --to codex [--fork] [note]`. In the terminal UI, press `t`.
 - **No startup questions.** Before starting an agent in a task, Duolo marks the folder as trusted in Claude Code (`~/.claude.json`) and Codex (`~/.codex/config.toml`, for the repository) and turns off their update prompts, so they don't stop to ask. Claude's entry is removed when the task closes.
@@ -122,6 +122,52 @@ For development, `cd app && pnpm tauri dev` reloads the interface as you edit.
 - **One computer at a time.** Connecting from another one takes the server over, and the first says so.
 - **Updates.** After Duolo here updates, the server's does too when you connect. While agents work or commands run in terminals there, it asks first: agents are interrupted and resume, terminals close.
 - **Command line and Duolo Bot.** `duolo status` lists a server's tasks as `ssh:<server>/<number>`, and `duolo send ssh:devbox/3 "…"` works like for one on this computer; it needs a sign-in without a password.
+
+### Duolo in a browser
+
+Run Duolo on your own Linux server and use it from the browser of any computer: projects, tasks, terminals, chat, changes, reviews, merging and pull requests. Agents keep working when you close the page. It is for one person: **whoever signs in can run any command as the server's user**, so for several people give each their own user or container.
+
+**Install it on the server** (x86_64 or ARM64, glibc 2.31+), where agents can use its tools and git sign-ins:
+
+1. `curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only`
+2. Start it with `duolo serve --web`, or keep it running with systemd (the last command keeps it going after you sign out):
+
+   ```ini
+   # ~/.config/systemd/user/duolo.service
+   [Service]
+   ExecStart=%h/.duolo/bin/duolo serve --web
+   Restart=always
+   RestartSec=5
+   KillMode=mixed
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+   ```sh
+   systemctl --user enable --now duolo
+   sudo loginctl enable-linger "$USER"
+   ```
+
+**Or use Docker**: download [docker/compose.yml](../docker/compose.yml), then run `docker compose up -d`. Projects, agents and sign-ins are kept in the `home` volume. No agent comes with the image: install and sign in to one with `docker compose exec duolo bash`, for example `npm install -g @openai/codex`, then `codex`. If your projects need more tools, build an image of your own `FROM ghcr.io/ottermind/duolo`. To update, run `docker compose pull && docker compose up -d`.
+
+**Docker on Windows or a Mac** works the same with Docker Desktop (on Windows in its default Linux container mode; virtualization has to be on in the BIOS). For work on that computer alone the desktop app fits better, as agents in the container:
+
+- see none of the computer's files, sign-ins or tools: clone projects in the page, and sign in to agents and git in the container. To work on a folder of the computer, add a line such as `- ./code:/home/duolo/code` under `volumes`; large repositories are slower that way.
+- run on Linux, so they can't use Xcode, Visual Studio or other tools of the computer's own system.
+- stop while the computer sleeps or Docker Desktop is closed.
+
+**Open it.** Duolo listens on port 7420 of the server itself only. Without encryption nothing else should reach it, so choose one:
+
+- **SSH tunnel**: `ssh -L 7420:127.0.0.1:7420 user@server`, then open `http://localhost:7420`.
+- **Tailscale**: `tailscale serve 7420`, and start Duolo with `--origin https://<server>.<tailnet>.ts.net`.
+- **Your own domain**: a reverse proxy with HTTPS that passes WebSockets on (Caddy does: `reverse_proxy 127.0.0.1:7420`), and `--origin https://duolo.example.com`.
+
+**Sign in.** `duolo web link` on the server (`docker compose exec duolo duolo web link` with Docker) prints a link that works once, within 10 minutes. The browser stays signed in. `duolo web status` lists the browsers, and `duolo web revoke` signs them out.
+
+- **With the desktop app.** The desktop can connect to the same server under **Settings → Remote hosts**: both show the same tasks, and neither pushes the other out.
+- **Restarting** the server's Duolo interrupts agents, which then resume where they were; shells you opened close.
+- **Not in the browser:** editing files, installing or signing in to agents with a click, plugins and databases, Duolo Bot, voice and phones. A few shortcuts such as ⌘N belong to the browser: use the buttons or ⌘K.
 
 ### Review, merge and pull requests
 

@@ -22,7 +22,7 @@
   <img src="server/site/shots/phone-tasks.webp" height="420" alt="Duolo on iPhone: the tasks of all projects, two of them waiting for you">
 </p>
 
-Duolo is a desktop app for running coding agents in parallel. Every task gets its own git branch and worktree with the agent's real CLI inside. A second model reviews the work, and one bot can run all of it for you. Everything runs on your computer with your own accounts. macOS, Windows and Linux, plus apps for [iPhone](https://apps.apple.com/us/app/duolo/id6839929556) and [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
+Duolo is a desktop app for running coding agents in parallel. Every task gets its own git branch and worktree with the agent's real CLI inside. A second model reviews the work, and one bot can run all of it for you. Everything runs on your own computer or server, with your own accounts. macOS, Windows and Linux, plus apps for [iPhone](https://apps.apple.com/us/app/duolo/id6839929556) and [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
 
 ## Design principles
 
@@ -41,7 +41,7 @@ Duolo is a desktop app for running coding agents in parallel. Every task gets it
 - **Pick up where you left off.** Import a session you started outside Duolo, from any installed agent and any folder, and it resumes in place, with its own history.
 - **One row tells you who needs you.** Agents report their own state, so Duolo doesn't have to guess from the screen. Each task's row says running, waiting for you, done or failed, and `⌥↓` jumps to the next one that needs you. Agents start without stopping at trust or update prompts.
 - **Mix agents in one task.** Claude writes, Codex reviews, and Gemini takes over halfway. You can also fork a task so two agents try it in parallel. Switch back and each agent picks up its own conversation.
-- **Drive it from anywhere.** From your desk, your phone, by voice, from the `duolo` command line, or from a terminal UI over SSH. They all work with the same tasks.
+- **Drive it from anywhere.** From your desk, your phone, a browser, by voice, from the `duolo` command line, or from a terminal UI over SSH. They all work with the same tasks.
 
 ### One writes, another reviews
 
@@ -51,15 +51,22 @@ You don't have to read every diff yourself. Any agent can review another's work 
 
 Pinned at the top of the sidebar, Duolo Bot is where you start. Tell it what you want, across all your projects. It splits the work into tasks, keeping dependent steps in one task, picks the agents and starts them, and tells you in one line who got what. Then it follows up: it sets itself wake-ups, checks on tasks when they stop, and comes back to you only when something needs a decision. Big plans wait for your approval. Merging, pushing, pull requests and installing plugins always do, and that rule is enforced in code, not left to the bot. It runs on whichever agent you pick, remembers how you like to work in a `memory.md` you can edit, and on your phone it's the first screen you see.
 
+### On your own server, from any browser
+
+Agents don't have to run on your laptop. Add a Linux server you reach over SSH, and its projects, agents and terminals sit in the desktop app beside your local ones. Close the laptop and they keep working. Or run `duolo serve --web` on the server, directly or with [Docker Compose](docker/compose.yml), and open Duolo in any browser, with nothing to install where you are: start tasks, talk to agents, review, merge and open pull requests. The desktop app and the browser show the same tasks. It's your own copy, for you alone, and it can only be reached from the server itself until you open a way in over SSH, Tailscale or HTTPS.
+
 ### Light enough to leave running
 
 Duolo is a Rust core in a Tauri shell that uses the system's own WebView, and its phone apps are native Swift and Kotlin. That makes it a fraction of the size of tools built on Electron and React Native: a 33 MB download on a Mac and 12 MB on Windows, 10.5 MB on iPhone and 4.5 MB on Android. With ten Claude Code tasks open it uses 160–370 MB of memory, a third to a sixth of what Orca uses for the same tasks, and about half its CPU. Idle tasks stay cheap. When the window is hidden, its animations, timers and screen updates stop, and a task's changes are counted again only when something could have changed them, so the CPU and GPU go to your agents. Background checks, such as finding task folders whose build output takes disk space, are plain code and cost no tokens.
 
 ### And more
 
+- **GitHub and GitLab, from issue to merge.** Start a task from an issue or an open pull or merge request. Follow its checks and comments beside the task, send failed checks and feedback to the agent, and merge when it's ready. Self-hosted GitLab works too.
+- **Change course halfway.** In chat view you can keep writing while the agent works; Claude Code and Codex read it right away. With those two you can also go back to an earlier message and take the files back with it.
 - **Voice that knows your code.** Press `⌥Space` and talk. Recognition knows the task's file names and code names, and joins names said in pieces ("use state" → `useState`). Works on your phone too.
 - **Point the agent at exactly what you mean.** Type `@` in chat, or press `⌘⇧U` in the terminal, to attach a file, the task's changes, a branch, a table or the rows you picked from a query. The agent gets what you chose, as data, and nothing is sent until you send it.
-- **Agents that can read your database.** Add a SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse or DuckDB connection to a project, then decide per task: read only, confirm each write, or read and write. The agent asks when it needs more, and beside the task you see every query it ran, with the results as a table or a chart. Passwords are kept in the system's credential store.
+- **Agents that can read your database.** Add a connection to a project, for any of 20 databases (SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, ClickHouse, DuckDB, TiDB, Dameng and more), through an SSH jump host if you need one, then decide per task: read only, confirm each write, or read and write. The agent asks when it needs more, and beside the task you see every query it ran, with the results as a table or a chart. Passwords are kept in the system's credential store.
+- **Files and notes beside the task.** Open, edit and search files with syntax highlighting, preview Markdown and HTML, and keep notes you can hand to an agent.
 - **Plugins.** Install them from the catalog, or ask Duolo Bot to make one for you. A plugin that runs code stays off until you agree to what it may do.
 - **Doesn't stop at a usage limit.** Sign in to several Claude or ChatGPT accounts. When one runs out, the task moves to the next and continues the same conversation.
 - **See where the tokens go.** One page shows the tokens your agents used over a day, a week or up to 90 days, per agent and model, sessions run outside Duolo included.
@@ -103,6 +110,7 @@ An Electron app carries its own Chromium and Node.js; Duolo's window uses the We
 | Voice input that knows the task's code names | ✓ automatic | Dictation with a vocabulary you maintain |
 | Terminal UI over SSH | ✓ | – |
 | Agents on remote machines | ✓ SSH servers | ✓ SSH hosts, remote server, cloud VMs |
+| In a browser, from your own server | ✓ installed or with Docker Compose | ✓ `orca serve` |
 | Bots in Slack, GitHub and Linear | – | ✓ |
 
 Measured on an Apple silicon Mac with [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 against Orca 1.4.301, each with ten Claude Code tasks, counting the app's own processes and the git commands it runs, not the agents. Download sizes are Duolo 0.2.30 and Orca 1.4.309; phone sizes are the App Store size and the universal APK. Orca's features are taken from its README and website in December 2026; "–" means we couldn't find it there.
@@ -131,11 +139,21 @@ The script picks the build for your system, checks it, installs the app and puts
 
 **Phone:** scan the download QR code in Settings → Phone on your computer, or get Duolo from the [App Store](https://apps.apple.com/us/app/duolo/id6839929556) or [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (or the `.apk` in the latest release). Then pair it with the QR code in the same place and approve the phone on your computer.
 
+**On a Linux server, to use from a browser:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # keeps running until you stop it
+duolo web link      # in another terminal: prints a link that signs a browser in
+```
+
+It listens on `127.0.0.1:7420` of the server. Reaching it from elsewhere, systemd and Docker are in the [Guide](docs/guide.md#duolo-in-a-browser).
+
 You also need git and at least one agent CLI. Duolo can install Claude Code and Codex for you and sign you in with your Claude or ChatGPT account. Install options, every package, a command-line-only install for servers, and building from source are in the [Guide](docs/guide.md#install).
 
 ## Quick start
 
-1. **Add a project** (`⌘O`): open a folder, clone one or more repositories from GitHub, or pick a repository Duolo found on your computer. For a one-off with no project, press `⌘⌥N` for a quick task.
+1. **Add a project** (`⌘O`): open a folder, clone one or more repositories from GitHub or GitLab, or pick a repository Duolo found on your computer. For a one-off with no project, press `⌘⌥N` for a quick task.
 2. **Describe the task** (`⌘N`): type or say what you want and press Enter. Duolo creates a branch and a worktree and starts the agent. Or tell Duolo Bot, and it starts the tasks for you.
 3. **Review** (`⌘⇧R`): a second agent reviews the change and you send its findings back. Then open Changes to merge the branch or create a pull request.
 
@@ -145,13 +163,14 @@ From the command line:
 cd ~/code/shop
 duolo                                                 # open Duolo with this repository
 duolo new "Export orders as CSV, filter by date"      # create a task without opening the app
-duolo new --issue 123                                 # create a task from GitHub issue #123
+duolo new --issue 123                                 # create a task from GitHub or GitLab issue #123
 duolo new --repo api --repo web "Rename userId"       # one task across two repositories
 duolo new --no-project "Convert these CSVs to JSON"   # a quick task, no project or git
 duolo review 3 -r codex                               # have Codex review task 3
 duolo handoff 3 --to gemini --fork                    # Gemini tries it in a new task; task 3 keeps going
 duolo pr 3                                            # push task 3's branch and open a pull request
 duolo tui                                             # terminal UI, handy over SSH
+duolo serve --web                                     # use Duolo in a browser, from your own server
 ```
 
 ## Community

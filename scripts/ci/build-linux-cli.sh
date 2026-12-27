@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the standalone Linux duolo (no voice input) in Ubuntu 20.04, so it runs on glibc 2.31 and newer: the oldest
+# Builds the standalone Linux duolo (no voice input, but able to serve browsers) in Ubuntu 20.04, so it runs on glibc 2.31 and newer: the oldest
 # systems people still keep in WSL (Ubuntu 20.04, Debian 11). Built on the job's own, newer system it would need that
 # system's glibc and not start on them. The binary lands in target/glibc-2.31/<debug|release>/duolo.
 #
@@ -26,6 +26,6 @@ docker run --rm \
     curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain stable
     . /cargo/env
     ldd --version | sed -n 1p  # sed reads it all: head would stop ldd with SIGPIPE under pipefail
-    cargo build --locked -p duolo-cli --no-default-features $PROFILE
+    cargo build --locked -p duolo-cli --no-default-features --features web $PROFILE
     # Files the container made belong to the user running the job, not root.
     chown -R "$OWNER" /src/target/glibc-2.31 /cargo/registry'

@@ -980,6 +980,8 @@ pub struct Engine {
     /// Terminals a phone shows at its own size (docs/mobile.md, "Terminal on the phone"): the watch that asked, and
     /// that size. Until it stops watching or the user types on the desktop, the desktop's resizes are only kept.
     phone_fit: HashMap<AgentKey, (u64, Size)>,
+    /// The watches that are browsers' (`duolo serve --web`, docs/design/web-client.md), not phones'.
+    browsers: HashSet<u64>,
     /// 多个账号，见 `accounts.rs`。
     pub(crate) accounts: crate::accounts::Accounts,
     /// The models each kind of agent offers, see `models.rs`.
@@ -1121,6 +1123,7 @@ impl Engine {
             pane: Size::new(24, 80),
             sizes: HashMap::new(),
             phone_fit: HashMap::new(),
+            browsers: HashSet::new(),
             accounts: crate::accounts::Accounts::new(&settings),
             models,
             agent_packages: Box::new(|_| true),
@@ -1559,6 +1562,37 @@ impl Engine {
         self.changes().raise();
     }
 
+    /// Whether `key`'s terminal is at a browser's size now: narrower on the desktop until someone types there.
+    pub fn browser_fitted(&self, key: AgentKey) -> bool {
+        self.phone_fit.get(&key).is_some_and(|(watch, _)| self.browsers.contains(watch)) && self.phone_fitted(key)
+    }
+
+    /// The browser that watches `key`'s terminal as `watch` shows it at `size` now. Without a desktop (`alone`) the
+    /// terminal takes that size; beside one it does only while it is at this browser's size already.
+    pub fn resize_in_browser(&mut self, key: AgentKey, watch: Option<u64>, size: Size, alone: bool) {
+        if alone {
+            self.phone_fit.remove(&key);
+            self.set_agent_size(key, size);
+        } else if let Some(watch) = watch.filter(|watch| self.fitted_by(key, *watch)) {
+            self.fit_to_phone(key, watch, Some(size));
+        }
+    }
+
+    /// The user typed into `key`'s terminal in a browser: it takes that browser's size, beside a desktop as a phone
+    /// does, until someone types elsewhere (see [`typed_keys`]).
+    pub fn typed_in_browser(&mut self, key: AgentKey, watch: u64, size: Size, alone: bool, bytes: &[u8]) {
+        if !typed_keys(bytes) {
+            return;
+        }
+        if !alone {
+            if !self.fitted_by(key, watch) {
+                self.fit_to_phone(key, watch, Some(size));
+            }
+        } else if self.sessions.get(&key).is_some_and(|s| s.size() != size) {
+            self.resize_in_browser(key, Some(watch), size, true);
+        }
+    }
+
     // ---- 项目 ----
 
     /// Adds `path` as a project; one added already is given back as it is.
@@ -1697,7 +1731,11 @@ impl Engine {
     /// Adds a repository from elsewhere to the project (one in its folder is found anyway): a single-repository
     /// project becomes one whose tasks can change several. Returns the repository's root.
     pub fn add_existing_repo(&mut self, project: &ProjectId, path: &Path) -> Result<PathBuf> {
-        let root = duolo_git::repo_root(path).map_err(|_| UserError::NoRepository)?;
+        self.add_repo_at(project, duolo_git::repo_root(path).map_err(|_| UserError::NoRepository)?)
+    }
+
+    /// [`Engine::add_existing_repo`] with the repository's top folder already looked up.
+    pub(crate) fn add_repo_at(&mut self, project: &ProjectId, root: PathBuf) -> Result<PathBuf> {
         if !duolo_git::is_repo_root(&root) {
             return Err(UserError::NoRepository.into());
         }
@@ -3080,11 +3118,34 @@ impl Engine {
         Ok((key, id, mirror))
     }
 
+    /// Mirrors any agent's terminal, a shell's too, to a browser beside the desktop's and the phones': `start` gets what
+    /// it shows now, then the watcher every new byte and size, until [`Engine::unwatch_terminal`]. With `session`, only
+    /// while that one is the agent's; None when it no longer is.
+    pub fn watch_in_browser(
+        &mut self,
+        key: AgentKey,
+        session: Option<u64>,
+        watcher: duolo_pty::Watcher,
+        start: impl FnOnce(duolo_pty::Mirror),
+    ) -> Result<Option<u64>> {
+        if session.is_some() && self.session_id(key) != session {
+            return Ok(None);
+        }
+        let id = self.sessions.get(&key).ok_or(UserError::AgentNotRunning)?.watch_from(watcher, start);
+        self.browsers.insert(id);
+        Ok(Some(id))
+    }
+
     pub fn unwatch_terminal(&mut self, key: AgentKey, id: u64) {
         // The phone that had it at its size is gone: the desktop's size again.
         if self.phone_fit.get(&key).is_some_and(|(watch, _)| *watch == id) {
             self.fit_to_phone(key, id, None);
         }
+        // What it watched may be gone already: a session that was replaced took its watchers along.
+        if self.phone_fit.get(&key).is_some_and(|(watch, _)| *watch == id) {
+            self.phone_fit.remove(&key);
+        }
+        self.browsers.remove(&id);
         if let Some(session) = self.sessions.get(&key) {
             session.unwatch(id);
             self.changes().raise();
@@ -3093,7 +3154,7 @@ impl Engine {
 
     /// Whether another watcher (a phone) mirrors `key`'s terminal.
     pub fn terminal_watched(&self, key: AgentKey) -> bool {
-        self.sessions.get(&key).is_some_and(|s| s.watched())
+        self.sessions.get(&key).is_some_and(|s| s.watchers().iter().any(|id| !self.browsers.contains(id)))
     }
 
     /// The size of the terminal `id` watches: None once that process is gone (exited, or restarted as another). An

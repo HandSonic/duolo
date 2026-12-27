@@ -1619,7 +1619,7 @@ fn document_base(
         .zip(agent)
         .filter(|_| distro.is_none())
         .and_then(|(task, agent)| state.engine().session(key(task, agent))?.pid());
-    shell.and_then(crate::platform::terminal_directory).unwrap_or_else(|| PathBuf::from(worktree))
+    shell.and_then(duolo_engine::terminal_directory).unwrap_or_else(|| PathBuf::from(worktree))
 }
 
 fn document_error(err: std::io::Error, path: String, base: &std::path::Path) -> UserError {

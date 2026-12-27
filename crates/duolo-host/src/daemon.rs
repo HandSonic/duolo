@@ -116,6 +116,16 @@ impl Drop for Closing {
     }
 }
 
+/// Why the daemon ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// A desktop asked it to, which stopped the agents.
+    Asked,
+    /// The user or the system stops it (Ctrl-C, `systemctl stop`, `docker stop`): its agents go on in the next one.
+    #[cfg(feature = "web")]
+    Terminated,
+}
+
 /// Serves desktops on the socket until one asks to shut down, or nobody has needed it for a while. `open` makes the
 /// host once this is known to be the only daemon. Returns at once when another already runs.
 pub fn run(paths: &Paths, open: impl FnOnce() -> anyhow::Result<Arc<HostState>>) -> anyhow::Result<()> {
@@ -124,6 +134,120 @@ pub fn run(paths: &Paths, open: impl FnOnce() -> anyhow::Result<Arc<HostState>>)
         eprintln!("serve: a daemon already runs here");
         return Ok(());
     };
+    host(&place, false, open, |_server, _ends| {
+        // Browsers are served where they were before a desktop had this daemon take over.
+        #[cfg(feature = "web")]
+        {
+            let web = crate::web::Web::new(paths);
+            _server.set_web(web.clone());
+            web.resume(_server);
+        }
+        Ok(())
+    })
+}
+
+/// `duolo serve --web`: the daemon in the foreground, for systemd and Docker, serving browsers too. While another
+/// daemon runs here, one a desktop started, that one is told to serve them and this waits to take over from it, so no
+/// agent is interrupted.
+#[cfg(feature = "web")]
+pub fn run_web(
+    paths: &Paths,
+    wanted: crate::web::Wanted,
+    started: impl FnOnce(std::net::SocketAddr),
+    open: impl FnOnce() -> anyhow::Result<Arc<HostState>>,
+) -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+    let place = Place::of(paths)?;
+    let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])?;
+    let (waiting, serving) = (Arc::new(AtomicBool::new(false)), Arc::new(OnceLock::<mpsc::Sender<Ends>>::new()));
+    {
+        let (paths, waiting, serving) = (paths.clone(), waiting.clone(), serving.clone());
+        thread::spawn(move || {
+            if signals.forever().next().is_none() {
+                return;
+            }
+            if waiting.load(Ordering::SeqCst) {
+                // A desktop's daemon serves browsers for this one: whoever stops this wants none served.
+                let _ = request(&paths, "web_unwanted", &Value::Null);
+                std::process::exit(0);
+            }
+            let _ = serving.wait().send(Ends::Terminated);
+        });
+    }
+    let _lock = match place.lock()? {
+        Some(lock) => lock,
+        None => {
+            waiting.store(true, Ordering::SeqCst);
+            hand_over(&place, &wanted)?;
+            let lock = place.lock_file()?;
+            lock.lock()?;
+            let lock = FileLock::held(lock);
+            waiting.store(false, Ordering::SeqCst);
+            eprintln!("serve: the other daemon ended, taking over");
+            lock
+        }
+    };
+    if std::process::id() == 1 {
+        eprintln!("serve: this is process 1, which nothing cleans up after: use `docker run --init`");
+    }
+    let web = crate::web::Web::new(paths);
+    // Before the agents that go on are started: a service manager tries again and again, and would start them each time.
+    let listener = web.bind(&wanted)?;
+    host(&place, true, open, |server, ends| {
+        server.set_web(web.clone());
+        started(web.start(server, wanted, listener)?);
+        let _ = serving.set(ends.clone());
+        Ok(())
+    })
+}
+
+/// Has the daemon that runs here serve browsers, when it is of this build.
+#[cfg(feature = "web")]
+fn hand_over(place: &Place, wanted: &crate::web::Wanted) -> anyhow::Result<()> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    let stream = loop {
+        match UnixStream::connect(&place.socket) {
+            Ok(stream) => break stream,
+            // It is starting still.
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
+            Err(err) => return Err(err.into()),
+        }
+    };
+    let theirs = ask(&stream, "status", &Value::Null, STOP_TIMEOUT)?["build"].as_str().unwrap_or_default().to_string();
+    if theirs == crate::rpc::build() {
+        let address = said(answer(&stream, "web_open", &serde_json::to_value(wanted)?, STOP_TIMEOUT)?)?;
+        let address = address.as_str().unwrap_or_default();
+        eprintln!("serve: a daemon already runs here and serves browsers now on {address}; waiting to take over");
+    } else {
+        eprintln!("serve: a daemon of build {theirs} runs here; waiting to take over once it ends");
+    }
+    Ok(())
+}
+
+/// Asks the daemon that runs here; `None` when there is none.
+pub fn request(paths: &Paths, method: &str, params: &Value) -> Res<Option<Value>> {
+    let place = Place::of(paths)?;
+    let Ok(stream) = UnixStream::connect(&place.socket) else { return Ok(None) };
+    Ok(Some(said(answer(&stream, method, params, STOP_TIMEOUT)?)?))
+}
+
+/// An answer's result, or the daemon's own error, which is worded in the user's language here.
+fn said(mut answer: Value) -> Res<Value> {
+    match answer.get_mut("error").map(Value::take) {
+        Some(error) => Err(serde_json::from_value::<crate::rpc::RpcError>(error).map_err(anyhow::Error::from)?.into()),
+        None => Ok(answer["result"].take()),
+    }
+}
+
+/// Runs the daemon, whose lock is held. `ready` gets it once desktops are served, with a way to end it.
+/// `stays`: whoever started it wants it to run, needed or not. A service manager would only start it again.
+fn host(
+    place: &Place,
+    stays: bool,
+    open: impl FnOnce() -> anyhow::Result<Arc<HostState>>,
+    ready: impl FnOnce(&Arc<Server>, &mpsc::Sender<Ends>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let info = Info { machine: machine(), pid: std::process::id() };
     std::fs::write(place.dir.join("serve.json"), serde_json::to_vec(&info)?)?;
     // Left by one that was killed.
@@ -134,6 +258,14 @@ pub fn run(paths: &Paths, open: impl FnOnce() -> anyhow::Result<Arc<HostState>>)
     eprintln!("serve: duolo {} listens on {}", crate::rpc::build(), place.socket.display());
 
     let (shut_down, asked) = mpsc::channel();
+    if let Err(err) = ready(&server, &shut_down) {
+        // Those it resumed just now go on in the next one.
+        let _ = server.host().engine().prepare_restart();
+        server.stop_agents();
+        server.stop();
+        let _ = std::fs::remove_file(&place.socket);
+        return Err(err);
+    }
     let accepting = server.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -147,7 +279,7 @@ pub fn run(paths: &Paths, open: impl FnOnce() -> anyhow::Result<Arc<HostState>>)
                 let Ok(reads) = stream.try_clone() else { return };
                 let out = Arc::new(Out::new(Closing(stream)));
                 if server.serve_client(BufReader::new(reads), &out) == Ended::ShutDown {
-                    let _ = shut_down.send(());
+                    let _ = shut_down.send(Ends::Asked);
                 }
             });
         }
@@ -155,10 +287,25 @@ pub fn run(paths: &Paths, open: impl FnOnce() -> anyhow::Result<Arc<HostState>>)
     let mut idle_since = Instant::now();
     loop {
         match asked.recv_timeout(IDLE_CHECK) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Ends::Asked) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            #[cfg(feature = "web")]
+            Ok(Ends::Terminated) => {
+                // Browsers aren't served again until the user, or the service manager, says so.
+                if let Some(Err(err)) = server.web().map(|web| web.close()) {
+                    eprintln!("web: {err}");
+                }
+                let resuming = server.host().engine().prepare_restart();
+                match resuming {
+                    Ok(count) => eprintln!("serve: stopped by the system, {count} agents go on next time"),
+                    Err(err) => eprintln!("serve: stopped by the system: {err}"),
+                }
+                let _ = std::fs::remove_file(&place.socket);
+                server.stop_agents();
+                break;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if !server.idle() {
+        if stays || !server.idle() {
             idle_since = Instant::now();
         } else if idle_since.elapsed() >= IDLE_EXIT {
             eprintln!("serve: nobody needs this, ending");
@@ -222,7 +369,7 @@ fn reach(paths: &Paths, replace: bool) -> Res<UnixStream> {
             Ok(stream) => stream,
             Err(_) => start(paths, &place)?,
         };
-        let status = match ask(&stream, "status", STOP_TIMEOUT) {
+        let status = match ask(&stream, "status", &Value::Null, STOP_TIMEOUT) {
             Ok(status) => status,
             // It ended just now (idle, or shut down by another desktop): the next look starts one.
             Err(err) if err.kind() != io::ErrorKind::TimedOut => {
@@ -247,17 +394,26 @@ fn reach(paths: &Paths, replace: bool) -> Res<UnixStream> {
         }
         if live > 0 {
             // They pick up where they were in the new one.
-            ask(&stream, "prepare_restart", STOP_TIMEOUT)?;
+            ask(&stream, "prepare_restart", &Value::Null, STOP_TIMEOUT)?;
         }
-        ask(&stream, "shutdown", STOP_TIMEOUT)?;
+        ask(&stream, "shutdown", &Value::Null, STOP_TIMEOUT)?;
         wait_until_gone(&place)?;
     }
     Err(Error::internal("the daemon keeps ending".into()))
 }
 
 /// One request on a connection nothing else uses yet, in the form every version keeps.
-fn ask(stream: &UnixStream, method: &str, timeout: Duration) -> io::Result<Value> {
-    let mut line = serde_json::to_vec(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": null }))?;
+fn ask(stream: &UnixStream, method: &str, params: &Value, timeout: Duration) -> io::Result<Value> {
+    let answer = answer(stream, method, params, timeout)?;
+    match answer.get("error") {
+        Some(error) => Err(io::Error::other(error["message"].as_str().unwrap_or("refused").to_string())),
+        None => Ok(answer["result"].clone()),
+    }
+}
+
+/// The whole answer to one request, an error too.
+fn answer(stream: &UnixStream, method: &str, params: &Value, timeout: Duration) -> io::Result<Value> {
+    let mut line = serde_json::to_vec(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))?;
     line.push(b'\n');
     (&*stream).write_all(&line)?;
     stream.set_read_timeout(Some(timeout))?;
@@ -275,11 +431,7 @@ fn ask(stream: &UnixStream, method: &str, timeout: Duration) -> io::Result<Value
     }
     // Fails on a connection that ended right after its answer, as after `shutdown`; the next use of it tells.
     let _ = stream.set_read_timeout(None);
-    let answer: Value = serde_json::from_slice(&answer)?;
-    match answer.get("error") {
-        Some(error) => Err(io::Error::other(error["message"].as_str().unwrap_or("refused").to_string())),
-        None => Ok(answer["result"].clone()),
-    }
+    Ok(serde_json::from_slice(&answer)?)
 }
 
 /// Whether build `theirs` is a later release than `ours`; builds that can't be told apart aren't.

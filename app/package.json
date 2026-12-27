@@ -6,8 +6,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && node scripts/check-i18n.mjs && node scripts/check-colors.mjs && node ../sdk/typescript/generate.mjs --check && node scripts/phone-terminal.mjs --check && vite build && node scripts/move-sourcemaps.mjs && node scripts/check-bundle.mjs",
-    "check": "tsc --noEmit && node scripts/check-i18n.mjs && node scripts/check-colors.mjs",
+    "build": "tsc --noEmit && node scripts/check-i18n.mjs && node scripts/check-colors.mjs && node scripts/check-web.mjs && node ../sdk/typescript/generate.mjs --check && node scripts/phone-terminal.mjs --check && vite build && node scripts/move-sourcemaps.mjs && node scripts/check-bundle.mjs && node scripts/check-web.mjs dist",
+    "build:web": "tsc --noEmit && node scripts/check-web.mjs && vite build --config vite.web.config.ts && node scripts/check-bundle.mjs dist-web",
+    "check": "tsc --noEmit && node scripts/check-i18n.mjs && node scripts/check-colors.mjs && node scripts/check-web.mjs",
     "test": "vitest run && node --test ../sdk/typescript/sdk.test.mjs ../sdk/runner/runner.test.mjs ../scripts/ci/fixed-issues.test.mjs",
     "tauri": "cd ../crates/duolo-app && tauri"
   },

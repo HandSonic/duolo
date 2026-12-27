@@ -22,7 +22,7 @@
   <img src="server/site/shots/phone-tasks.webp" height="420" alt="iPhone'da Duolo: tüm projelerin görevleri, ikisi sizi bekliyor">
 </p>
 
-Duolo, kodlama ajanlarını paralel çalıştırmak için bir masaüstü uygulamasıdır. Her görevin kendi git dalı ve worktree'si vardır, içinde ajanın gerçek CLI'ı çalışır. İkinci bir model işi inceler ve tüm bunları tek bir bot sizin yerinize yürütebilir. Her şey sizin bilgisayarınızda, sizin hesaplarınızla çalışır. macOS, Windows ve Linux, ayrıca [iPhone](https://apps.apple.com/tr/app/duolo/id6839929556) ve [Android](https://play.google.com/store/apps/details?id=io.duolo.app) uygulamaları.
+Duolo, kodlama ajanlarını paralel çalıştırmak için bir masaüstü uygulamasıdır. Her görevin kendi git dalı ve worktree'si vardır, içinde ajanın gerçek CLI'ı çalışır. İkinci bir model işi inceler ve tüm bunları tek bir bot sizin yerinize yürütebilir. Her şey kendi bilgisayarınızda veya sunucunuzda, kendi hesaplarınızla çalışır. macOS, Windows ve Linux, ayrıca [iPhone](https://apps.apple.com/tr/app/duolo/id6839929556) ve [Android](https://play.google.com/store/apps/details?id=io.duolo.app) uygulamaları.
 
 ## Tasarım ilkeleri
 
@@ -41,7 +41,7 @@ Duolo, kodlama ajanlarını paralel çalıştırmak için bir masaüstü uygulam
 - **Kaldığınız yerden devam edin.** Duolo dışında başlattığınız bir oturumu, yüklü herhangi bir ajandan ve herhangi bir klasörden içe aktarın; kendi geçmişiyle yerinde devam eder.
 - **Tek satır kimin sizi beklediğini söyler.** Ajanlar durumlarını kendileri bildirir, bu yüzden Duolo'nun ekrandan tahmin etmesi gerekmez. Her görevin satırı çalışıyor, sizi bekliyor, bitti ya da başarısız der; `⌥↓` sizi bekleyen bir sonrakine atlar. Ajanlar güven veya güncelleme sorularında takılmadan başlar.
 - **Tek görevde birden çok ajan.** Claude yazar, Codex inceler, yarı yolda Gemini devralır. Bir görevi çatallayıp iki ajanın paralel denemesini de sağlayabilirsiniz. Geri dönün, her ajan kendi konuşmasına kaldığı yerden devam eder.
-- **Her yerden yönetin.** Masanızdan, telefonunuzdan, sesle, `duolo` komut satırından ya da SSH üzerinden bir terminal arayüzünden. Hepsi aynı görevlerle çalışır.
+- **Her yerden yönetin.** Masanızdan, telefonunuzdan, tarayıcıdan, sesle, `duolo` komut satırından ya da SSH üzerinden bir terminal arayüzünden. Hepsi aynı görevlerle çalışır.
 
 ### Biri yazar, diğeri inceler
 
@@ -51,15 +51,22 @@ Her diff'i kendiniz okumak zorunda değilsiniz. Herhangi bir ajan, commit edilme
 
 Kenar çubuğunun en üstüne sabitlenmiş Duolo Bot, başlangıç noktanızdır. Tüm projelerinizde ne istediğinizi ona söyleyin. İşi görevlere böler, birbirine bağlı adımları tek görevde tutar, ajanları seçip başlatır ve kimin neyi aldığını tek satırda söyler. Sonra takip eder: kendine hatırlatıcılar kurar, görevler durduğunda onlara bakar ve yalnızca bir karar gerektiğinde size döner. Büyük planlar onayınızı bekler. Birleştirme, push, pull request ve eklenti kurma her zaman bekler; bu kural bota bırakılmaz, kodla zorunlu kılınır. Seçtiğiniz ajan üzerinde çalışır, nasıl çalışmayı sevdiğinizi düzenleyebileceğiniz bir `memory.md` dosyasında hatırlar ve telefonunuzda gördüğünüz ilk ekran odur.
 
+### Kendi sunucunuzda, herhangi bir tarayıcıdan
+
+Ajanların dizüstü bilgisayarınızda çalışması gerekmez. SSH ile ulaştığınız bir Linux sunucusu ekleyin; projeleri, ajanları ve terminalleri masaüstü uygulamasında yereldekilerin yanında görünür. Dizüstünü kapatın, onlar çalışmaya devam eder. Ya da sunucuda doğrudan veya [Docker Compose](docker/compose.yml) ile `duolo serve --web` çalıştırın ve bulunduğunuz yere hiçbir şey kurmadan Duolo'yu herhangi bir tarayıcıda açın: görev oluşturun, ajanlarla konuşun, inceleyin, birleştirin ve pull request açın. Masaüstü uygulaması ve tarayıcı aynı görevleri gösterir. Bu sizin kendi kopyanızdır, yalnızca sizin içindir ve SSH, Tailscale veya HTTPS ile bir yol açana kadar yalnızca sunucunun kendisinden erişilebilir.
+
 ### Açık bırakacak kadar hafif
 
 Duolo, sistemin kendi WebView'ını kullanan bir Tauri kabuğu içinde Rust çekirdeğidir; telefon uygulamaları yerel Swift ve Kotlin'dir. Bu da onu Electron ve React Native ile yapılmış araçların boyutunun küçük bir kesri yapar: Mac'te 33 MB, Windows'ta 12 MB indirme, iPhone'da 10,5 MB ve Android'de 4,5 MB. On Claude Code görevi açıkken 160–370 MB bellek kullanır; bu, aynı görevler için Orca'nın kullandığının üçte biri ile altıda biri arasıdır ve CPU'su da onunkinin yaklaşık yarısıdır. Boşta duran görevler neredeyse hiçbir şeye mal olmaz. Pencere gizlendiğinde animasyonlar, zamanlayıcılar ve ekran güncellemeleri durur; bir görevin değişiklikleri yalnızca bir şey onları değiştirmiş olabilecekse yeniden sayılır, böylece CPU ve GPU ajanlarınıza kalır. Derleme çıktısı diskte yer kaplayan görev klasörlerini bulmak gibi arka plan kontrolleri sıradan koddur ve token harcamaz.
 
 ### Dahası
 
+- **GitHub ve GitLab, issue'dan birleştirmeye.** Bir issue'dan ya da açık bir pull veya merge request'ten görev başlatın. Kontrolleri ve yorumları görevin yanında izleyin, başarısız kontrolleri ve geri bildirimleri ajana gönderin, hazır olunca birleştirin. Kendi sunucunuzdaki GitLab da desteklenir.
+- **Yarı yolda yön değiştirin.** Sohbet görünümünde ajan çalışırken yazmaya devam edebilirsiniz; Claude Code ve Codex bunu hemen okur. Bu ikisiyle önceki bir mesaja dönüp dosyaları da onunla birlikte geri alabilirsiniz.
 - **Kodunuzu bilen ses girişi.** `⌥Space`'e basın ve konuşun. Tanıma, görevin dosya adlarını ve kod adlarını bilir, parça parça söylenen adları birleştirir ("use state" → `useState`). Telefonda da çalışır.
 - **Ajana tam olarak neyi kastettiğinizi gösterin.** Sohbette `@` yazın ya da terminalde `⌘⇧U`'ya basın; bir dosya, görevin değişiklikleri, bir dal, bir tablo ya da bir sorgudan seçtiğiniz satırları ekleyin. Ajan seçtiğinizi veri olarak alır ve siz göndermeden hiçbir şey gönderilmez.
-- **Veritabanınızı okuyabilen ajanlar.** Bir projeye SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse veya DuckDB bağlantısı ekleyin, sonra görev başına karar verin: salt okunur, her yazmayı onayla ya da okuma ve yazma. Ajan daha fazlasına ihtiyaç duyduğunda sorar; görevin yanında çalıştırdığı her sorguyu, sonuçlarıyla birlikte tablo ya da grafik olarak görürsünüz. Parolalar sistemin kimlik bilgisi deposunda tutulur.
+- **Veritabanınızı okuyabilen ajanlar.** Bir projeye 20 veritabanından biri için bağlantı ekleyin (SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, ClickHouse, DuckDB, TiDB, Dameng ve diğerleri), gerekirse bir SSH atlama sunucusu üzerinden, sonra görev başına karar verin: salt okunur, her yazmayı onayla ya da okuma ve yazma. Ajan daha fazlasına ihtiyaç duyduğunda sorar; görevin yanında çalıştırdığı her sorguyu, sonuçlarıyla birlikte tablo ya da grafik olarak görürsünüz. Parolalar sistemin kimlik bilgisi deposunda tutulur.
+- **Görevin yanında dosyalar ve notlar.** Dosyaları sözdizimi vurgulamasıyla açın, düzenleyin ve içlerinde arayın, Markdown ve HTML önizlemesi görün, bir ajana verebileceğiniz notlar tutun.
 - **Eklentiler.** Katalogdan kurun ya da Duolo Bot'tan sizin için bir tane yapmasını isteyin. Kod çalıştıran bir eklenti, neler yapabileceğini onaylayana kadar kapalı kalır.
 - **Kullanım sınırında durmaz.** Birden çok Claude veya ChatGPT hesabıyla giriş yapın. Biri tükenince görev bir sonrakine geçer ve aynı konuşmayı sürdürür.
 - **Token'ların nereye gittiğini görün.** Tek bir sayfa, ajanlarınızın bir günde, bir haftada ya da 90 güne kadar kullandığı token'ları ajan ve model bazında gösterir; Duolo dışında çalıştırılan oturumlar da dahildir.
@@ -103,6 +110,7 @@ Bir Electron uygulaması kendi Chromium ve Node.js'ini taşır; Duolo'nun pencer
 | Görevin kod adlarını bilen ses girişi | ✓ otomatik | Sizin tuttuğunuz bir kelime listesiyle dikte |
 | SSH üzerinden terminal arayüzü | ✓ | – |
 | Uzak makinelerde ajanlar | ✓ SSH sunucuları | ✓ SSH sunucuları, uzak sunucu, bulut VM'leri |
+| Tarayıcıda, kendi sunucunuzdan | ✓ kurulu ya da Docker Compose ile | ✓ `orca serve` |
 | Slack, GitHub ve Linear'da botlar | – | ✓ |
 
 Apple silicon bir Mac'te [scripts/measure-resources.py](scripts/measure-resources.py) ile ölçüldü: Duolo 0.2.34'e karşı Orca 1.4.301, her birinde on Claude Code görevi; ajanlar değil, uygulamanın kendi süreçleri ve çalıştırdığı git komutları sayıldı. İndirme boyutları Duolo 0.2.30 ve Orca 1.4.309 içindir; telefon boyutları App Store boyutu ve evrensel APK'dır. Orca'nın özellikleri Aralık 2026'daki README'sinden ve web sitesinden alınmıştır; "–" orada bulamadığımız anlamına gelir.
@@ -131,11 +139,21 @@ Betik sisteminize uygun sürümü seçer, doğrular, uygulamayı kurar ve `duolo
 
 **Telefon:** bilgisayarınızda Ayarlar → Telefon'daki indirme QR kodunu taratın ya da Duolo'yu [App Store](https://apps.apple.com/tr/app/duolo/id6839929556) veya [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)'den (ya da en son sürümdeki `.apk` ile) yükleyin. Ardından aynı yerdeki QR koduyla eşleyin ve telefonu bilgisayarınızda onaylayın.
 
+**Bir Linux sunucusunda, tarayıcıdan kullanmak için:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # siz durdurana kadar çalışır
+duolo web link      # başka bir terminalde: tarayıcıda oturum açan bir bağlantı yazdırır
+```
+
+Sunucunun `127.0.0.1:7420` adresini dinler. Başka yerden erişim, systemd ve Docker [Kılavuz](docs/guide.md#duolo-in-a-browser)'da (İngilizce).
+
 Ayrıca git ve en az bir ajan CLI'ı gerekir. Duolo, Claude Code ve Codex'i sizin için kurabilir ve Claude veya ChatGPT hesabınızla giriş yapmanızı sağlayabilir. Kurulum seçenekleri, tüm paketler, sunucular için yalnızca komut satırı kurulumu ve kaynaktan derleme [Kılavuz](docs/guide.md#install)'da (İngilizce).
 
 ## Hızlı başlangıç
 
-1. **Proje ekleyin** (`⌘O`): bir klasör açın, GitHub'dan bir ya da daha fazla depo klonlayın veya Duolo'nun bilgisayarınızda bulduğu bir depoyu seçin. Projesiz tek seferlik bir iş için hızlı görev açmak üzere `⌘⌥N`'ye basın.
+1. **Proje ekleyin** (`⌘O`): bir klasör açın, GitHub'dan veya GitLab'dan bir ya da daha fazla depo klonlayın veya Duolo'nun bilgisayarınızda bulduğu bir depoyu seçin. Projesiz tek seferlik bir iş için hızlı görev açmak üzere `⌘⌥N`'ye basın.
 2. **Görevi anlatın** (`⌘N`): ne istediğinizi yazın ya da söyleyin ve Enter'a basın. Duolo bir dal ve worktree oluşturur ve ajanı başlatır. Ya da Duolo Bot'a söyleyin, görevleri sizin için o başlatsın.
 3. **İnceleyin** (`⌘⇧R`): ikinci bir ajan değişikliği inceler, siz de bulgularını geri gönderirsiniz. Sonra dalı birleştirmek ya da pull request oluşturmak için Değişiklikler'i açın.
 
@@ -145,13 +163,14 @@ Komut satırından:
 cd ~/code/shop
 duolo                                                                 # Duolo'yu bu depoyla aç
 duolo new "Siparişleri CSV olarak dışa aktar, tarihe göre filtrele"   # uygulamayı açmadan görev oluştur
-duolo new --issue 123                                                 # GitHub issue #123'ten görev oluştur
+duolo new --issue 123                                                 # GitHub veya GitLab issue #123'ten görev oluştur
 duolo new --repo api --repo web "userId'yi yeniden adlandır"          # iki depoya yayılan tek görev
 duolo new --no-project "Bu CSV'leri JSON'a dönüştür"                  # hızlı görev, proje ve git yok
 duolo review 3 -r codex                                               # 3. görevi Codex'e incelet
 duolo handoff 3 --to gemini --fork                                    # Gemini yeni bir görevde dener; 3. görev devam eder
 duolo pr 3                                                            # 3. görevin dalını push'la ve pull request aç
 duolo tui                                                             # terminal arayüzü, SSH üzerinden kullanışlı
+duolo serve --web                                                     # Duolo'yu kendi sunucunuzdan tarayıcıda kullanın
 ```
 
 ## Topluluk

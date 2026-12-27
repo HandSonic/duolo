@@ -38,6 +38,9 @@ pub mod tokens;
 pub mod tools;
 pub mod tunnel;
 pub mod view;
+pub mod viewer;
+#[cfg(all(unix, feature = "web"))]
+pub mod web;
 pub mod wsl;
 
 pub use error::{Error, Res};

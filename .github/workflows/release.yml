@@ -317,6 +317,14 @@ jobs:
           [[ "$GITHUB_REF" == refs/tags/v* ]] || version="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
           mkdir -p target/release/bundle/cli
           tar -czf "target/release/bundle/cli/duolo-$version-linux-${{ matrix.arch }}.tar.gz" -C target/glibc-2.31/release duolo
+      # The page `duolo serve --web` serves; it downloads the one of its own version (crates/duolo-host/src/web/page.rs).
+      - name: Page for browsers
+        if: matrix.arch == 'x86_64'
+        run: |
+          (cd app && pnpm build:web)
+          version="${GITHUB_REF#refs/tags/v}"
+          [[ "$GITHUB_REF" == refs/tags/v* ]] || version="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          tar -czf "target/release/bundle/cli/duolo-web-$version.tar.gz" -C app/dist-web .
       - uses: actions/upload-artifact@v4
         with:
           name: duolo-linux-${{ matrix.arch }}

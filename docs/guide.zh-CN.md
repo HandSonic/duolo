@@ -42,7 +42,7 @@ irm "$site/install.ps1" | iex
 
 用 Homebrew 装的，`brew upgrade --cask duolo` 也能更新，`brew uninstall --cask duolo` 卸载（加 `--zap` 连 `~/.duolo` 一起删）。
 
-**没有桌面的服务器**上可以只装 `duolo` 命令（Linux x86_64 或 ARM，glibc 2.31 以上，WSL 里也能用）：`curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only`，然后通过 SSH 用 `duolo tui`。它能建任务、用终端界面；定时任务和 Duolo Bot 只在桌面应用里运行。
+**没有桌面的服务器**上可以只装 `duolo` 命令（Linux x86_64 或 ARM，glibc 2.31 以上，WSL 里也能用）：`curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only`，然后通过 SSH 用 `duolo tui`，或者运行 `duolo serve --web` [在浏览器里用](#在浏览器里用-duolo)。定时任务在桌面应用和 `duolo serve` 里都会运行，Duolo Bot 只在桌面应用里运行。
 
 **即将支持：** winget 和 apt 软件源。
 
@@ -122,6 +122,52 @@ cargo install --path ../crates/duolo-cli        # 可选：单独的命令行 du
 - **同一时间只连一台电脑**：在另一台电脑上连接会接管服务器，原来那台会提示。
 - **更新**：这台电脑上的 Duolo 更新后，连接时服务器上的也会更新。有 Agent 在工作、或终端里有命令在跑时会先问你：Agent 会被打断，然后接着做；终端会关闭。
 - **命令行和 Duolo Bot**：`duolo status` 把服务器上的任务列成 `ssh:<服务器>/<编号>`，`duolo send ssh:devbox/3 "…"` 和本机任务一样用；需要能免密码登录。
+
+### 在浏览器里用 Duolo
+
+把 Duolo 装在自己的 Linux 服务器上，用任何一台电脑的浏览器打开：项目、任务、终端、聊天、改动、审阅、合并和提 PR 都能做。关掉网页，Agent 继续干活。它只给一个人用：**能登录的人就能以服务器上这个用户的身份执行任何命令**，几个人用就每人一个系统用户或容器。
+
+**直接装在服务器上**（x86_64 或 ARM64，glibc 2.31 以上），Agent 能用服务器上的工具和 git 登录状态：
+
+1. `curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only`
+2. 运行 `duolo serve --web`，或者用 systemd 让它一直运行（最后一条命令让它在你退出登录后也不停）：
+
+   ```ini
+   # ~/.config/systemd/user/duolo.service
+   [Service]
+   ExecStart=%h/.duolo/bin/duolo serve --web
+   Restart=always
+   RestartSec=5
+   KillMode=mixed
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+   ```sh
+   systemctl --user enable --now duolo
+   sudo loginctl enable-linger "$USER"
+   ```
+
+**或者用 Docker**：下载 [docker/compose.yml](../docker/compose.yml)，运行 `docker compose up -d`。项目、Agent 和登录状态都保存在 `home` 卷里。镜像里不带 Agent：用 `docker compose exec duolo bash` 进去安装并登录，例如 `npm install -g @openai/codex`，再运行 `codex`。项目需要别的工具时，用 `FROM ghcr.io/ottermind/duolo` 做自己的镜像。更新运行 `docker compose pull && docker compose up -d`。
+
+**在 Windows 或 Mac 上用 Docker** 也一样，装 Docker Desktop 就行（Windows 上用默认的 Linux 容器模式，BIOS 里要打开虚拟化）。如果只在这台电脑上用，桌面应用更合适，因为容器里的 Agent：
+
+- 看不到电脑上的文件、登录状态和工具：在网页里克隆项目，在容器里登录 Agent 和 git。要用电脑上的文件夹，在 `volumes` 下加一行，例如 `- ./code:/home/duolo/code`；大仓库这样用会比较慢。
+- 在 Linux 里运行，用不了 Xcode、Visual Studio 这些电脑自己系统的工具。
+- 电脑睡眠或 Docker Desktop 关掉时会停下来。
+
+**打开网页**。Duolo 只在服务器本机的 7420 端口监听。它自己不加密，不要直接对外开放，从下面选一种：
+
+- **SSH 隧道**：`ssh -L 7420:127.0.0.1:7420 用户名@服务器`，然后打开 `http://localhost:7420`。
+- **Tailscale**：`tailscale serve 7420`，启动 Duolo 时加上 `--origin https://<服务器>.<tailnet>.ts.net`。
+- **自己的域名**：用支持 WebSocket 的 HTTPS 反向代理（Caddy 写 `reverse_proxy 127.0.0.1:7420` 就行），加上 `--origin https://duolo.example.com`。
+
+**登录**。在服务器上运行 `duolo web link`（Docker 是 `docker compose exec duolo duolo web link`），会打印一个链接，10 分钟内有效，只能用一次。之后这个浏览器一直是登录状态。`duolo web status` 列出登录过的浏览器，`duolo web revoke` 让它们退出登录。
+
+- **和桌面应用一起用**：桌面应用可以在「设置 → **远程主机**」里连同一台服务器，两边看到同样的任务，不会互相挤掉。
+- **重启**服务器上的 Duolo 会打断 Agent，之后接着原来的进度做；你开的终端会关闭。
+- **浏览器里没有**：编辑文件、一键安装和登录 Agent、插件和数据库、Duolo Bot、语音、手机。⌘N 这样的几个快捷键归浏览器，用按钮或 ⌘K 代替。
 
 ### 审阅、合并和 PR
 

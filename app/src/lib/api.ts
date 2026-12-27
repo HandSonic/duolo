@@ -79,6 +79,8 @@ export interface Agent {
   phoneWatching?: boolean;
   /** That phone shows the terminal at its own size: narrower here until the user types here. */
   phoneFitted?: boolean;
+  /** A browser (`duolo serve --web`) shows this terminal at its own size. */
+  browserFitted?: boolean;
 }
 
 /** A message in chat mode the agent has not read yet. */

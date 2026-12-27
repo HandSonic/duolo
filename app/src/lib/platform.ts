@@ -9,15 +9,17 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 
 export const isMac = navigator.userAgent.includes("Mac");
+/** The window has macOS's title bar buttons in its top left corner. A browser's page doesn't, on a Mac either. */
+export const macWindow = isMac && !__WEB__;
 /** Windows: the only system with WSL. */
 export const isWindows = navigator.userAgent.includes("Windows");
 /**
  * When a terminal gets narrower, the line the cursor is on is reflowed by the terminal itself: Windows' ConPTY sends
  * nothing then and PowerShell doesn't redraw its prompt. Elsewhere the shell redraws that line and xterm leaves it alone.
  * Not when it gets wider: PowerShell keeps writing what the user types from where its prompt ended, in the row the
- * prompt wrapped onto, so that row has to stay where it is.
+ * prompt wrapped onto, so that row has to stay where it is. In a browser the terminals are the server's, a Linux one.
  */
-export const reflowsCursorLine = isWindows;
+export const reflowsCursorLine = !__WEB__ && isWindows;
 
 /**
  * The URL of a file a plugin ships (served by crates/duolo-app/src/plugin_files.rs). Tauri knows how each
@@ -48,8 +50,9 @@ export function previewUrl(token: string, file: string) {
  */
 export const pageSandbox = `allow-scripts allow-forms${isWindows ? "" : " allow-same-origin"}`;
 
-/** Web pages can be shown beside a task. Not on Windows: without an origin most sites don't work (see above). */
-export const showsWebPages = !isWindows;
+/** Web pages can be shown beside a task. Not on Windows: without an origin most sites don't work (see above). Nor in a
+ *  browser: the servers agents start are on another computer than `localhost` there. */
+export const showsWebPages = !__WEB__ && !isWindows;
 
 /** The voice shortcuts you can pick from, written the macOS way (see crates/duolo-app/src/voice_key.rs). */
 export const VOICE_SHORTCUTS = [
@@ -91,8 +94,12 @@ function pcLabel(mac: string): string {
   return [(c.cmd || c.ctrl) && "Ctrl", c.alt && "Alt", c.shift && "Shift", key].filter(Boolean).join("+");
 }
 
-/** 快捷键的写法：传 macOS 的写法，在 Windows / Linux 上换算。 */
+/** Browsers keep these for their own windows and tabs, and a page never hears of them. */
+const BROWSERS_OWN = new Set(["⌘N", "⌘T", "⌘W", "⌘Q", "⌘⇧N", "⌘⇧T", "⌘⇧W"]);
+
+/** How a shortcut is written: takes the macOS way, converts it on Windows and Linux. Empty if a browser won't pass it on. */
 export function kbd(mac: string): string {
+  if (__WEB__ && BROWSERS_OWN.has(mac)) return "";
   return isMac ? mac : pcLabel(mac);
 }
 

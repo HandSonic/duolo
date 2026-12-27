@@ -217,10 +217,12 @@ function AgentAccounts({ agent, name, onError }: { agent: string; name: string; 
         <button className="icon-btn" title={t("usage.refresh")} aria-label={t("usage.refresh")} disabled={busy} onClick={() => void refreshNow()}>
           <RotateCw size={13} strokeWidth={2} className={busy ? "spinning" : undefined} />
         </button>
-        <button className="btn small" onClick={() => requestSetup(agent, "new")}>
-          <Plus size={12} strokeWidth={2} />
-          {t("account.add")}
-        </button>
+        {!__WEB__ && (
+          <button className="btn small" onClick={() => requestSetup(agent, "new")}>
+            <Plus size={12} strokeWidth={2} />
+            {t("account.add")}
+          </button>
+        )}
       </div>
       <div className="settings-card account-table">
         {columns.length > 0 && (

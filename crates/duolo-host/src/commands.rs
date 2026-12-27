@@ -23,6 +23,7 @@ macro_rules! host_commands {
     )*) => {
         $(
             $(#[$meta])*
+            #[allow(clippy::too_many_arguments)]
             pub fn $name($host: &HostState $(, $arg: $ty)*) -> Result<$ret> $body
         )*
 
@@ -45,6 +46,7 @@ macro_rules! host_commands {
         }
     };
 }
+pub(crate) use host_commands;
 
 /// Before a command that may start an agent or a terminal: the login shell's first read, for the user's variables (API
 /// keys, proxies); never while holding the engine's lock (see `duolo_core::process::await_shell_env`).

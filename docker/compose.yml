@@ -1,0 +1,24 @@
+# Duolo in a browser, on your own server. Needs only this file:
+#
+#   docker compose up -d
+#   docker compose exec duolo duolo web link     # prints the link that signs a browser in
+#
+# See "Duolo in a browser" in docs/guide.md for agents, updates and access from elsewhere.
+services:
+  duolo:
+    image: ghcr.io/ottermind/duolo:latest
+    restart: unless-stopped
+    ports:
+      # Only this computer reaches it. Whoever signs in can run commands in the container, and the connection isn't
+      # encrypted: from elsewhere use an SSH tunnel or Tailscale, or a reverse proxy with HTTPS.
+      - "127.0.0.1:7420:7420"
+    # Behind a reverse proxy, the address it serves Duolo at:
+    # command: ["duolo", "serve", "--web", "--bind", "0.0.0.0", "--origin", "https://duolo.example.com"]
+    volumes:
+      # Projects, tasks, agents and their sign-ins. Agents see nothing of the server but this.
+      - home:/home/duolo
+    # Agents are asked to stop, to go on where they were after an update.
+    stop_grace_period: 30s
+
+volumes:
+  home:

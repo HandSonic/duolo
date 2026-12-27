@@ -71,6 +71,17 @@ pub type OutputHook = Arc<dyn Fn() + Send + Sync>;
 /// 原始输出的订阅者。桌面端把字节原样交给 xterm.js 渲染。
 pub type OutputSink = Box<dyn FnMut(&[u8]) + Send>;
 
+/// What a watcher gets, in the order it happened.
+#[derive(Debug)]
+pub enum Shown<'a> {
+    Output(&'a [u8]),
+    /// The terminal has another size from here on; what the program draws for it follows.
+    Resized(Size),
+}
+
+/// A watcher that also wants to know of the terminal's size ([`Session::watch_from`]).
+pub type Watcher = Box<dyn FnMut(Shown<'_>) + Send>;
+
 /// 原始输出的历史和订阅者。读线程先更新解析器再更新这里，两把锁的顺序固定。
 #[derive(Default)]
 struct Tap {
@@ -79,7 +90,7 @@ struct Tap {
     truncated: bool,
     sink: Option<OutputSink>,
     /// Further watchers beside the desktop's `sink` (a phone mirroring the terminal), by [`Session::watch`] id.
-    watchers: Vec<(u64, OutputSink)>,
+    watchers: Vec<(u64, Watcher)>,
 }
 
 impl Tap {
@@ -95,7 +106,13 @@ impl Tap {
             sink(bytes);
         }
         for (_, watcher) in &mut self.watchers {
-            watcher(bytes);
+            watcher(Shown::Output(bytes));
+        }
+    }
+
+    fn resized(&mut self, size: Size) {
+        for (_, watcher) in &mut self.watchers {
+            watcher(Shown::Resized(size));
         }
     }
 }
@@ -577,6 +594,19 @@ impl Session {
         if size == self.size {
             return Ok(());
         }
+        // Before the program hears of it, or what it draws for the new size could reach the watchers first.
+        self.tell_size(size);
+        if let Err(err) = self.resize_process(size) {
+            self.tell_size(self.size);
+            return Err(err);
+        }
+        let (rows, cols) = size.dims();
+        self.screen().set_size(rows, cols);
+        self.size = size;
+        Ok(())
+    }
+
+    fn resize_process(&mut self, size: Size) -> Result<()> {
         match &self.process {
             Some(Process::Own { master: Some(master), .. }) => {
                 master.resize(size.to_pty()).context("cannot resize the pseudo terminal")?;
@@ -588,10 +618,11 @@ impl Session {
             }
             _ => {}
         }
-        let (rows, cols) = size.dims();
-        self.screen().set_size(rows, cols);
-        self.size = size;
         Ok(())
+    }
+
+    fn tell_size(&self, size: Size) {
+        self.tap.lock().unwrap_or_else(|p| p.into_inner()).resized(size);
     }
 
     pub fn size(&self) -> Size {
@@ -645,21 +676,35 @@ impl Session {
 
     /// Another watcher of the output beside the desktop's (a phone mirroring this terminal): what the terminal shows
     /// now to start from, then every new byte, until [`Session::unwatch`]. Its id, unique across sessions.
-    pub fn watch(&self, sink: OutputSink) -> (u64, Mirror) {
+    pub fn watch(&self, mut sink: OutputSink) -> (u64, Mirror) {
+        let mut now = None;
+        let output = move |shown: Shown<'_>| {
+            if let Shown::Output(bytes) = shown {
+                sink(bytes);
+            }
+        };
+        let id = self.watch_from(Box::new(output), |mirror| now = Some(mirror));
+        // `watch_from` always calls back.
+        (id, now.unwrap_or(Mirror { bytes: Vec::new(), size: self.size() }))
+    }
+
+    /// The same, for a watcher that sends what it gets right on: `start` gets what the terminal shows now before the
+    /// watcher gets anything.
+    pub fn watch_from(&self, watcher: Watcher, start: impl FnOnce(Mirror)) -> u64 {
         let mut parser = self.lock();
-        let mirror = Mirror::latest(&mut parser);
+        start(Mirror::latest(&mut parser));
         let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
-        self.tap.lock().unwrap_or_else(|p| p.into_inner()).watchers.push((id, sink));
-        (id, mirror)
+        self.tap.lock().unwrap_or_else(|p| p.into_inner()).watchers.push((id, watcher));
+        id
     }
 
     pub fn unwatch(&self, id: u64) {
         self.tap.lock().unwrap_or_else(|p| p.into_inner()).watchers.retain(|(w, _)| *w != id);
     }
 
-    /// Whether anyone besides the desktop watches this session.
-    pub fn watched(&self) -> bool {
-        !self.tap.lock().unwrap_or_else(|p| p.into_inner()).watchers.is_empty()
+    /// Everyone who watches this session besides the desktop.
+    pub fn watchers(&self) -> Vec<u64> {
+        self.tap.lock().unwrap_or_else(|p| p.into_inner()).watchers.iter().map(|(w, _)| *w).collect()
     }
 
     /// Whether `id` watches this session.
@@ -670,6 +715,12 @@ impl Session {
     /// What the terminal shows now, for a watcher that missed output (it fell behind) to start over from.
     pub fn mirror(&self) -> Mirror {
         Mirror::latest(&mut self.lock())
+    }
+
+    /// The same, and no output reaches anyone until `start` is done with it: what comes next goes on from there.
+    pub fn start_over(&self, start: impl FnOnce(Mirror)) {
+        let mut parser = self.lock();
+        start(Mirror::latest(&mut parser));
     }
 
     /// 查看回滚：`offset` 为离开底部的行数，0 表示回到最新画面。

@@ -59,7 +59,11 @@ export function Onboarding({
 }) {
   const t = useT();
   // Keep the order stable when the user goes back after visiting permissions.
-  const [steps] = useState(() => hasSeenAccess("intro") ? STEPS.filter((step) => step !== "access") : STEPS);
+  const [steps] = useState(() => {
+    // The rest is about the computer the desktop app runs on, and what a browser doesn't have.
+    if (__WEB__) return STEPS.filter((step) => step === "agent" || step === "project");
+    return hasSeenAccess("intro") ? STEPS.filter((step) => step !== "access") : STEPS;
+  });
   const [step, setStep] = useState<Step>("agent");
   const [visited, setVisited] = useState<Set<Step>>(new Set(["agent"]));
   const [writer, setWriter] = useState("");
@@ -81,7 +85,7 @@ export function Onboarding({
   useEffect(() => {
     api.agentDefaults().then(setDefaults, onError);
     api.botAutonomy().then(setAutonomy, onError);
-    api.botHome().then((home) => setPatrols(home.patrols), onError);
+    if (!__WEB__) api.botHome().then((home) => setPatrols(home.patrols), onError);
     api.usageSharing().then((sharing) => setShareUsage(sharing.available ? sharing.on !== false : null), onError);
   }, [onError]);
   // The defaults, among the agents the environment check found installed (it may finish after the settings load).
@@ -310,7 +314,7 @@ function AgentStep({
           })}
         </div>
       )}
-      <p className="onboard-note">{t("onboard.agentNote")}</p>
+      <p className="onboard-note">{t(__WEB__ ? "web.agentNote" : "onboard.agentNote")}</p>
     </>
   );
 }
@@ -336,7 +340,7 @@ function ProjectStep({ snap, dragging, adder }: { snap: Snapshot; dragging: bool
         </div>
       )}
       {/* Added projects show above; they're opened when the guide ends, so no task is started from here. */}
-      <AddProject adder={adder} onAdded={() => {}} finishLabel={t("addProject.title")} dropzone dragging={dragging} />
+      <AddProject adder={adder} onAdded={() => {}} finishLabel={t("addProject.title")} dropzone={!__WEB__} dragging={dragging} />
     </>
   );
 }
