@@ -4,6 +4,7 @@ import { agentPackages, allPlugins, checksOn, pluginOf, usePluginsRevision } fro
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PanelLeft } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import { errorMessage, useT } from "./i18n";
@@ -16,13 +17,18 @@ import {
   type Snapshot,
   type Task,
 } from "./lib/api";
-import { followHosts, merge as mergeHosts, syncHost, taskOn } from "./lib/hosts";
+import {
+  followHosts, hosts, knownHosts, mayAppear, merge as mergeHosts, onHostConnected, syncHost, taskOn, useHosts,
+} from "./lib/hosts";
+import { folderEntry } from "./lib/folderMenu";
+import { endingWithDuolo } from "./lib/remoteLinks";
 import { allTasks, findTask, folderName, isLive, reviewState, userProjects, writerOf } from "./lib/format";
-import { setDraft } from "./lib/drafts";
+import { draftOf, setDraft } from "./lib/drafts";
 import * as firstPrompt from "./lib/firstPrompt";
 import { dropImages } from "./lib/images";
 import { rememberPluginNames } from "./lib/pluginNames";
-import { disposeTask, setInputListener, setLinkHint } from "./lib/terminals";
+import { filesOpenAside } from "./lib/openFiles";
+import { disposeTask, reattachHost, setDocumentHint, setInputListener, setLinkHint } from "./lib/terminals";
 import { useVoice, type VoiceTarget } from "./lib/voice";
 import { cloneOverall, useProjectAdder } from "./lib/projects";
 import { AddProject } from "./components/AddProject";
@@ -37,9 +43,11 @@ import { Confirm, type ConfirmSpec } from "./components/Confirm";
 import { AccessDialog, remindForTask } from "./components/SystemAccess";
 import { enqueueAccess, hasSeenAccess, receivedFirstPrompt, type AccessPrompt } from "./lib/systemAccess";
 import { DesktopPrompts } from "./components/DesktopPrompts";
+import { ErrorReportsNotice } from "./components/ErrorReports";
 import { QuitDialog } from "./components/QuitDialog";
 import { HandoffDialog, type Handoff } from "./components/HandoffDialog";
 import { AutomationsPage } from "./components/AutomationsPage";
+import { NotesPage } from "./components/NotesPage";
 import { TokenPage } from "./components/TokenPage";
 import { useAccountPlugins } from "./lib/accountPlugins";
 import { Notice } from "./components/Notice";
@@ -47,6 +55,9 @@ import { SessionHistoryDialog } from "./components/SessionHistoryDialog";
 import { openTaskPanel, reusableTask, selectAddedProject, type TaskPanelState } from "./lib/newTaskDraft";
 import { NewTaskPanel } from "./components/NewTaskPanel";
 import { PaneGrid } from "./components/PaneGrid";
+import { PaneDivider } from "./components/PaneDivider";
+import { PluginPage, usePluginPage } from "./components/PluginPage";
+import { HostQuestions } from "./components/HostQuestion";
 import { PaneDragGhost } from "./components/PaneDragGhost";
 import { SetupDialog } from "./components/SetupDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -61,6 +72,9 @@ import { requestShell } from "./lib/shellPanel";
 import { forgetSidePanelState, requestSidePanel } from "./lib/sidePanel";
 import { isMac, kbd, matches } from "./lib/platform";
 import { QUICK } from "./lib/quick";
+import { requestNotes } from "./lib/notes";
+import { useLaterInput } from "./lib/useLaterInput";
+import { dropAllUnsaved, unsavedIn } from "./lib/unsaved";
 
 const SIDEBAR_COLLAPSED_KEY = "duolo.sidebarCollapsed";
 
@@ -93,7 +107,18 @@ const EXTRA_SHORTCUTS: [string, string][] = [
   ["next-pane", "⌘⌥→"],
   ["settings", "⌘,"],
   ["bot-panel", "⌘⇧Y"],
+  ["notes", "⌘⇧M"],
 ];
+
+/**
+ * While the keyboard is in the text editor these are its own: select the next match, move a line, find. On Windows and
+ * Linux the app's ⌘D and ⌘F take Shift too, so they don't clash.
+ */
+const EDITOR_KEYS = isMac ? ["⌘D", "⌥↓", "⌘F"] : ["⌥↓"];
+/** In a plugin's page these are the page's: run a statement that writes, move between rows. */
+const PAGE_KEYS = ["⌘⇧↵", "⌥↓"];
+const inPage = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".plugin-page");
+const inEditor = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".cm-editor");
 
 export type View =
   | { kind: "empty" }
@@ -101,7 +126,9 @@ export type View =
   /** 定时任务页面：`project` 只看这个项目的；`near` 是打开前在看的任务所在的项目（新建时默认用它）。 */
   | { kind: "automations"; project: string | null; near: string | null }
   /** The tokens the agents used (plugin `duolo.token-usage`). */
-  | { kind: "tokens" };
+  | { kind: "tokens" }
+  /** The user's notes and other files opened to edit. */
+  | { kind: "notes" };
 
 /** With no agent installed, the environment is checked again on focus at most this often at first… */
 const FOCUS_CHECK_MIN_MS = 15 * 1000;
@@ -484,11 +511,19 @@ export function App() {
       local = e.payload;
       setSnap(mergeHosts(local));
     });
+    const offConnected = onHostConnected(reattachHost);
+    // The network is back, or the user is: servers waiting to be connected again don't wait on.
+    const tryNow = () => hosts().some((h) => h.status.state === "failed") && void api.hostsTryNow().catch(() => {});
+    window.addEventListener("online", tryNow);
+    window.addEventListener("focus", tryNow);
     const unfollow = followHosts(() => (local ? setSnap(mergeHosts(local)) : void refresh().catch(() => {})));
     void api.startupNotices().then((list) => list.length > 0 && setNotices(list), () => {});
     return () => {
       void unlisten.then((f) => f());
       void unfollow.then((f) => f());
+      offConnected();
+      window.removeEventListener("online", tryNow);
+      window.removeEventListener("focus", tryNow);
     };
   }, [refresh]);
 
@@ -540,11 +575,8 @@ export function App() {
   const { updates: agentUpdates, dismiss: dismissAgentUpdate } = useAgentUpdates(env, (check, latest) =>
     flash(t("update.agentUnreachable", { agent: check.name, version: check.version, latest })),
   );
-  /** Agents a restart would stop now, this computer's and the hosts'. */
-  const liveAgents = () =>
-    allTasks(snapRef.current)
-      .flatMap((task) => task.agents)
-      .filter((a) => isLive(a.status)).length;
+  /** Agents a restart would stop now, this computer's and the hosts'; those on a server go on. */
+  const liveAgents = () => endingWithDuolo(snapRef.current);
   /** 更新并重启：和退出一样，有 Agent 在运行时先确认。 */
   const installUpdate = useCallback(() => {
     const run = async () => {
@@ -609,8 +641,11 @@ export function App() {
     ? (agentOptions(env).find((a) => a.id === setup.agent) ?? (setup.chat ? chatLoginOption(setup.agent) : undefined))
     : undefined;
 
-  // 打开应用直接进入命令行：有任务就打开最近的那个，没有就新建一个。
+  // Straight into the command line: the latest task, or a new one where there is none.
   const booted = useRef(false);
+  /** The task last looked at is on a server still being connected to: opened when it is there, unless the user went on. */
+  const [awaited, setAwaited] = useState<number | null>(null);
+  const servers = useHosts();
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
@@ -620,8 +655,13 @@ export function App() {
       // New users see permissions inside onboarding, just before choosing a folder.
       if (!hasSeenAccess("intro") && (requested || userProjects(s).length || allTasks(s).length)) setAccess("intro");
       if (requested) return addProject(requested);
-      // 还原上次看的任务和分屏；任务不在了就打开最近的。
+      // The task and panes last looked at; the latest task when that one is gone.
       const last = saved.current;
+      const remote = await knownHosts();
+      if (last.task !== null && !findTask(s, last.task) && taskOn(last.task)) {
+        setAwaited(last.task);
+        return;
+      }
       const latest = allTasks(s).sort((a, b) => b.createdAt - a.createdAt)[0];
       const first = last.task !== null && findTask(s, last.task) ? last.task : latest?.id;
       if (first !== undefined) {
@@ -629,9 +669,25 @@ export function App() {
         const restored = last.grid.filter((id) => findTask(s, id));
         if (restored.length >= 2 && restored.includes(first)) setGrid(restored);
       } else if (userProjects(s).length > 0) await createTask(userProjects(s)[0].id, "");
-      else setOnboarding(true);
+      // With remote hosts it isn't the first run: their projects come once they are connected.
+      else if (remote.length === 0) setOnboarding(true);
     })();
   }, [refresh, addProject, openTask, createTask]);
+  useEffect(() => {
+    const task = awaited;
+    if (task === null || !snap) return;
+    if (view.kind !== "empty") setAwaited(null);
+    else if (findTask(snap, task)) {
+      setAwaited(null);
+      openTask(task);
+      const restored = saved.current.grid.filter((id) => findTask(snap, id));
+      if (restored.length >= 2 && restored.includes(task)) setGrid(restored);
+    } else if (!mayAppear(task)) {
+      // Its server can't be reached, or it was closed there: the latest task, as for one gone from this computer.
+      const latest = allTasks(snap).sort((a, b) => b.createdAt - a.createdAt)[0];
+      if (latest) openTask(latest.id);
+    }
+  }, [snap, awaited, servers, view.kind, openTask]);
 
   useEffect(() => {
     if (view.kind === "task") saveLayout({ task: view.task, grid, ratio: 0.5, sizes });
@@ -681,8 +737,11 @@ export function App() {
     return () => setInputListener(null);
   }, [nameIfUntitled]);
 
-  // 终端里链接的悬停提示跟着界面语言。
-  useEffect(() => setLinkHint(t("terminal.openLink")), [t]);
+  // The hints shown over links in terminals follow the UI language.
+  useEffect(() => {
+    setLinkHint(t("terminal.openLink"));
+    setDocumentHint((aside) => aside ? t(filesOpenAside() ? "terminal.openFileAside" : "terminal.openFileOutside") : "");
+  }, [t]);
 
   // ---- 其他操作 ----
 
@@ -778,18 +837,22 @@ export function App() {
         setDraft(task, "");
         firstPrompt.forget(task);
         forgetSidePanelState(task);
+        if (!found.task.inPlace) dropAllUnsaved(found.task);
         if (savedTo) flash(t("task.savedTo", { branch: savedTo }));
         else if (leftAt) flash(t("task.leftAt", { path: leftAt }));
         await refresh();
       };
-      // 还没输入过的新任务直接关掉，不用确认。
-      if (found.task.untitled) return void close().catch(fail);
+      // Its folder goes with it, and what was typed in the editor isn't in there yet.
+      const unsaved = found.task.inPlace ? 0 : unsavedIn(found.task).length;
+      // A new task nothing was asked of yet closes without asking.
+      if (found.task.untitled && unsaved === 0) return void close().catch(fail);
+      const lost = unsaved > 0 ? ` ${t("editor.lostOnClose", { count: unsaved })}` : "";
       setConfirm({
         title: t("confirm.closeTitle", { title: found.task.title }),
         // A task run right in a folder has no worktree or branch: closing leaves the folder as it is.
         body: found.task.inPlace
           ? t("confirm.closeBodyInPlace", { path: found.task.worktree })
-          : t("confirm.closeBody", { branch: found.task.branch }),
+          : t("confirm.closeBody", { branch: found.task.branch }) + lost,
         action: t("confirm.closeAction"),
         danger: true,
         run: close,
@@ -798,15 +861,37 @@ export function App() {
     [refresh, openTask, fail, flash, t],
   );
 
+  const laterInput = useLaterInput(snap, fail);
+  /** Puts `text` in the task's input, unsent, and shows the task. */
+  const sendToTask = useCallback(
+    (task: Task, text: string) => {
+      const writer = writerOf(task) ?? task.agents[0];
+      if (!writer) return openTask(task.id);
+      if (writer.surface === "chat") {
+        const draft = draftOf(task.id);
+        setDraft(task.id, draft && !/\s$/.test(draft) ? `${draft} ${text}` : draft + text);
+        return openTask(task.id);
+      }
+      // Opening the task starts its agent when it isn't running.
+      void laterInput({ task: task.id, agent: writer.id }, text).then(() => openTask(task.id), fail);
+    },
+    [openTask, laterInput, fail],
+  );
+
   /** 从 Duolo 移除项目（确认后）：它的任务先关掉，磁盘上的文件夹不动。 */
   const requestRemoveProject = useCallback(
     (projectId: string) => {
       const project = snapRef.current?.projects.find((p) => p.id === projectId);
       if (!project) return;
       const count = project.tasks.length;
+      const unsaved = project.tasks.reduce((sum, task) => sum + (task.inPlace ? 0 : unsavedIn(task).length), 0);
+      const lost = unsaved > 0 ? ` ${t("editor.lostOnClose", { count: unsaved })}` : "";
       setConfirm({
         title: t("project.removeTitle", { project: project.name }),
-        body: count > 0 ? t("project.removeBodyTasks", { count, root: project.root }) : t("project.removeBody", { root: project.root }),
+        body:
+          count > 0
+            ? t("project.removeBodyTasks", { count, root: project.root }) + lost
+            : t("project.removeBody", { root: project.root }),
         action: t("project.removeAction"),
         danger: true,
         run: async () => {
@@ -816,6 +901,7 @@ export function App() {
             setDraft(task.id, "");
             firstPrompt.forget(task.id);
             forgetSidePanelState(task.id);
+            if (!task.inPlace) dropAllUnsaved(task);
           });
           const saved = closed.filter((c) => c.savedTo).length;
           flash(saved > 0 ? t("project.removedSaved", { project: project.name, count: saved }) : t("project.removed", { project: project.name }));
@@ -842,10 +928,7 @@ export function App() {
       (err) => {
         // Without the options, quitting still has to work.
         fail(err);
-        const live = allTasks(snapRef.current)
-          .flatMap((t) => t.agents)
-          .filter((a) => isLive(a.status)).length;
-        setQuitAsk(live);
+        setQuitAsk(endingWithDuolo(snapRef.current));
       },
     );
   }, [fail]);
@@ -907,7 +990,7 @@ export function App() {
     review: () => view.kind === "task" && toggleReview(view.task),
     "prev-task": () => cycleTask(-1),
     "next-task": () => cycleTask(1),
-    reveal: () => current && void api.reveal(current.task.worktree, current.task.host),
+    reveal: () => current && folderEntry(t, current.task.worktree, current.task.host, fail).run(),
     "close-task": () => view.kind === "task" && requestClose(view.task),
     voice: voice.toggle,
   };
@@ -938,6 +1021,7 @@ export function App() {
   handlers.current["prev-pane"] = () => cyclePane(-1);
   handlers.current["next-pane"] = () => cyclePane(1);
   handlers.current["settings"] = () => setSettingsOpen(true);
+  handlers.current["notes"] = () => setView({ kind: "notes" });
   // ⌘⇧Y: Duolo Bot's panel on "Waiting for you"; on the bot it opens or closes it.
   handlers.current["bot-panel"] = () => {
     if (!snap?.dispatch) return;
@@ -947,6 +1031,14 @@ export function App() {
       showBotPanel("pending");
       void openBot();
     }
+  };
+
+  /** Any file on this computer, on the notes page. */
+  const openAnyFile = async () => {
+    const path = await openDialog({ multiple: false, directory: false }).catch(fail);
+    if (typeof path !== "string") return;
+    requestNotes({ do: "open", path });
+    setView({ kind: "notes" });
   };
 
   /** ⌘K 搜索框里能搜到的命令，和菜单、快捷键做的事一样。 */
@@ -962,6 +1054,16 @@ export function App() {
     { id: "settings", label: t("settings.title"), keys: "⌘,", run: run("settings") },
     { id: "next-task", label: t("menu.nextTask"), keys: "⌘⌥↓", run: run("next-task") },
     ...(snap?.dispatch ? [{ id: "bot-panel", label: t("bot.panelPending"), keys: "⌘⇧Y", run: run("bot-panel") }] : []),
+    { id: "notes", label: t("notes.title"), keys: "⌘⇧M", run: run("notes") },
+    {
+      id: "new-note",
+      label: t("notes.new"),
+      run: () => {
+        requestNotes({ do: "new" });
+        run("notes")();
+      },
+    },
+    { id: "open-file", label: t("notes.openFile"), run: () => void openAnyFile() },
     { id: "automations", label: t("command.automations"), run: () => openAutomations(null) },
     ...(accountPlugins.tokens ? [{ id: "tokens", label: t("tokens.title"), run: () => setView({ kind: "tokens" }) }] : []),
     ...(snap?.dispatch
@@ -1008,7 +1110,7 @@ export function App() {
           ...(!current.task.inPlace ? [{ id: "review", label: t("menu.review"), keys: "⌘⇧R", run: run("review") }] : []),
           { id: "handoff", label: t("command.handoff"), run: () => setHandoff(current.task.id) },
           { id: "shell", label: t("shell.toggle"), keys: "⌃`", run: () => requestShell(current.task.id, "toggle") },
-          { id: "reveal", label: t(isMac ? "task.reveal" : "task.openFolder"), keys: "⌘⇧F", run: run("reveal") },
+          { id: "reveal", label: folderEntry(t, current.task.worktree, current.task.host, fail).label, keys: "⌘⇧F", run: run("reveal") },
           { id: "close-task", label: t("menu.closeTask"), keys: "⌘⇧W", run: run("close-task") },
         ]
       : []),
@@ -1036,6 +1138,8 @@ export function App() {
         if (v.kind === "task") requestShell(v.task, "toggle");
         return;
       }
+      if (inPage(e) && PAGE_KEYS.some((keys) => matches(e, keys))) return;
+      if (inEditor(e) && EDITOR_KEYS.some((keys) => matches(e, keys))) return;
       const hit = shortcuts.find(([, keys]) => matches(e, keys));
       if (hit) {
         if (handlers.current[hit[0]]) {
@@ -1104,6 +1208,7 @@ export function App() {
   const waitingCount = userProjects(snap)
     .flatMap((p) => p.tasks)
     .filter((task) => writerOf(task)?.status === "needs_input").length;
+  const page = usePluginPage(view, current?.task.id ?? null);
   const sidebarToggleLabel = t(sidebarCollapsed ? "sidebar.show" : "sidebar.hide");
   const addDialogProjects = addingProject?.known ?? (adder.wslOffer ? knownProjects() : null);
   return (
@@ -1121,6 +1226,7 @@ export function App() {
         onInstallUpdate={installUpdate}
         agentUpdates={agentUpdates}
         onDismissAgentUpdate={dismissAgentUpdate}
+        onRefreshEnv={refreshEnv}
         view={view}
         focusSearch={focusSearch}
         onNewTask={newTask}
@@ -1142,6 +1248,9 @@ export function App() {
         onRemoveProject={requestRemoveProject}
         onAutomations={openAutomations}
         onTokens={() => setView({ kind: "tokens" })}
+        onNotes={() => setView({ kind: "notes" })}
+        page={page.shown?.full && !page.shown.project ? page.shown.view : null}
+        onPage={page.open}
         onClosePane={closePane}
         onOpenShell={(task) => {
           openTask(task);
@@ -1171,7 +1280,8 @@ export function App() {
             {waitingCount > 0 && <span className="sidebar-toggle-dot" aria-hidden="true" />}
           </button>
         )}
-        {view.kind === "task" && current ? (
+        <div className={`main-split${page.shown ? " has-page" : ""}`}>
+        {!page.shown?.full && <div className="main-view">{view.kind === "task" && current ? (
           <PaneGrid
             tasks={panes.map((p) => p.task.id)}
             active={current.task.id}
@@ -1229,6 +1339,18 @@ export function App() {
           />
         ) : view.kind === "tokens" && accountPlugins.tokens ? (
           <TokenPage onError={fail} />
+        ) : view.kind === "notes" && snap ? (
+          <NotesPage
+            // Another host's agents can't read this computer's files by their paths.
+            tasks={allTasks(snap)
+              .filter((task) => !task.host)
+              .sort((a, b) => Number(b.id === lastTask.current) - Number(a.id === lastTask.current))
+              .slice(0, 12)}
+            onSendTo={sendToTask}
+            onNewTask={(text) => newTask(undefined, text)}
+            onConfirm={setConfirm}
+            onError={fail}
+          />
         ) : view.kind === "automations" && snap ? (
           <AutomationsPage
             snap={snap}
@@ -1262,13 +1384,26 @@ export function App() {
             onNewTask={() => newTask()}
             onProjectAdded={(id) => projectAdded(id, [])}
           />
+        )}</div>}
+        {page.shown && !page.shown.full && (
+          <PaneDivider vertical onDrag={page.drag} onEven={page.even} />
         )}
+        {page.shown && (
+          <PluginPage
+            page={page}
+            projects={userProjects(snap)}
+            current={current && current.task.id !== snap?.bot ? { task: current.task, project: current.project.id } : null}
+            onOpenTask={openTask}
+          />
+        )}
+        </div>
       </main>
       <Dock />
       {settingsOpen && (
         <SettingsDialog
           accessPath={current?.task.worktree ?? userProjects(snap)[0]?.root}
           env={env}
+          onRefreshEnv={refreshEnv}
           appUpdate={appUpdate}
           updating={updating}
           onInstallUpdate={installUpdate}
@@ -1361,6 +1496,7 @@ export function App() {
         />
       )}
       <PhoneApproval onError={fail} />
+      <HostQuestions onError={fail} />
       {confirm && <Confirm spec={confirm} onDone={() => setConfirm(null)} onError={fail} />}
       {access && snap && !notices.length && !confirm && !quitAsk && (
         <AccessDialog key={typeof access === "string" ? access : access.folderError} prompt={access}
@@ -1377,6 +1513,7 @@ export function App() {
         />
       )}
       {notices.length > 0 && <Notice problems={notices} onClose={clearNotices} />}
+      {!toast && <ErrorReportsNotice onError={fail} />}
       {toast && (
         <div className="toast" onClick={() => setToast(null)}>
           {toast}
@@ -1393,6 +1530,7 @@ function chatLoginOption(id: string): AgentOption {
     id,
     name,
     installed: true,
+    command: "",
     reviews: false,
     install: "",
     tooOld: null,

@@ -12,11 +12,16 @@ import * as terminals from "../lib/terminals";
 import type { Voice, VoiceTarget } from "../lib/voice";
 import {
   closeTab,
+  closeFiles,
   dockTerminalToBottom,
   isShellTab,
+  keepFile,
   loadSidePanelState,
+  openFileTab,
   openTab,
+  pickFile,
   reconcileShellTabs,
+  renameFiles,
   resolveTerminalTab,
   saveSidePanelState,
   shellAgentId,
@@ -30,8 +35,9 @@ import {
   type SideTabId,
 } from "../lib/sidePanel";
 import { usePluginActions } from "../lib/usePluginActions";
-import { TASK_VIEWS } from "../plugins/views";
+import { PAGES, TASK_VIEWS } from "../plugins/views";
 import { ContextMenu } from "./ContextMenu";
+import { documentEntries } from "./documentMenu";
 import { ShellPanel, useShellPanel } from "./ShellPanel";
 import { SidePanel } from "./SidePanel";
 import { TaskContext, useTaskSources } from "./TaskContext";
@@ -154,14 +160,17 @@ function TaskBody(props: Props) {
   const panelActions = pluginActions.filter((a) => {
     const p = a.panel;
     if (!p) return false;
-    return !p.native || (TASK_VIEWS.has(p.native) && !!sources[a.id]);
+    return !p.native || (TASK_VIEWS.has(p.native) && !PAGES.has(p.native) && !!sources[a.id]);
   });
 
-  const body = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const [choice, setChoice] = useState<DocumentChoice | null>(null);
   useEffect(() => {
-    if (body.current) return bindDocuments(body.current, { worktree: task.worktree, host: task.host }, onError, setChoice);
-  }, [task.worktree, task.host, onError]);
+    if (!root.current) return;
+    // The whole page: the side panel has terminals and documents with links too.
+    return bindDocuments(root.current, { worktree: task.worktree, host: task.host }, onError, setChoice,
+      useSide ? (document, line) => updateSide((s) => openFileTab(s, document.path, line)) : undefined);
+  }, [task.worktree, task.host, onError, useSide, updateSide]);
 
   const { shells, shellOpen, setShellOpen, shellHeight, setShellHeight, shellPicked, setShellPicked, newShell, openNewShell } =
     useShellPanel(task, onError, (what, currentShells, spawnShell) => {
@@ -232,6 +241,8 @@ function TaskBody(props: Props) {
     if (!useSide) return;
     if (req.type === "toggle-panel") {
       updateSide(togglePanel);
+    } else if (req.type === "close") {
+      updateSide((s) => (s.open ? { ...s, open: false } : s));
     } else if (req.type === "open") {
       if (req.tab === "changes" && task.inPlace) return;
       if (req.tab === "review" && task.inPlace) return;
@@ -263,12 +274,12 @@ function TaskBody(props: Props) {
   const effectiveWidth = `${(sideState.expanded ? Math.max(sideWidth, 0.62) : sideWidth) * 100}%`;
 
   return (
-    <div className={`task ${useSide ? "has-side-panel" : ""}`}>
+    <div className={`task ${useSide ? "has-side-panel" : ""}`} ref={root}>
       {choice && (
         <ContextMenu
           className="document-choices"
           at={choice.at}
-          entries={choice.paths.map((path) => ({ label: path, run: () => choice.open(path) }))}
+          entries={choice.menu ? documentEntries(t, choice.menu) : choice.paths.map((path) => ({ label: path, run: () => choice.open(path) }))}
           onDismiss={() => setChoice(null)}
         />
       )}
@@ -368,7 +379,7 @@ function TaskBody(props: Props) {
         />
       </header>
 
-      <div className="task-body" ref={body}>
+      <div className="task-body">
         <div className="task-main">
           <div className="task-top" style={{ flex: `${showBottomShell ? 1 - shellHeight : 1} 1 0` }}>
           <FreshSessionBar task={task} onError={onError} />
@@ -500,9 +511,14 @@ function TaskBody(props: Props) {
             if (shells.length === 0) void openNewShell();
             updateSide(dockTerminalToBottom);
           }}
+          onPickFile={(path) => updateSide((s) => pickFile(s, path))}
+          onKeepFile={(path) => updateSide((s) => keepFile(s, path))}
+          onCloseFiles={(path) => updateSide((s) => closeFiles(s, path))}
+          onRenameFiles={(from, to) => updateSide((s) => renameFiles(s, from, to))}
+          onConfirm={props.onConfirm}
           onCloseTask={onClose}
           onSent={focusTerminal}
-          onNative={(view) => openViewFor(view, task.id)}
+          onNative={(view, keep) => openViewFor(view, task.id, keep)}
           onError={onError}
         />
       )}

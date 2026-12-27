@@ -560,6 +560,10 @@ impl NewTask {
     /// 建分支和 worktree，再把被 git 忽略、又要带过去的文件（`.env` 这些，见 [`duolo_git::copy_ignored`]）
     /// 从主仓库复制过去；分出的任务从原来那个任务的 worktree 复制。复制不了的不影响建任务。
     pub fn check_out(&self) -> Result<()> {
+        // Said plainly when the storage folder's drive is gone, rather than as git's error.
+        if let Some(parent) = self.task.folder().parent().filter(|_| self.make_dir || !self.task.in_place) {
+            duolo_core::storage::make_dir(parent)?;
+        }
         // Runs right in a folder: nothing to make, unless it is a quick task's own folder.
         if self.task.in_place {
             if self.make_dir {
@@ -1007,6 +1011,11 @@ impl Engine {
             (state, store.stamp())
         };
         remove_leftovers(&paths.worktrees());
+        let moved = paths.moved_worktrees();
+        if !moved.is_empty() {
+            // Their drives may be slow to answer, or gone: starting doesn't wait for them.
+            std::thread::spawn(move || moved.iter().for_each(|dir| remove_leftovers(dir)));
+        }
         crate::review::remove_leftovers(&paths.reviews());
         // Voice input was a plugin once; whoever turned it off there keeps it off.
         let _ = Settings::migrate_voice_switch(&paths);
@@ -1014,6 +1023,11 @@ impl Engine {
         let _ = Settings::migrate_dispatch_switch(&paths);
         let _ = Settings::forget_panel_plugins(&paths);
         let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+        for (agent, path) in &settings.agent_locations {
+            if let Ok(plugin) = agents.get(&AgentKind(agent.clone())) {
+                duolo_core::process::set_chosen(plugin.command(), Some(path.clone()));
+            }
+        }
         let last_reviewer = settings.reviewer.clone().map(AgentKind);
         let last_surface = settings.surface;
         let changes = std::sync::Arc::new(duolo_core::wake::Signal::new());
@@ -1158,6 +1172,21 @@ impl Engine {
         }
         duolo_agent::custom::remove(&self.paths.agents(), &kind.0)?;
         self.reload_agents();
+        Ok(())
+    }
+
+    /// Remembers where the user said an agent's program is (checked before, see [`crate::check_location`]), and uses
+    /// it from now on; None forgets it.
+    pub fn set_agent_location(&mut self, kind: &AgentKind, path: Option<PathBuf>) -> Result<()> {
+        let command = self.agents.get(kind)?.command().to_string();
+        Settings::update(&self.paths.settings_file(), |s| {
+            match &path {
+                Some(path) => s.agent_locations.insert(kind.0.clone(), path.clone()),
+                None => s.agent_locations.remove(&kind.0),
+            };
+        })?;
+        duolo_core::process::set_chosen(command, path);
+        self.changes.raise();
         Ok(())
     }
 
@@ -1745,7 +1774,7 @@ impl Engine {
             Some(_) => slug(branch.rsplit('/').next().unwrap_or(&branch)),
             None => auto,
         };
-        let mut worktree = self.paths.worktrees().join(&project.id.0).join(format!("{id}-{label}"));
+        let mut worktree = self.paths.new_worktrees().join(&project.id.0).join(format!("{id}-{label}"));
         // A multi-repo task: one folder for the agents, each repository's worktree in it under the repository's name.
         let (root, companions, links) = if others.is_empty() {
             (None, Vec::new(), Vec::new())
@@ -1889,7 +1918,7 @@ impl Engine {
         let mut new = self.prepare_in_place(folder, project, prompt, writer, reviewer, opts)?;
         if own {
             let label = slug(&derive_title(prompt));
-            new.task.worktree = project.root.join(format!("{}-{label}", new.task.id));
+            new.task.worktree = self.new_quick_folders(&project.root).join(format!("{}-{label}", new.task.id));
             new.make_dir = true;
         }
         Ok(new)
@@ -2062,6 +2091,8 @@ impl Engine {
         self.changes.raise();
         let project = self.state.project(&task.project).map(|p| p.root.clone());
         let repo = task.repo.clone().or_else(|| project.clone());
+        // Said now: when closing fails the task stays, without this chat.
+        self.end_cut_short(|key| key.task == id);
         let sessions = self.sessions.extract_if(|key, _| key.task == id).map(|(_, session)| session).collect();
         let chats = self.chats.extract_if(|key, _| key.task == id).map(|(_, chat)| chat).collect();
         let own_folder = self.owns_folder(&task);
@@ -2809,6 +2840,10 @@ impl Engine {
             spec.as_ref().is_some_and(|a| self.plugin_of(key).is_ok_and(|p| p.can_resume(a.session.as_deref())));
         let resumed = !fresh && resumable && spec.as_ref().is_some_and(|a| a.launched);
         let fresh = !resumed;
+        if fresh {
+            // About the session before: a new one was not cut short.
+            self.drop_queued(key, &duolo_core::t("chat.connectionLost"));
+        }
         // 新开会话时能定编号的，由 Duolo 定：一开始就知道它的会话记录是哪个，不用猜。
         let kind = self.state.task(key.task).and_then(|t| t.agent(key.agent)).map(|a| a.kind.clone());
         let plugin = self.plugin_of(key)?;
@@ -3104,6 +3139,29 @@ impl Engine {
             + self.reviews.values().filter(|job| job.is_running()).count()
     }
 
+    /// What a restart would interrupt: turns under way, agents waiting for an answer, reviews, and commands running in
+    /// the user's shells. Agents between turns aren't: they resume where they were. One that never said what it is
+    /// doing counts, since it can't be told.
+    pub fn working_count(&mut self) -> usize {
+        let keys: Vec<AgentKey> = self.sessions.keys().chain(self.chats.keys()).copied().collect();
+        let at_work = |engine: &mut Self, key: AgentKey| {
+            let shell = engine.state.task(key.task).and_then(|t| t.agent(key.agent)).is_some_and(|a| a.kind.is_shell());
+            let mut untold = false;
+            if let Some(session) = engine.sessions.get_mut(&key) {
+                if session.poll_exit().is_some() {
+                    return false;
+                }
+                if shell {
+                    return session.runs_a_job();
+                }
+                untold = session.reported().is_none();
+            }
+            untold || matches!(engine.agent_status(key), AgentStatus::Running | AgentStatus::NeedsInput)
+        };
+        keys.into_iter().filter(|key| at_work(self, *key)).count()
+            + self.reviews.values().filter(|job| job.is_running()).count()
+    }
+
     pub fn has_live_sessions(&mut self) -> bool {
         self.sessions.values_mut().any(|s| s.poll_exit().is_none())
             || self.chats.values_mut().any(|c| c.poll_exit().is_none())
@@ -3140,6 +3198,18 @@ impl Engine {
         self.diffs.pending(task)
     }
 
+    /// The chats of `which` are about to be stopped: says which turns a lost connection cut short ([`Engine::say_cut_short`]).
+    fn end_cut_short(&mut self, which: impl Fn(&AgentKey) -> bool) {
+        let cut = self.chats.iter().filter(|(key, chat)| which(key) && chat.has_unsaid_cut());
+        for key in cut.map(|(key, _)| *key).collect::<Vec<_>>() {
+            self.drain_chat(key);
+            if let Some(chat) = self.chats.get(&key) {
+                chat.take_queued();
+            }
+            self.say_cut_short(key);
+        }
+    }
+
     /// Stop all agents and reviews and wait for their process trees.
     pub fn shutdown(&mut self) {
         self.take_shutdown()();
@@ -3152,6 +3222,8 @@ impl Engine {
         self.quitting = true;
         self.poll_reviews();
         let keep_waiting = self.close_waiting_messages();
+        // After what waits is saved: it is taken off the chats.
+        self.end_cut_short(|_| true);
         let sessions = self.sessions.drain().map(|(_, session)| session).collect();
         let chats = self.chats.drain().map(|(_, chat)| chat).collect();
         let reviews = self.reviews.drain().map(|(_, review)| review).collect::<Vec<_>>();
@@ -3516,8 +3588,9 @@ fn highest_task_id(paths: &Paths) -> u64 {
         std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned())
     };
     // `wt/<项目>/<编号>-<需求>` 和 `events/<编号>.jsonl`。
-    names(paths.worktrees())
-        .flat_map(|project| names(paths.worktrees().join(project)))
+    std::iter::once(paths.worktrees())
+        .chain(paths.moved_worktrees())
+        .flat_map(|dir| names(dir.clone()).flat_map(move |project| names(dir.join(project))))
         .chain(names(paths.events()))
         .filter_map(|name| name.split(['-', '.']).next()?.parse().ok())
         .max()
@@ -3961,7 +4034,15 @@ pub(crate) mod tests {
     #[test]
     fn two_processes_do_not_overwrite_each_other() {
         let (dir, mut app, project) = engine_with_repo();
-        let mut cli = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+        let home = dir.path().join("home");
+        if cfg!(windows) {
+            // An agent that keeps its folder in use, as Windows programs do. Not every `sh` does: Git comes with two,
+            // and `usr\bin\sh.exe` lets its folder be moved.
+            let waits = "[agents.claude]\ncommand = \"cmd\"\nargs = [\"/d\", \"/c\", \"pause\"]\n";
+            std::fs::write(home.join("config.toml"), waits).unwrap();
+            app = Engine::open(Paths::at(&home)).unwrap();
+        }
+        let mut cli = Engine::open(Paths::at(&home)).unwrap();
         let from_cli = cli.create_task(&project, "From the CLI").unwrap();
         let from_app = app.create_task(&project, "From the app").unwrap();
         assert_ne!(from_cli, from_app);
@@ -3975,7 +4056,7 @@ pub(crate) mod tests {
         let key = app.state().task(from_app).unwrap().key(0);
         app.start_agent(key).unwrap();
         if cfg!(windows) {
-            // Windows 上目录被另一个进程的 Agent 占着，关不掉：说明原因，任务留着。
+            // The other process's agent keeps the folder in use, so it can't go: says why, and the task stays.
             let err = cli.close_task(from_app).unwrap_err();
             assert!(matches!(err.downcast_ref(), Some(UserError::FolderInUse { .. })), "{err:#}");
             assert!(cli.state().task(from_app).is_some());
@@ -4030,6 +4111,19 @@ pub(crate) mod tests {
         engine.attach_session(key, Some(session - 1), Box::new(|_| panic!("replayed a stale session"))).unwrap();
     }
 
+    /// What is started again once the resumed process has failed: starting `sh` and leaving it takes a busy Windows
+    /// machine more than a second.
+    fn retried(engine: &mut Engine) -> Vec<AgentKey> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let again = engine.retry_failed_resumes();
+            if !again.is_empty() || Instant::now() >= deadline {
+                return again;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn failed_resume_starts_fresh() {
         let (dir, mut engine, project) = engine_with_repo();
@@ -4049,8 +4143,7 @@ pub(crate) mod tests {
         let mut engine = Engine::open(Paths::at(&home)).unwrap();
         engine.start_agent(key).unwrap();
         let first = engine.session_id(key).unwrap();
-        thread::sleep(Duration::from_millis(300));
-        assert_eq!(engine.retry_failed_resumes(), vec![key]);
+        assert_eq!(retried(&mut engine), vec![key]);
         assert!(engine.session_id(key).unwrap() > first);
         thread::sleep(Duration::from_millis(300));
         assert!(engine.agent_status(key).is_live());
@@ -4111,8 +4204,7 @@ pub(crate) mod tests {
             thread::sleep(Duration::from_millis(100));
         }
         engine.write(key, b"\r").unwrap();
-        thread::sleep(Duration::from_millis(300));
-        assert_eq!(engine.retry_failed_resumes(), vec![key]);
+        assert_eq!(retried(&mut engine), vec![key]);
         thread::sleep(Duration::from_millis(300));
         assert!(engine.agent_status(key).is_live());
     }

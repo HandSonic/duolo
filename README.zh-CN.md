@@ -59,7 +59,7 @@ Duolo 是 Rust 写的内核加 Tauri 外壳，用系统自带的 WebView；手�
 
 - **听得懂代码的语音输入。** 按 `⌥Space` 说话。识别时认得任务里的文件名和代码里的名字，拆开说的名字会拼回去（"use state" → `useState`）。手机上也一样。
 - **指给 Agent 看的，就是你想说的那个。** 在 Chat 里打 `@`，或在终端里按 `⌘⇧U`，就能附上文件、任务的改动、分支、数据表，或者查询结果里你选中的那几行。Agent 收到的就是你选的内容，当作数据而不是指令；你不发送，什么都不会发出去。
-- **Agent 能查你的数据库。** 给项目添加 SQLite、PostgreSQL、MySQL、MariaDB 或 Oracle 连接，再按任务决定权限：只读、每次写入都要你确认、或者可读可写。Agent 权限不够时会来问你；任务旁边能看到它跑过的每条查询，结果可以看表格也可以看图表。密码存在系统的凭据库里。
+- **Agent 能查你的数据库。** 给项目添加 SQLite、PostgreSQL、MySQL、SQL Server、Oracle、Db2、达梦、ClickHouse 或 DuckDB 连接，再按任务决定权限：只读、每次写入都要你确认、或者可读可写。Agent 权限不够时会来问你；任务旁边能看到它跑过的每条查询，结果可以看表格也可以看图表。密码存在系统的凭据库里。
 - **插件。** 从插件目录里装，或者让 Duolo Bot 给你做一个。要运行代码的插件，你同意它能做什么之前一直是关着的。
 - **额度用完不停工。** 可以登录多个 Claude 或 ChatGPT 账号，一个用完，任务换到下一个，接着原来的对话做。
 - **token 花在哪儿一目了然。** 一个页面列出 Agent 最近一天、一周、最多 90 天用了多少 token，按 Agent 和模型分开，在 Duolo 之外跑的会话也算进去。
@@ -102,7 +102,7 @@ Electron 应用自带一份 Chromium 和 Node.js；Duolo 的窗口用的是系�
 | 每日巡检占磁盘的任务目录 | ✓ 不花 token | – |
 | 认得代码名字的语音输入 | ✓ 自动 | 听写，词表要自己维护 |
 | 通过 SSH 用的终端界面 | ✓ | – |
-| 在远程机器上跑 Agent | – | ✓ SSH 主机、远程服务器、云虚拟机 |
+| 在远程机器上跑 Agent | ✓ SSH 服务器 | ✓ SSH 主机、远程服务器、云虚拟机 |
 | Slack、GitHub、Linear 里的机器人 | – | ✓ |
 
 在 Apple 芯片 Mac 上用 [scripts/measure-resources.py](scripts/measure-resources.py) 测量：Duolo 0.2.34 对 Orca 1.4.301，各开 10 个 Claude Code 任务，统计应用自身的进程和它启动的 git，不含 Agent。安装包是 Duolo 0.2.30 和 Orca 1.4.309；手机是 App Store 显示的大小和通用 APK。Orca 的功能依据它 2026 年 12 月的 README 和官网，"–"表示我们在那里没有找到。

@@ -90,12 +90,27 @@ pub struct BackgroundSettingsView {
     pub keep_awake: bool,
 }
 
+/// Sharing usage statistics (Settings → General, the first run).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSharingView {
+    /// `null`: not asked yet, nothing is sent.
+    pub on: Option<bool>,
+    /// False when nothing is ever sent from here (`crate::stats::available`): there is nothing to choose.
+    pub available: bool,
+}
+
 /// A decision that can only be presented by a visible desktop window.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DesktopPrompt {
     Login,
-    Plugin { plugin: Box<PluginInfoView>, node: Option<duolo_plugin_host::NodeInfo> },
+    /// Whether to share usage statistics, for users from before the first run asked.
+    ShareUsage,
+    Plugin {
+        plugin: Box<PluginInfoView>,
+        node: Option<duolo_plugin_host::NodeInfo>,
+    },
 }
 
 /// What quitting does (Settings → General), and what keeps working only while Duolo runs.
@@ -275,6 +290,11 @@ pub struct ModelControlsView {
     pub effort: Option<String>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
+    /// What the running agent really works with, as it says itself: the model's full id, and the level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_in_use: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_in_use: Option<String>,
 }
 
 /// An agent started without the model chosen for its task: the event's number (closing the note remembers it), the
@@ -1079,6 +1099,10 @@ pub struct CheckView {
     pub app: String,
     /// That desktop app can be opened from Duolo.
     pub app_opens: bool,
+    /// Not installed, but this other command of the same product is; empty otherwise.
+    pub part: String,
+    /// The file the user said it is, while in use; empty otherwise.
+    pub location: String,
     /// 有没有登录；不知道时为 null。
     pub signed_in: Option<bool>,
     /// 能一键安装、太旧时能一键升级、能一键登录。
@@ -1107,6 +1131,8 @@ impl From<Check> for CheckView {
             minimum: check.minimum,
             app: check.app,
             app_opens: check.app_opens,
+            part: check.part,
+            location: check.location,
             signed_in: check.signed_in,
             can_install: check.can_install,
             can_update: check.can_update,
@@ -1467,6 +1493,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
     let model = selected.filter(|m| !m.id.is_empty()).map(|m| m.id.clone());
     let model_controls = writer.and_then(|a| {
         let key = task.key(a.id);
+        let (model_in_use, effort_in_use) = engine.model_in_use(key).map_or((None, None), |(m, e)| (Some(m), e));
         let chat = engine.surface_of(key) == Surface::Chat;
         let plugin = engine.agents().get(&a.kind).ok()?;
         if !chat && !plugin.picks_model() {
@@ -1477,6 +1504,8 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
         Some(ModelControlsView {
             default_model,
             default_effort,
+            model_in_use,
+            effort_in_use,
             supports_effort: plugin.picks_effort(chat),
             live,
             // The account whose models apply: the running chat's, else the one it starts with next. Without one
@@ -1843,6 +1872,8 @@ pub struct AgentUpdatesView {
     pub latest: std::collections::BTreeMap<String, String>,
     /// The release of each agent not to hint about, by plugin id.
     pub dismissed: std::collections::BTreeMap<String, String>,
+    /// The release an update left each agent short of, by plugin id: not offered in the settings either.
+    pub unreachable: std::collections::BTreeMap<String, String>,
 }
 
 /// 能自动安装的 Duolo 新版本（`app-update` 事件和 `pending_update`）。
@@ -2014,20 +2045,61 @@ impl From<duolo_engine::ops::TaskFiles> for TaskFilesView {
     }
 }
 
-/// Read-only preview of a single file in a task's workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preview {
+    Markdown,
+    Html,
+    Image,
+}
+
+/// A file as the side panel shows it. Neither `text` nor `preview`: only another app can open it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TaskFileContentView {
+pub struct DocumentView {
+    /// Relative to the task's folder (with `/`) when inside it, otherwise absolute. Opens the same file again.
     pub path: String,
+    pub text: Option<DocumentText>,
+    pub preview: Option<Preview>,
+    /// Where the preview protocol serves the file: `/<token>/<file>`, and files next to it alike.
+    pub token: Option<String>,
+    pub file: Option<String>,
+    /// Changes when the file does.
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentText {
     pub content: String,
-    pub binary: bool,
-    pub too_large: bool,
+    pub first_line: usize,
+    pub shown_lines: usize,
+    pub total_lines: usize,
     pub truncated: bool,
 }
 
-impl From<duolo_engine::ops::TaskFileContent> for TaskFileContentView {
-    fn from(f: duolo_engine::ops::TaskFileContent) -> Self {
-        Self { path: f.path, content: f.content, binary: f.binary, too_large: f.too_large, truncated: f.truncated }
+/// A whole text file to edit (see `duolo_engine::ops::EditText`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditView {
+    pub content: String,
+    pub version: String,
+    pub format: String,
+}
+
+/// One of the user's notes (see `duolo_engine::ops::Note`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteView {
+    pub path: String,
+    pub title: String,
+    pub excerpt: String,
+    pub modified: u64,
+}
+
+impl From<duolo_engine::ops::Note> for NoteView {
+    fn from(n: duolo_engine::ops::Note) -> Self {
+        Self { path: n.path, title: n.title, excerpt: n.excerpt, modified: n.modified }
     }
 }
 

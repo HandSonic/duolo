@@ -1,0 +1,8 @@
+>> {"type":"get_available_models","id":"models"}
+<< {"type":"response","command":"get_available_models","id":"models","success":true,"data":{"models":[{"provider":"one","id":"a","name":"Alpha"},{"provider":"one","id":"b"}]}}
+>> {"type":"get_state","id":"state"}
+<< {"type":"response","command":"get_state","id":"state","success":true,"data":{"sessionId":"session-1","model":{"provider":"one","id":"b"},"thinkingLevel":"high"}}
+>> {"type":"set_model","id":"set"}
+<< {"type":"response","command":"set_model","id":"set","success":true,"data":{}}
+>> {"type":"get_state","id":"state"}
+<< {"type":"response","command":"get_state","id":"state","success":true,"data":{"sessionId":"session-1","model":{"provider":"one","id":"a"},"thinkingLevel":"low"}}

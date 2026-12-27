@@ -59,7 +59,7 @@ Duolo ist ein Rust-Kern in einer Tauri-Hülle, die die WebView des Systems nutzt
 
 - **Spracheingabe, die deinen Code kennt.** Drück `⌥Space` und sprich. Die Erkennung kennt die Dateinamen und Bezeichner der Aufgabe und setzt in Stücken gesprochene Namen zusammen („use state“ → `useState`). Funktioniert auch auf dem Handy.
 - **Zeig dem Agenten genau, was du meinst.** Tippe `@` im Chat oder drück `⌘⇧U` im Terminal, um eine Datei, die Änderungen der Aufgabe, einen Branch, eine Tabelle oder die Zeilen anzuhängen, die du aus einer Abfrage ausgewählt hast. Der Agent bekommt, was du gewählt hast, als Daten, und nichts wird gesendet, bevor du es sendest.
-- **Agenten, die deine Datenbank lesen können.** Füge einem Projekt eine SQLite-, PostgreSQL-, MySQL-, MariaDB- oder Oracle-Verbindung hinzu und entscheide pro Aufgabe: nur lesen, jeden Schreibvorgang bestätigen oder lesen und schreiben. Der Agent fragt, wenn er mehr braucht, und neben der Aufgabe siehst du jede Abfrage, die er ausgeführt hat, mit den Ergebnissen als Tabelle oder Diagramm. Passwörter liegen im Anmeldedatenspeicher des Systems.
+- **Agenten, die deine Datenbank lesen können.** Füge einem Projekt eine SQLite-, PostgreSQL-, MySQL-, SQL-Server-, Oracle, Db2, Dameng, ClickHouse- oder DuckDB-Verbindung hinzu und entscheide pro Aufgabe: nur lesen, jeden Schreibvorgang bestätigen oder lesen und schreiben. Der Agent fragt, wenn er mehr braucht, und neben der Aufgabe siehst du jede Abfrage, die er ausgeführt hat, mit den Ergebnissen als Tabelle oder Diagramm. Passwörter liegen im Anmeldedatenspeicher des Systems.
 - **Plugins.** Installiere sie aus dem Katalog oder lass Duolo Bot eins für dich bauen. Ein Plugin, das Code ausführt, bleibt aus, bis du zustimmst, was es tun darf.
 - **Kein Stillstand beim Nutzungslimit.** Melde dich mit mehreren Claude- oder ChatGPT-Konten an. Ist eines aufgebraucht, wechselt die Aufgabe zum nächsten und setzt dieselbe Unterhaltung fort.
 - **Sieh, wohin die Tokens gehen.** Eine Seite zeigt die Tokens, die deine Agenten an einem Tag, in einer Woche oder in bis zu 90 Tagen verbraucht haben, pro Agent und Modell, auch Sitzungen außerhalb von Duolo.
@@ -102,7 +102,7 @@ Eine Electron-App bringt ihr eigenes Chromium und Node.js mit; Duolos Fenster nu
 | Tägliche Prüfung auf Aufgabenordner, die Speicherplatz verschwenden | ✓ ohne Tokens | – |
 | Spracheingabe, die die Bezeichner der Aufgabe kennt | ✓ automatisch | Diktat mit einem Vokabular, das du pflegst |
 | Terminal-Oberfläche per SSH | ✓ | – |
-| Agenten auf entfernten Rechnern | – | ✓ SSH-Hosts, entfernter Server, Cloud-VMs |
+| Agenten auf entfernten Rechnern | ✓ SSH-Server | ✓ SSH-Hosts, entfernter Server, Cloud-VMs |
 | Bots in Slack, GitHub und Linear | – | ✓ |
 
 Gemessen auf einem Mac mit Apple Silicon mit [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 gegen Orca 1.4.301, jeweils mit zehn Claude-Code-Aufgaben, gezählt wurden die eigenen Prozesse der App und die von ihr ausgeführten Git-Befehle, nicht die Agenten. Die Download-Größen gelten für Duolo 0.2.30 und Orca 1.4.309; die Handy-Größen sind die App-Store-Größe und das universelle APK. Orcas Funktionen stammen aus seinem README und seiner Website im Dezember 2026; „–“ heißt, dass wir sie dort nicht gefunden haben.

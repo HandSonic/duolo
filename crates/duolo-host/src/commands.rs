@@ -151,6 +151,12 @@ host_commands! {
         Ok(crate::wsl::drive_mounts(&std::fs::read_to_string("/proc/mounts")?))
     }
 
+    /// The error records of a remote host, which the desktop sends with its own (`reports`).
+    fn take_error_reports(host) -> Vec<duolo_core::reports::Report> {
+        let paths = host.engine().paths().clone();
+        Ok(crate::reports::take(&paths))
+    }
+
     /// The desktop's language, for a remote host: what it says for the user and the language its agents reply in
     /// follow the desktop, not the host's own settings or system.
     fn set_locale(host, locale: String) -> () {
@@ -495,6 +501,29 @@ host_commands! {
         write_paste(&dir, &name, &data)
     }
 
+    /// A file on this host an agent's text names, for the desktop to open its own copy: its name and content.
+    /// `path` is taken from `folder` unless it is a whole one.
+    fn fetch_document(_host, folder: String, path: String) -> (String, String) {
+        use base64::Engine as _;
+        let wanted = match path.strip_prefix("~/") {
+            Some(rest) => duolo_core::process::home_dir().join(rest),
+            None => PathBuf::from(folder).join(&path),
+        };
+        let cannot = || UserError::CannotOpenFile { path: path.clone() };
+        // Where a link leads is what gets opened, by its own name.
+        let file = wanted.canonicalize().map_err(|_| cannot())?;
+        let meta = file.metadata().map_err(|_| cannot())?;
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !meta.is_file() {
+            return Err(cannot().into());
+        }
+        if meta.len() > PASTE_LIMIT as u64 {
+            return Err(UserError::FileTooLarge { file: name, limit: format!("{} MB", PASTE_LIMIT / 1024 / 1024) }.into());
+        }
+        let data = std::fs::read(&file).map_err(|_| cannot())?;
+        Ok((name, base64::engine::general_purpose::STANDARD.encode(data)))
+    }
+
     /// An image going with a message to a task on this host, from the desktop that has it (picked there, or
     /// received from a phone): kept under its id once checked to be the image named.
     fn put_image(host, image: duolo_core::Image, data: String) -> () {
@@ -506,7 +535,14 @@ host_commands! {
 
     /// Creates a folder as a project (a new git repository), in `~/DuoloProjects` when `parent` is empty.
     fn create_project_folder(host, name: String, parent: Option<String>) -> String {
-        let parent = parent.map(PathBuf::from).unwrap_or_else(projects_dir);
+        let parent = match parent {
+            Some(parent) => PathBuf::from(parent),
+            None => {
+                let dir = projects_dir();
+                duolo_core::storage::make_dir(&dir)?;
+                dir
+            }
+        };
         Ok(host.engine().create_project_folder(&parent, &name)?.0)
     }
 
@@ -991,11 +1027,6 @@ host_commands! {
         Ok(ops::task_files(&host.engine, TaskId(task))?.into())
     }
 
-    /// Reads one file from the task's workspace for read-only preview.
-    fn read_task_file(host, task: u64, path: String) -> view::TaskFileContentView {
-        Ok(ops::task_read_file(&host.engine, TaskId(task), &path)?.into())
-    }
-
     /// Sends the comments on the diff to the writing agent.
     fn send_comments(host, task: u64, comments: Vec<LineComment>) -> () {
         ops::send_comments(&host.engine, TaskId(task), &comments)
@@ -1200,11 +1231,12 @@ fn code_dirs() -> Vec<PathBuf> {
     if home.as_os_str().is_empty() {
         return Vec::new();
     }
-    CODE_DIRS.iter().map(|d| home.join(d)).filter(|d| d.is_dir()).collect()
+    let own = projects_dir();
+    std::iter::once(own).chain(CODE_DIRS.iter().map(|d| home.join(d))).filter(|d| d.is_dir()).collect()
 }
 
 const CODE_DIRS: &[&str] = &[
-    // Duolo's own (see duolo_core::process::projects_dir).
+    // Duolo's own, unless another storage folder was chosen (see duolo_core::process::projects_dir).
     "DuoloProjects",
     "projects",
     "Projects",

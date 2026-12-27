@@ -59,7 +59,7 @@ Duolo is a Rust core in a Tauri shell that uses the system's own WebView, and it
 
 - **Voice that knows your code.** Press `⌥Space` and talk. Recognition knows the task's file names and code names, and joins names said in pieces ("use state" → `useState`). Works on your phone too.
 - **Point the agent at exactly what you mean.** Type `@` in chat, or press `⌘⇧U` in the terminal, to attach a file, the task's changes, a branch, a table or the rows you picked from a query. The agent gets what you chose, as data, and nothing is sent until you send it.
-- **Agents that can read your database.** Add a SQLite, PostgreSQL, MySQL, MariaDB or Oracle connection to a project, then decide per task: read only, confirm each write, or read and write. The agent asks when it needs more, and beside the task you see every query it ran, with the results as a table or a chart. Passwords are kept in the system's credential store.
+- **Agents that can read your database.** Add a SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse or DuckDB connection to a project, then decide per task: read only, confirm each write, or read and write. The agent asks when it needs more, and beside the task you see every query it ran, with the results as a table or a chart. Passwords are kept in the system's credential store.
 - **Plugins.** Install them from the catalog, or ask Duolo Bot to make one for you. A plugin that runs code stays off until you agree to what it may do.
 - **Doesn't stop at a usage limit.** Sign in to several Claude or ChatGPT accounts. When one runs out, the task moves to the next and continues the same conversation.
 - **See where the tokens go.** One page shows the tokens your agents used over a day, a week or up to 90 days, per agent and model, sessions run outside Duolo included.
@@ -102,7 +102,7 @@ An Electron app carries its own Chromium and Node.js; Duolo's window uses the We
 | Daily check for task folders wasting disk | ✓ no tokens spent | – |
 | Voice input that knows the task's code names | ✓ automatic | Dictation with a vocabulary you maintain |
 | Terminal UI over SSH | ✓ | – |
-| Agents on remote machines | – | ✓ SSH hosts, remote server, cloud VMs |
+| Agents on remote machines | ✓ SSH servers | ✓ SSH hosts, remote server, cloud VMs |
 | Bots in Slack, GitHub and Linear | – | ✓ |
 
 Measured on an Apple silicon Mac with [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 against Orca 1.4.301, each with ten Claude Code tasks, counting the app's own processes and the git commands it runs, not the agents. Download sizes are Duolo 0.2.30 and Orca 1.4.309; phone sizes are the App Store size and the universal APK. Orca's features are taken from its README and website in December 2026; "–" means we couldn't find it there.

@@ -73,6 +73,10 @@ pub enum UserError {
     RewindFilesFailed { reason: String },
     #[error("too many images in one message")]
     TooManyImages,
+    #[error("cannot reach the Duolo server")]
+    ServerUnreachable,
+    #[error("too many logs sent from this network within an hour")]
+    TooManyBundles,
     #[error("this agent cannot run in chat mode")]
     ChatUnsupported,
     #[error("this agent's chat mode cannot continue a conversation started in its terminal")]
@@ -87,6 +91,10 @@ pub enum UserError {
     CustomAgentIncomplete,
     #[error("{kind} was not added in Settings, so it cannot be removed there")]
     AgentNotRemovable { kind: String },
+    #[error("{file} is not {command}")]
+    AgentLocationWrong { file: String, command: String },
+    #[error("{file} did not answer --version")]
+    AgentLocationFailed { file: String, command: String },
     #[error("{agent} has no build for this system in the ACP Registry")]
     AcpNoBuild { agent: String },
     #[error("{agent} is no longer in the ACP Registry")]
@@ -191,8 +199,21 @@ pub enum UserError {
     InvalidCloneUrl { url: String },
     #[error("{path} is not a folder")]
     NotAFolder { path: String },
+    /// The folder new tasks and projects go to (see [`crate::storage`]) can't be made or written to.
+    #[error("cannot create files in {path}, where new tasks and projects are stored")]
+    StorageUnavailable { path: String },
     #[error("cannot open {path}")]
     CannotOpenFile { path: String },
+    #[error("{path} was changed or removed since it was opened")]
+    FileChanged { path: String },
+    #[error("{path} already exists")]
+    FileExists { path: String },
+    #[error("{name} can't be the name of a file")]
+    InvalidFileName { name: String },
+    #[error("cannot save {path}: {detail}")]
+    CannotSaveFile { path: String, detail: String },
+    #[error("cannot move {path} to the trash")]
+    CannotTrashFile { path: String },
     #[error("access denied to project folder {path}")]
     ProjectAccessDenied { path: String },
     /// A session's folder is the home folder or a drive's top: too much to add as a project.
@@ -358,6 +379,48 @@ pub enum UserError {
     /// A remote host runs another build of Duolo than this desktop.
     #[error("{host} runs Duolo {theirs}, this is {ours}")]
     HostOtherBuild { host: String, theirs: String, ours: String },
+    /// The Duolo on a server is a later release than this desktop.
+    #[error("{host} runs Duolo {theirs}, newer than this {ours}")]
+    HostIsNewer { host: String, theirs: String, ours: String },
+    /// The Duolo on a server is an older release, and replacing it interrupts the agents running there: the user
+    /// says when.
+    #[error("{host} runs Duolo {theirs} with {count} agents; this is {ours}")]
+    HostUpdateWaiting { host: String, count: usize, theirs: String, ours: String },
+    /// The home folder on a server is shared between machines, and Duolo already runs on another of them.
+    #[error("Duolo already runs on {other}, which shares its home folder with {host}")]
+    HostOnOtherMachine { host: String, other: String },
+    /// Another desktop connected to the server and took over.
+    #[error("{host} was opened on another computer")]
+    HostReplaced { host: String },
+    /// A server that isn't a kind Duolo runs on (`os` and `arch` as `uname` says them).
+    #[error("Duolo doesn't run on {host} ({os} {arch})")]
+    HostUnsupported { host: String, os: String, arch: String },
+    /// The connection to a server dropped: its agents go on, and it is connected again by itself.
+    #[error("lost the connection to {host}")]
+    SshDisconnected { host: String },
+    /// This computer has no `ssh` program, and the host needs it.
+    #[error("connecting to {host} needs the ssh program")]
+    SshMissing { host: String },
+    /// Nothing opens VS Code's links.
+    #[error("VS Code isn't installed")]
+    VscodeMissing,
+    /// Not something `ssh` could connect to.
+    #[error("{target:?} isn't an SSH host")]
+    SshBadTarget { target: String },
+    #[error("couldn't reach {host}: {detail}")]
+    SshUnreachable { host: String, detail: String },
+    /// The server took none of the keys or passwords.
+    #[error("{host} refused the sign-in: {detail}")]
+    SshRefused { host: String, detail: String },
+    /// Signing in takes the user (a password, a code), who isn't being asked now.
+    #[error("{host} needs you to sign in")]
+    SshSignInNeeded { host: String },
+    /// The server's key isn't the one it had before.
+    #[error("the host key of {host} changed: {detail}")]
+    SshHostKeyChanged { host: String, detail: String, command: String },
+    /// Any other reason, in `ssh`'s own words.
+    #[error("connecting to {host} failed: {detail}")]
+    SshFailed { host: String, detail: String },
     /// WSL isn't installed on this computer; `command` installs it.
     #[error("WSL isn't installed")]
     WslMissing { command: String },
@@ -423,6 +486,8 @@ impl UserError {
             Self::RewindFailed { .. } => "rewindFailed",
             Self::RewindFilesFailed { .. } => "rewindFilesFailed",
             Self::TooManyImages => "tooManyImages",
+            Self::ServerUnreachable => "serverUnreachable",
+            Self::TooManyBundles => "tooManyBundles",
             Self::ChatUnsupported => "chatUnsupported",
             Self::ChatCannotContinue => "chatCannotContinue",
             Self::TerminalCannotContinue => "terminalCannotContinue",
@@ -430,6 +495,8 @@ impl UserError {
             Self::TerminalInChat => "terminalInChat",
             Self::CustomAgentIncomplete => "customAgentIncomplete",
             Self::AgentNotRemovable { .. } => "agentNotRemovable",
+            Self::AgentLocationWrong { .. } => "agentLocationWrong",
+            Self::AgentLocationFailed { .. } => "agentLocationFailed",
             Self::AcpNoBuild { .. } => "acpNoBuild",
             Self::AcpNotListed { .. } => "acpNotListed",
             Self::AcpBadBuild { .. } => "acpBadBuild",
@@ -480,9 +547,15 @@ impl UserError {
             Self::PathExists { .. } => "pathExists",
             Self::InvalidCloneUrl { .. } => "invalidCloneUrl",
             Self::CannotOpenFile { .. } => "cannotOpenFile",
+            Self::FileChanged { .. } => "fileChanged",
+            Self::FileExists { .. } => "fileExists",
+            Self::InvalidFileName { .. } => "invalidFileName",
+            Self::CannotSaveFile { .. } => "cannotSaveFile",
+            Self::CannotTrashFile { .. } => "cannotTrashFile",
             Self::ProjectAccessDenied { .. } => "projectAccessDenied",
             Self::ProjectTooBroad { .. } => "projectTooBroad",
             Self::NotAFolder { .. } => "notAFolder",
+            Self::StorageUnavailable { .. } => "storageUnavailable",
             Self::NoRepository => "noRepository",
             Self::NeedsGit => "needsGit",
             Self::InvalidBranch { .. } => "invalidBranch",
@@ -549,6 +622,20 @@ impl UserError {
             Self::HostDisconnected { .. } => "hostDisconnected",
             Self::HostNotResponding { .. } => "hostNotResponding",
             Self::HostOtherBuild { .. } => "hostOtherBuild",
+            Self::HostIsNewer { .. } => "hostIsNewer",
+            Self::HostUpdateWaiting { .. } => "hostUpdateWaiting",
+            Self::HostOnOtherMachine { .. } => "hostOnOtherMachine",
+            Self::HostReplaced { .. } => "hostReplaced",
+            Self::HostUnsupported { .. } => "hostUnsupported",
+            Self::SshDisconnected { .. } => "sshDisconnected",
+            Self::SshMissing { .. } => "sshMissing",
+            Self::VscodeMissing => "vscodeMissing",
+            Self::SshBadTarget { .. } => "sshBadTarget",
+            Self::SshUnreachable { .. } => "sshUnreachable",
+            Self::SshRefused { .. } => "sshRefused",
+            Self::SshSignInNeeded { .. } => "sshSignInNeeded",
+            Self::SshHostKeyChanged { .. } => "sshHostKeyChanged",
+            Self::SshFailed { .. } => "sshFailed",
             Self::WslMissing { .. } => "wslMissing",
             Self::FileTooLarge { .. } => "fileTooLarge",
             Self::PluginOnHost => "pluginOnHost",
@@ -606,6 +693,10 @@ impl UserError {
             }
             Self::UnknownAction { kind } | Self::ActionNeedsApproval { kind } | Self::AgentNotRemovable { kind } => {
                 params.insert("kind", kind.clone());
+            }
+            Self::AgentLocationWrong { file, command } | Self::AgentLocationFailed { file, command } => {
+                params.insert("file", file.clone());
+                params.insert("command", command.clone());
             }
             Self::VoiceNotConfigured | Self::LinkNotConfigured | Self::ReviewNotConfigured => {
                 params.insert("config", data_path(|paths| paths.config_file()));
@@ -671,7 +762,9 @@ impl UserError {
             Self::NoPullRequest { branch } => {
                 params.insert("branch", branch.clone());
             }
-            Self::ConfigInvalid { path, detail } | Self::AgentPluginInvalid { path, detail } => {
+            Self::ConfigInvalid { path, detail }
+            | Self::AgentPluginInvalid { path, detail }
+            | Self::CannotSaveFile { path, detail } => {
                 params.insert("path", path.clone());
                 params.insert("detail", detail.clone());
             }
@@ -682,7 +775,11 @@ impl UserError {
                 params.insert("url", url.clone());
             }
             Self::NotAFolder { path }
+            | Self::StorageUnavailable { path }
             | Self::CannotOpenFile { path }
+            | Self::FileChanged { path }
+            | Self::FileExists { path }
+            | Self::CannotTrashFile { path }
             | Self::ProjectAccessDenied { path }
             | Self::ProjectTooBroad { path } => {
                 params.insert("path", path.clone());
@@ -691,7 +788,10 @@ impl UserError {
                 params.insert("name", name.clone());
                 params.insert("base", base.clone());
             }
-            Self::InvalidBranch { name } | Self::BranchExists { name } | Self::BaseNotUsable { name } => {
+            Self::InvalidFileName { name }
+            | Self::InvalidBranch { name }
+            | Self::BranchExists { name }
+            | Self::BaseNotUsable { name } => {
                 params.insert("name", name.clone());
             }
             Self::NothingToMerge { base }
@@ -743,6 +843,46 @@ impl UserError {
                 params.insert("host", host.clone());
                 params.insert("theirs", theirs.clone());
                 params.insert("ours", ours.clone());
+            }
+            Self::HostIsNewer { host, theirs, ours } => {
+                params.insert("host", host.clone());
+                params.insert("theirs", theirs.clone());
+                params.insert("ours", ours.clone());
+            }
+            Self::HostUpdateWaiting { host, count, theirs, ours } => {
+                params.insert("host", host.clone());
+                params.insert("count", count.to_string());
+                params.insert("theirs", theirs.clone());
+                params.insert("ours", ours.clone());
+            }
+            Self::HostOnOtherMachine { host, other } => {
+                params.insert("host", host.clone());
+                params.insert("other", other.clone());
+            }
+            Self::HostReplaced { host }
+            | Self::SshDisconnected { host }
+            | Self::SshMissing { host }
+            | Self::SshSignInNeeded { host } => {
+                params.insert("host", host.clone());
+            }
+            Self::HostUnsupported { host, os, arch } => {
+                params.insert("host", host.clone());
+                params.insert("os", os.clone());
+                params.insert("arch", arch.clone());
+            }
+            Self::SshBadTarget { target } => {
+                params.insert("target", target.clone());
+            }
+            Self::SshUnreachable { host, detail }
+            | Self::SshRefused { host, detail }
+            | Self::SshFailed { host, detail } => {
+                params.insert("host", host.clone());
+                params.insert("detail", detail.clone());
+            }
+            Self::SshHostKeyChanged { host, detail, command } => {
+                params.insert("host", host.clone());
+                params.insert("detail", detail.clone());
+                params.insert("command", command.clone());
             }
             Self::WslMissing { command } => {
                 params.insert("command", command.clone());
@@ -842,6 +982,8 @@ mod tests {
             UserError::RewindFailed { reason: "x".into() },
             UserError::RewindFilesFailed { reason: "x".into() },
             UserError::TooManyImages,
+            UserError::ServerUnreachable,
+            UserError::TooManyBundles,
             UserError::ChatUnsupported,
             UserError::ChatCannotContinue,
             UserError::TerminalCannotContinue,
@@ -849,6 +991,8 @@ mod tests {
             UserError::TerminalInChat,
             UserError::CustomAgentIncomplete,
             UserError::AgentNotRemovable { kind: "k".into() },
+            UserError::AgentLocationWrong { file: "f".into(), command: "c".into() },
+            UserError::AgentLocationFailed { file: "f".into(), command: "c".into() },
             UserError::AcpNoBuild { agent: "a".into() },
             UserError::AcpNotListed { agent: "a".into() },
             UserError::AcpBadBuild { agent: "a".into(), detail: "d".into() },
@@ -893,7 +1037,13 @@ mod tests {
             UserError::PathExists { path: "/x".into() },
             UserError::InvalidCloneUrl { url: "u".into() },
             UserError::NotAFolder { path: "/x".into() },
+            UserError::StorageUnavailable { path: "/x".into() },
             UserError::CannotOpenFile { path: "/x".into() },
+            UserError::FileChanged { path: "/x".into() },
+            UserError::FileExists { path: "/x".into() },
+            UserError::InvalidFileName { name: "n".into() },
+            UserError::CannotSaveFile { path: "/x".into(), detail: "d".into() },
+            UserError::CannotTrashFile { path: "/x".into() },
             UserError::ProjectAccessDenied { path: "/x".into() },
             UserError::ProjectTooBroad { path: "/x".into() },
             UserError::NoRepository,
@@ -964,6 +1114,20 @@ mod tests {
             UserError::HostDisconnected { host: "h".into() },
             UserError::HostNotResponding { host: "h".into() },
             UserError::HostOtherBuild { host: "h".into(), theirs: "1".into(), ours: "2".into() },
+            UserError::HostIsNewer { host: "h".into(), theirs: "2".into(), ours: "1".into() },
+            UserError::HostUpdateWaiting { host: "h".into(), count: 2, theirs: "1".into(), ours: "2".into() },
+            UserError::HostOnOtherMachine { host: "h".into(), other: "o".into() },
+            UserError::HostReplaced { host: "h".into() },
+            UserError::HostUnsupported { host: "h".into(), os: "FreeBSD".into(), arch: "a".into() },
+            UserError::SshDisconnected { host: "h".into() },
+            UserError::SshMissing { host: "h".into() },
+            UserError::VscodeMissing,
+            UserError::SshBadTarget { target: "t".into() },
+            UserError::SshUnreachable { host: "h".into(), detail: "x".into() },
+            UserError::SshRefused { host: "h".into(), detail: "x".into() },
+            UserError::SshSignInNeeded { host: "h".into() },
+            UserError::SshHostKeyChanged { host: "h".into(), detail: "x".into(), command: "c".into() },
+            UserError::SshFailed { host: "h".into(), detail: "x".into() },
             UserError::WslMissing { command: "c".into() },
             UserError::FileTooLarge { file: "f".into(), limit: "1 MB".into() },
             UserError::PluginOnHost,

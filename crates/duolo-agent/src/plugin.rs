@@ -248,9 +248,25 @@ impl Plugin {
         self.manifest.install.npm.as_deref()
     }
 
+    /// The part of the product found on this computer when its own command isn't, see `[install].part`. Looks through
+    /// the PATH: not under the engine's lock.
+    pub fn installed_part(&self) -> Option<&str> {
+        self.manifest.install.part.as_deref().filter(|part| process::find(part).is_some())
+    }
+
     /// The folders official install scripts put the command in; one naming a variable this system lacks is left out.
+    /// On Windows also as the registry has the variable now: an installer run since Duolo started may have used it.
     pub fn bin_dirs(&self) -> Vec<std::path::PathBuf> {
-        self.manifest.install.bin_dirs.iter().map(|d| expand(d)).filter(|d| !d.as_os_str().is_empty()).collect()
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        for dir in &self.manifest.install.bin_dirs {
+            let now = expand_with(dir, |name| registry_var(name).or_else(|| own_var(name)));
+            for dir in [expand(dir), now] {
+                if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        dirs
     }
 
     /// Its command is the one a desktop app carries (found nowhere else): updating it there isn't the user's to do,
@@ -716,6 +732,49 @@ impl Plugin {
         args.iter().any(|a| known.contains(&a.split('=').next().unwrap_or(a)))
     }
 
+    /// A session picked up again stays on its last model unless one is named (`[models].resume_keeps_model`).
+    pub fn resume_keeps_model(&self) -> bool {
+        self.manifest.models.as_ref().is_some_and(|m| m.resume_keeps_model)
+    }
+
+    /// The settings file that sets its default model (`[models].settings`), with its data in `home`.
+    pub fn model_settings_file(&self, home: &Home) -> Option<std::path::PathBuf> {
+        let file = self.manifest.models.as_ref()?.settings.as_deref()?;
+        let spec = self.manifest.transcript.as_ref()?;
+        Some(home.data_dir(&spec.home, &transcript_envs(spec), &home.home()).join(file))
+    }
+
+    /// The model a settings file names in `[models].settings_key`. Reads the file.
+    fn model_in(&self, file: &Path) -> Option<String> {
+        let key = self.manifest.models.as_ref()?.settings_key.as_deref()?;
+        let text = std::fs::read_to_string(file).ok()?;
+        let model = if file.extension().is_some_and(|e| e == "toml") {
+            text.parse::<toml::Table>().ok()?.get(key)?.as_str().map(str::to_string)
+        } else {
+            serde_json::from_str::<serde_json::Value>(&text).ok()?[key].as_str().map(str::to_string)
+        };
+        model.filter(|m| !m.is_empty())
+    }
+
+    /// Marks the model set in the settings file `file` as the default of `models`, where the agent's list doesn't
+    /// (`[models].settings_key`). Reads the file.
+    pub fn mark_configured_model(&self, file: &Path, models: &mut Vec<duolo_core::models::ModelInfo>) {
+        if models.iter().any(|m| m.default) {
+            return;
+        }
+        let Some(set) = self.model_in(file) else { return };
+        // A name it doesn't list says nothing: it can't be told from an id.
+        if let Some(id) = models.iter().find(|m| m.id == set || m.name == set).map(|m| m.id.clone()) {
+            duolo_core::models::set_default(models, &id, None);
+        }
+    }
+
+    /// The default model the project in `folder` sets for itself (`[models].project_settings`). Reads the files.
+    pub fn project_model(&self, folder: &Path) -> Option<String> {
+        let files = &self.manifest.models.as_ref()?.project_settings;
+        files.iter().rev().find_map(|file| self.model_in(&folder.join(file))).filter(|m| is_model_name(m))
+    }
+
     /// The selected surface can use the effort levels listed for a model.
     pub fn picks_effort(&self, chat: bool) -> bool {
         let Some(spec) = &self.manifest.models else { return false };
@@ -857,6 +916,11 @@ impl Plugin {
     pub fn chat_instructions_meta(&self, text: &str) -> Option<serde_json::Value> {
         let meta = self.manifest.chat.as_ref()?.instructions_meta.as_ref()?;
         serde_json::from_str(&meta.replace(INSTRUCTIONS_JSON, &serde_json::Value::from(text).to_string())).ok()
+    }
+
+    /// How the text begins that ends a turn cut short by a lost connection (`[chat].connection_errors`).
+    pub fn chat_connection_errors(&self) -> &[String] {
+        self.manifest.chat.as_ref().map_or(&[], |chat| &chat.connection_errors)
     }
 
     /// What Duolo writes in [`Plugin::instructions_file`]: `text` in `instructions_file_text`, or alone.
@@ -1347,6 +1411,25 @@ fn window_of(windows: &std::collections::BTreeMap<String, u64>, model: &str) -> 
 /// A declared path: `~` is the home folder, `{VAR}` an environment variable, `{package:<family>}` where that
 /// Microsoft Store app is installed. Empty when one of them isn't there.
 fn expand(path: &str) -> std::path::PathBuf {
+    expand_with(path, own_var)
+}
+
+fn own_var(name: &str) -> Option<String> {
+    process::var_os(name).and_then(|value| value.into_string().ok())
+}
+
+/// The variable as the Windows registry has it now, which this process's environment may be older than.
+fn registry_var(name: &str) -> Option<String> {
+    #[cfg(windows)]
+    return duolo_core::win_registry::environment(name).into_iter().next();
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        None
+    }
+}
+
+fn expand_with(path: &str, var: impl Fn(&str) -> Option<String>) -> std::path::PathBuf {
     let mut out = String::new();
     let mut rest = path;
     if let Some(tail) = rest.strip_prefix("~/").or_else(|| rest.strip_prefix("~\\")) {
@@ -1360,7 +1443,7 @@ fn expand(path: &str) -> std::path::PathBuf {
         let name = &rest[start + 1..start + len];
         let value = match name.strip_prefix("package:") {
             Some(family) => process::store_package_root(family).map(|dir| dir.display().to_string()),
-            None => process::var_os(name).and_then(|value| value.into_string().ok()),
+            None => var(name),
         };
         match value {
             Some(value) => out.push_str(&value),
@@ -1768,13 +1851,58 @@ mod tests {
             ListFormat::Pi,
             r#"starting up
 {"type":"event","data":{"models":[{"provider":"x","id":"no"}]}}
-{"command":"get_available_models","success":true,"data":{"models":[{"id":"a","name":"Alpha","provider":"one"},{"id":"a","provider":"two"},{"id":"b"}]}}"#,
+{"command":"get_available_models","success":true,"data":{"models":[{"id":"a","name":"Alpha","provider":"one"},{"id":"a","provider":"two"},{"id":"b"}]}}
+{"command":"get_state","success":true,"data":{"model":{"id":"a","provider":"two"},"thinkingLevel":"high"}}"#,
         );
         assert_eq!(pi.len(), 2);
         assert_eq!(pi[0].id, "one/a");
         assert_eq!(pi[0].name, "Alpha");
         assert_eq!(pi[1].id, "two/a");
+        assert_eq!((pi[0].default, pi[1].default), (false, true), "the one it starts on");
+        assert_eq!(pi[1].default_effort.as_deref(), Some("high"));
         assert!(parse_models(ListFormat::Kiro, "Sign in first").is_empty());
+    }
+
+    #[test]
+    fn a_list_without_a_default_takes_the_one_in_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let registry = crate::Registry::builtin();
+        let antigravity = registry.get(&AgentKind("antigravity".into())).unwrap();
+        let listed = || antigravity.parse_models("neon-high\tNeon (High)\nneon-low\tNeon (Low)\n");
+        let default = |settings: &str| {
+            std::fs::write(&file, settings).unwrap();
+            let mut models = listed();
+            antigravity.mark_configured_model(&file, &mut models);
+            assert_eq!(models.len(), 2);
+            models.into_iter().find(|m| m.default).map(|m| m.id)
+        };
+        assert_eq!(default(r#"{"model": "Neon (Low)"}"#).as_deref(), Some("neon-low"), "by its name");
+        assert_eq!(default(r#"{"model": "neon-high"}"#).as_deref(), Some("neon-high"));
+        assert_eq!(default(r#"{"model": "Gone"}"#), None);
+        assert_eq!(default("not json"), None);
+    }
+
+    #[test]
+    fn a_project_can_set_a_default_of_its_own() {
+        let registry = crate::Registry::builtin();
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| {
+            let file = dir.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let model = |id: &str| registry.get(&AgentKind(id.into())).unwrap().project_model(dir.path());
+        assert_eq!((model("claude"), model("codex")), (None, None));
+        write(".codex/config.toml", "model = \"gpt-x\"\n");
+        write(".claude/settings.json", r#"{"model": "haiku"}"#);
+        assert_eq!((model("claude").as_deref(), model("codex").as_deref()), (Some("haiku"), Some("gpt-x")));
+        write(".claude/settings.local.json", r#"{"permissions": {}}"#);
+        assert_eq!(model("claude").as_deref(), Some("haiku"));
+        write(".claude/settings.local.json", r#"{"model": "opus"}"#);
+        assert_eq!(model("claude").as_deref(), Some("opus"), "the user's own for the project wins");
+        write(".claude/settings.local.json", r#"{"model": "--yolo"}"#);
+        assert_eq!(model("claude"), None, "never an option");
     }
 
     #[test]

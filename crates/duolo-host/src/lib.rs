@@ -10,6 +10,8 @@ pub mod bot_tools;
 pub mod client;
 pub mod commands;
 pub mod confirmations;
+#[cfg(unix)]
+pub mod daemon;
 mod error;
 pub mod hosts;
 pub mod in_order;
@@ -24,18 +26,27 @@ pub mod quota_events;
 pub mod quota_wait;
 pub mod reminders;
 pub mod remote;
+pub mod reports;
 pub mod rpc;
 pub mod serve;
 #[cfg(unix)]
 pub mod shell_env;
+pub mod ssh;
 mod state;
+pub mod stats;
 pub mod tokens;
 pub mod tools;
+pub mod tunnel;
 pub mod view;
 pub mod wsl;
 
 pub use error::{Error, Res};
 pub use state::HostState;
+
+/// What `duolo serve --attach` prints for the desktop before the protocol starts, each at the start of a line: a
+/// server's login scripts may print anything before it.
+const DAEMON_READY: &str = "DUOLO-READY";
+const DAEMON_REFUSED: &str = "DUOLO-ERROR ";
 
 use duolo_core::{Settings, TaskEvent, TaskId};
 use duolo_engine::Engine;
@@ -52,6 +63,8 @@ pub struct Runtime {
     activity_ui: OnceLock<std::sync::Weak<dyn Ui>>,
     pub confirmations: confirmations::Confirmations,
     pending: Mutex<Vec<reminders::Notice>>,
+    /// When the window was in front, for the usage statistics.
+    pub front: Mutex<stats::Front>,
 }
 
 impl std::ops::Deref for Runtime {
@@ -70,6 +83,7 @@ impl Runtime {
             activity_ui: OnceLock::new(),
             confirmations: Default::default(),
             pending: Default::default(),
+            front: Default::default(),
         }
     }
     /// 连上服务器，等手机来配对、收发（见 `duolo_link`）。没配置服务器时什么也不做。
@@ -114,9 +128,12 @@ pub trait Ui: Send + Sync {
 /// as other commands do (see [`HostState::changed`]). `host_call` reaches a remote host, which reports its own changes.
 pub const QUIET_COMMANDS: &[&str] = &[
     "diff_stat",
+    "document_version",
     "link_status",
     "link_phones",
     "log",
+    "ui_error",
+    "command_failed",
     "plugins",
     "reported_usage",
     "setup_signed_in",
@@ -130,6 +147,7 @@ pub fn start_loops(state: Arc<Runtime>, ui: Arc<dyn Ui>) {
     spawn_snapshot_loop(state.clone(), ui.clone(), plans.clone());
     spawn_automation_loop(state.clone());
     spawn_review_watch_loop(state.clone(), ui);
+    reports::start(state.clone());
     spawn_plan_loop(state, plans);
 }
 

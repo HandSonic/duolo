@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use duolo_core::models::ModelInfo;
+use duolo_core::models::{set_default, ModelInfo};
 use duolo_core::{t, FormAnswer, Permission, Question, QuestionOption};
 use serde_json::{json, Value};
 
@@ -64,6 +64,17 @@ struct Models {
     /// The thread's configured defaults: as it opened without an explicit model, or as its config says.
     defaults: ModelSelection,
     selected: ModelSelection,
+    /// The folder the thread runs in, for the project's own config.
+    cwd: String,
+}
+
+/// The model and level the user's config says, with that of the project in `cwd`. Empty from a Codex without
+/// `config/read`, or with neither set.
+fn configured(link: &Link, cwd: Option<&str>) -> ModelSelection {
+    let read = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
+    let reply = wait(&link.rpc.request("config/read", read), Some(SETUP_TIMEOUT)).unwrap_or_default();
+    let text = |key: &str| reply["config"][key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    ModelSelection { model: text("model"), effort: text("model_reasoning_effort") }
 }
 
 impl Models {
@@ -104,6 +115,13 @@ impl Models {
             if !self.offered.is_empty() && !self.supports(&choice) {
                 choice.effort = None;
             }
+            // A level in the config is for any model that has it, as when Codex is started with another one.
+            if choice.model.is_some() && choice.effort.is_none() {
+                choice.effort = configured(link, Some(&self.cwd)).effort;
+                if !self.supports(&choice) {
+                    choice.effort = None;
+                }
+            }
             let info = self.find(choice.model.as_deref());
             // turn/start overrides persist across turns. Omitting either field would keep its old value.
             if choice.model.is_none() {
@@ -111,33 +129,30 @@ impl Models {
                 choice.effort = choice.effort.or_else(|| self.defaults.effort.clone());
             }
             choice.effort = choice.effort.or_else(|| info.and_then(|m| m.default_effort.clone()));
+            link.inner().in_use = choice.clone();
         }
         self.selected = choice;
     }
 
-    /// `cwd`: the folder it runs in, for the project's own config.
-    fn opened(&mut self, link: &Link, reply: &Value, cwd: &str) {
-        let configured = if self.selected.model.is_none() {
-            let text = |key: &str| reply[key].as_str().map(str::to_owned);
-            Some((text("model"), text("reasoningEffort")))
+    fn opened(&mut self, link: &Link, reply: &Value) {
+        let text = |key: &str| reply[key].as_str().map(str::to_owned);
+        let running = ModelSelection { model: text("model"), effort: text("reasoningEffort") };
+        let defaults = if self.selected.model.is_none() {
+            running.clone()
         } else {
             // It runs on the model chosen: going back to the default later needs the configured one (a Codex
             // without `config/read` falls back to the catalog's).
-            let read = json!({"cwd": cwd});
-            let config = wait(&link.rpc.request("config/read", read), Some(SETUP_TIMEOUT)).ok();
-            config.map(|c| c["config"].clone()).map(|c| {
-                let text = |key: &str| c[key].as_str().map(str::to_owned);
-                (text("model"), text("model_reasoning_effort"))
-            })
+            configured(link, Some(&self.cwd))
         };
-        if let Some((model, effort)) = configured {
-            self.defaults = ModelSelection { model, effort };
-            link.inner().model_defaults = self.defaults.clone();
-        }
+        self.defaults = defaults;
+        link.inner().model_defaults = self.defaults.clone();
         // A configured or resumed model can differ from the catalog default.
         if !self.offered.is_empty() && !self.supports(&self.selected) {
             self.selected.effort = None;
         }
+        // A level chosen goes with each turn; what the thread opened with is told without it.
+        let effort = self.selected.effort.clone().or(running.effort);
+        link.inner().in_use = ModelSelection { model: running.model, effort };
     }
 }
 
@@ -229,6 +244,7 @@ impl Driver for Codex {
         models.allow_unlisted = spec.allow_unlisted_model;
         models.select(link, ModelSelection { model: spec.model.clone(), effort: spec.effort.clone() }, true);
         let cwd = spec.cwd.display().to_string();
+        models.cwd.clone_from(&cwd);
         let earlier = match &spec.session {
             Some(id) => Some(id.clone()),
             None if spec.resume_latest => {
@@ -254,7 +270,7 @@ impl Driver for Codex {
             let resumed = wait(&link.rpc.request("thread/resume", resume), Some(SETUP_TIMEOUT)).ok();
             // Only that thread counts as picked up: an answer without its id does not say which one it took.
             if let Some(resumed) = resumed.filter(|r| r["thread"]["id"].as_str() == Some(id.as_str())) {
-                models.opened(link, &resumed, &cwd);
+                models.opened(link, &resumed);
                 link.history(history(&resumed["thread"]));
                 let turns = resumed["thread"]["turns"].as_array();
                 *lock(&self.last_turn) = turns.and_then(|t| t.last()?["id"].as_str()).map(str::to_string);
@@ -267,7 +283,7 @@ impl Driver for Codex {
         }
         let start = policy(json!({"cwd": cwd}));
         let started = wait(&link.rpc.request("thread/start", start), Some(SETUP_TIMEOUT))?;
-        models.opened(link, &started, &cwd);
+        models.opened(link, &started);
         let id = started["thread"]["id"]
             .as_str()
             .ok_or_else(|| Failure::Rejected(RpcError { code: 0, message: "no thread id".into() }))?;
@@ -356,7 +372,21 @@ impl Driver for Codex {
         let init = json!({"clientInfo": {"name": "duolo", "title": "Duolo", "version": env!("CARGO_PKG_VERSION")}});
         wait(&link.rpc.request("initialize", init), Some(SETUP_TIMEOUT))?;
         link.rpc.notify("initialized", Value::Null);
-        models_of(link)
+        let mut models = models_of(link)?;
+        // `isDefault` is what Codex recommends. A task starts on what the user's config says (one without
+        // `config/read` doesn't tell).
+        let configured = configured(link, None);
+        // The level is for any model that has it.
+        if let Some(effort) = &configured.effort {
+            for m in models.iter_mut().filter(|m| m.efforts.contains(effort)) {
+                m.default_effort = Some(effort.clone());
+            }
+        }
+        let recommended = models.iter().find(|m| m.default).map(|m| m.id.clone());
+        if let Some(model) = configured.model.or(recommended) {
+            set_default(&mut models, &model, configured.effort.as_deref());
+        }
+        Ok(models)
     }
 
     fn look_up_commands(&self, link: &Link) -> bool {
@@ -535,6 +565,7 @@ fn models_of(link: &Link) -> Result<Vec<ModelInfo>, Failure> {
                 id: id.to_string(),
                 name: m["displayName"].as_str().unwrap_or_default().to_string(),
                 description: m["description"].as_str().unwrap_or_default().to_string(),
+                resolved: None,
                 default: m["isDefault"] == true,
                 hidden: m["hidden"] == true,
                 efforts: crate::efforts(&m["supportedReasoningEfforts"], |entry| entry["reasoningEffort"].as_str()),

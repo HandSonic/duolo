@@ -14,15 +14,20 @@ workspace = true
 anyhow.workspace = true
 httparse.workspace = true
 base64.workspace = true
+chrono = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+ureq.workspace = true
+uuid.workspace = true
 duolo-core.workspace = true
 duolo-engine.workspace = true
 duolo-git.workspace = true
 duolo-link.workspace = true
 duolo-plugin-api.workspace = true
 duolo-plugin-host.workspace = true
+duolo-pty.workspace = true
+duolo-ssh.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry"] }

@@ -7,7 +7,9 @@ pub mod account;
 pub mod config;
 pub mod dispatch;
 pub mod error;
+pub mod errors;
 pub mod event;
+pub mod file_lock;
 pub mod forge;
 pub mod github;
 pub mod gitlab;
@@ -21,7 +23,10 @@ pub mod paths;
 pub mod pending;
 pub mod process;
 pub mod proctree;
+pub mod redact;
+pub mod reports;
 pub mod settings;
+pub mod storage;
 pub mod store;
 pub mod text;
 pub mod tokens;
@@ -44,6 +49,7 @@ pub use event::{
     HandoffMode, HandoffSeen, Image, PromptTransform, Question, QuestionOption, Speaker, TaskEvent, TextInput,
     ToolCall,
 };
+pub use file_lock::FileLock;
 pub use i18n::{t, tf};
 pub use model::{
     AgentKey, AgentKind, AgentRole, AgentSpec, Automation, AutomationId, AutomationRun, Checkout, CheckoutRef,
