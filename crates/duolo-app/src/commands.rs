@@ -1517,6 +1517,18 @@ async fn on_document<T: Send + 'static>(
     blocking(app, move |_| work(distro.as_deref())).await
 }
 
+/// The version of a file `view_document` showed as it is now, null when it is gone: asked again and again while the
+/// file is open, to show what something else wrote.
+#[tauri::command]
+pub async fn document_version(
+    app: AppHandle,
+    path: String,
+    worktree: String,
+    host: Option<String>,
+) -> Res<Option<String>> {
+    on_document(app, host, move |distro| Ok(crate::documents::version(&path, &worktree, distro))).await
+}
+
 /// The whole of a file `view_document` showed, to edit it; null when it can only be shown. Paths here are a
 /// `DocumentView`'s or from the file tree.
 #[tauri::command]
@@ -1529,7 +1541,8 @@ pub async fn read_document(
     on_document(app, host, move |distro| crate::documents::read(&path, &worktree, distro)).await
 }
 
-/// Saves an edited file; its version now. `version` is the one that was edited, null to write over any other.
+/// Saves an edited file; its version now. `version` is the one that was edited, null to write over any other; `format`
+/// the one it had, to make it again.
 #[tauri::command]
 pub async fn save_document(
     app: AppHandle,
@@ -1538,9 +1551,12 @@ pub async fn save_document(
     host: Option<String>,
     content: String,
     version: Option<String>,
+    format: Option<String>,
 ) -> Res<String> {
-    on_document(app, host, move |distro| crate::documents::save(&path, &worktree, distro, &content, version.as_deref()))
-        .await
+    on_document(app, host, move |distro| {
+        crate::documents::save(&path, &worktree, distro, &content, version.as_deref(), format.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]

@@ -24,6 +24,8 @@ struct Ssh {
     /// What to type to forget a host's key.
     listed: String,
     said: Said,
+    /// Whether `said` has all there will be.
+    said_all: Arc<std::sync::atomic::AtomicBool>,
     asked: Asked,
     child: Mutex<Option<(Child, ProcessTree)>>,
     exit: Mutex<Option<std::process::ExitStatus>>,
@@ -75,17 +77,21 @@ pub(crate) fn connect(request: &Request) -> Result<Connection, UserError> {
     };
     let said = Said::default();
     let (kept, mut log) = (said.clone(), crate::open_log(&request.log));
+    let said_all = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let over = said_all.clone();
     thread::spawn(move || {
         let mut buffer = [0; 4096];
         while let Ok(n @ 1..) = errors.read(&mut buffer) {
             kept.add(log.as_mut(), &buffer[..n]);
         }
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     let port = request.target.port.unwrap_or(22);
     let running = Arc::new(Ssh {
         name: request.name.clone(),
         listed: crate::known_hosts::listed_as(&request.target.host, port),
         said,
+        said_all,
         asked: asked.clone(),
         child: Mutex::new(Some((child, tree))),
         exit: Mutex::default(),
@@ -172,8 +178,6 @@ impl Running for Ssh {
 
     fn failure(&self) -> UserError {
         let exit = self.exit();
-        // The rest of what it said is read by another thread.
-        thread::sleep(Duration::from_millis(50));
         let host = self.name.clone();
         if Asked::was(&self.asked.cancelled) {
             return UserError::Cancelled;
@@ -181,7 +185,7 @@ impl Running for Ssh {
         if self.out_of_patience.load(std::sync::atomic::Ordering::SeqCst) {
             return UserError::SshUnreachable { host, detail: t("ssh.detailTimedOut") };
         }
-        let said = self.said.text();
+        let said = self.said();
         match exit.and_then(|e| e.code()) {
             Some(SSH_FAILED) | None => explain(host, &said, &self.listed, self.asked.attended()),
             Some(code) => {
@@ -190,7 +194,16 @@ impl Running for Ssh {
         }
     }
 
+    /// Once it ended, the last of it too: another thread reads it. Not for longer than a moment, as a connection `ssh`
+    /// keeps for later ones (`ControlPersist`) can hold it open.
     fn said(&self) -> String {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while self.exited().is_some()
+            && !self.said_all.load(std::sync::atomic::Ordering::SeqCst)
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
         self.said.text()
     }
 

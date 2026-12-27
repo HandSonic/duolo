@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use duolo_core::tokens::TokenReport;
 use duolo_core::wire::{AccountsOverview, AgentIconOverview, DesktopMessage, PhoneMessage};
-use duolo_core::{Command, HandoffMode, TaskId};
+use duolo_core::{Command, FileLock, HandoffMode, TaskId};
 use serde::Deserialize;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::frame::coding::CloseCode;
@@ -110,9 +110,10 @@ pub(crate) fn spawn(link: Link) {
         .expect("can start the link thread");
 }
 
-/// 同一个数据目录（同一个设备身份）只让一个 Duolo 连手机：独占 `link.lock`，进程退出时系统自动放开。
-/// 别的 Duolo（例如同时开着的另一个版本）占着时返回 `None`；文件系统不支持文件锁、打不开时照常连。
-fn claim(link: &Link) -> Option<Option<std::fs::File>> {
+/// Only one Duolo per data folder (one device identity) connects phones: it holds `link.lock`, which the system lets
+/// go of when the process exits. `None` when another Duolo (another version open at the same time, say) holds it;
+/// connects all the same where the file system has no locks or the file can't be opened.
+fn claim(link: &Link) -> Option<Option<FileLock>> {
     let path = link.inner.options.paths.link_file().with_file_name("link.lock");
     let file = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path) {
         Ok(file) => file,
@@ -122,7 +123,7 @@ fn claim(link: &Link) -> Option<Option<std::fs::File>> {
         }
     };
     match file.try_lock() {
-        Ok(()) => Some(Some(file)),
+        Ok(()) => Some(Some(FileLock::held(file))),
         Err(std::fs::TryLockError::WouldBlock) => None,
         Err(std::fs::TryLockError::Error(err)) => {
             eprintln!("link: cannot lock {}: {err}", path.display());

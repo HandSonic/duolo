@@ -19,6 +19,8 @@ pub struct EditText {
     pub content: String,
     /// Names these exact bytes: saving with it finds out whether someone else changed the file since.
     pub version: String,
+    /// How the file is written ([`Format`]), to make it like that again when it is gone by the time it is saved.
+    pub format: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +86,41 @@ impl Encoding {
     }
 }
 
+/// A file's encoding and its most common line ending, by name: `utf8-lf`, `utf16le-crlf`. The editor hands it back.
+struct Format(Encoding, &'static str);
+
+const ENCODINGS: [(&str, Encoding); 5] = [
+    ("utf8", Encoding::Utf8 { mark: false }),
+    ("utf8bom", Encoding::Utf8 { mark: true }),
+    ("utf16le", Encoding::Utf16Le),
+    ("utf16be", Encoding::Utf16Be),
+    ("gb18030", Encoding::Gb18030),
+];
+const ENDINGS: [(&str, &str); 3] = [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")];
+
+impl Format {
+    fn name(&self) -> String {
+        let encoding = ENCODINGS.iter().find(|(_, e)| *e == self.0).map_or("", |(name, _)| name);
+        let ending = ENDINGS.iter().find(|(_, e)| *e == self.1).map_or("", |(name, _)| name);
+        format!("{encoding}-{ending}")
+    }
+
+    /// A new file's when there is no such name.
+    fn named(name: Option<&str>) -> Self {
+        let found = name.and_then(|name| name.split_once('-')).and_then(|(encoding, ending)| {
+            let encoding = ENCODINGS.iter().find(|(name, _)| *name == encoding)?.1;
+            Some(Self(encoding, ENDINGS.iter().find(|(name, _)| *name == ending)?.1))
+        });
+        found.unwrap_or(Self(Encoding::Utf8 { mark: false }, "\n"))
+    }
+}
+
+/// The ending most of `lines` have; `\n` when they have none.
+fn common_ending(lines: &[(&str, &str)]) -> &'static str {
+    let count = |ending: &str| lines.iter().filter(|(_, e)| *e == ending).count();
+    ENDINGS.iter().map(|(_, ending)| *ending).rev().max_by_key(|e| count(e)).unwrap_or("\n")
+}
+
 /// The lines of `text` with what ends each: `\r\n`, `\n` or `\r`, and nothing after the last.
 fn lines(text: &str) -> Vec<(&str, &str)> {
     let mut lines = Vec::new();
@@ -101,9 +138,8 @@ fn lines(text: &str) -> Vec<(&str, &str)> {
 /// and after what changed keep their own; the changed ones get the most common.
 fn with_endings(original: &str, content: &str) -> String {
     let old = lines(original);
-    let count = |ending: &str| old.iter().filter(|(_, e)| *e == ending).count();
-    let common = ["\n", "\r\n", "\r"].into_iter().rev().max_by_key(|e| count(e)).unwrap_or("\n");
-    if count(common) + 1 == old.len() {
+    let common = common_ending(&old);
+    if old.iter().filter(|(_, e)| *e == common).count() + 1 == old.len() {
         return if common == "\n" { content.to_string() } else { content.replace('\n', common) };
     }
     let new: Vec<&str> = content.split('\n').collect();
@@ -146,15 +182,17 @@ pub fn read_edit(path: &Path) -> io::Result<Option<EditText>> {
     if bytes.len() as u64 > MAX_EDIT_BYTES || is_binary(&bytes[..bytes.len().min(8192)]) {
         return Ok(None);
     }
-    Ok(Encoding::decode(&bytes).map(|(_, text)| {
-        let content = lines(&text).iter().map(|(line, _)| *line).collect::<Vec<_>>().join("\n");
-        EditText { content, version: version(&bytes) }
+    Ok(Encoding::decode(&bytes).map(|(encoding, text)| {
+        let lines = lines(&text);
+        let content = lines.iter().map(|(line, _)| *line).collect::<Vec<_>>().join("\n");
+        EditText { content, version: version(&bytes), format: Format(encoding, common_ending(&lines)).name() }
     }))
 }
 
 /// Saves `content` (lines joined with `\n`). `known` is the version the user edited, empty when there was no
-/// file; `None` writes over whatever is there now. `path` is the file itself, not a link to it.
-pub fn save_edit(path: &Path, content: &str, known: Option<&str>) -> anyhow::Result<Saved> {
+/// file; `None` writes over whatever is there now. A file that isn't there is made in `format`, the one it had.
+/// `path` is the file itself, not a link to it.
+pub fn save_edit(path: &Path, content: &str, known: Option<&str>, format: Option<&str>) -> anyhow::Result<Saved> {
     let current = match std::fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
@@ -165,7 +203,10 @@ pub fn save_edit(path: &Path, content: &str, known: Option<&str>) -> anyhow::Res
     }
     let (encoding, text) = match current.as_deref().and_then(Encoding::decode) {
         Some((encoding, original)) => (encoding, with_endings(&original, content)),
-        None => (Encoding::Utf8 { mark: false }, content.to_string()),
+        None => {
+            let Format(encoding, ending) = Format::named(format);
+            (encoding, content.replace('\n', ending))
+        }
     };
     let bytes =
         encoding.encode(&text).ok_or_else(|| anyhow::anyhow!("a character the file's encoding doesn't have"))?;
@@ -209,14 +250,14 @@ mod tests {
             assert!(!text.content.contains('\r'));
             // As it is: nothing changes at all.
             assert_eq!(
-                save_edit(&path, &text.content, Some(&text.version)).unwrap(),
+                save_edit(&path, &text.content, Some(&text.version), None).unwrap(),
                 Saved::Done(text.version.clone())
             );
             assert_eq!(std::fs::read(&path).unwrap(), before);
             let edited = text.content.replace("two", "2");
-            let Saved::Done(version) = save_edit(&path, &edited, Some(&text.version)).unwrap() else { panic!() };
+            let Saved::Done(version) = save_edit(&path, &edited, Some(&text.version), None).unwrap() else { panic!() };
             assert_eq!(std::fs::read(&path).unwrap(), after);
-            assert_eq!(read_edit(&path).unwrap().unwrap(), EditText { content: edited, version });
+            assert_eq!(read_edit(&path).unwrap().unwrap(), EditText { content: edited, version, format: text.format });
         }
     }
 
@@ -250,15 +291,33 @@ mod tests {
         let (_dir, path) = file(b"mine\r\n");
         let opened = read_edit(&path).unwrap().unwrap();
         std::fs::write(&path, "theirs\r\n").unwrap();
-        assert_eq!(save_edit(&path, "edited\n", Some(&opened.version)).unwrap(), Saved::Changed);
+        assert_eq!(save_edit(&path, "edited\n", Some(&opened.version), None).unwrap(), Saved::Changed);
         assert_eq!(std::fs::read(&path).unwrap(), b"theirs\r\n");
-        assert!(matches!(save_edit(&path, "edited\n", None).unwrap(), Saved::Done(_)));
+        assert!(matches!(save_edit(&path, "edited\n", None, None).unwrap(), Saved::Done(_)));
         assert_eq!(std::fs::read(&path).unwrap(), b"edited\r\n");
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(save_edit(&path, "edited\n", Some(&opened.version)).unwrap(), Saved::Changed);
+        assert_eq!(save_edit(&path, "edited\n", Some(&opened.version), None).unwrap(), Saved::Changed);
         assert!(!path.exists());
-        save_edit(&path, "again\n", None).unwrap();
+        save_edit(&path, "again\n", None, None).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"again\n");
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_made_again_as_it_was() {
+        let utf16: Vec<u8> = "\u{feff}樱\r\ntwo\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let gbk = encoding_rs::GB18030.encode("中文\r\ntwo\r\n").0.into_owned();
+        for before in [b"one\r\ntwo\r\n".to_vec(), b"\xef\xbb\xbfone\ntwo\n".to_vec(), b"a\rb\r".to_vec(), utf16, gbk] {
+            let (_dir, path) = file(&before);
+            let opened = read_edit(&path).unwrap().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let saved = save_edit(&path, &opened.content, Some(""), Some(&opened.format)).unwrap();
+            assert_eq!((saved, std::fs::read(&path).unwrap()), (Saved::Done(opened.version), before));
+        }
+        // Not a name it gave: as a new file.
+        let (_dir, path) = file(b"x");
+        std::fs::remove_file(&path).unwrap();
+        save_edit(&path, "a\n", None, Some("ebcdic-nel")).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\n");
     }
 
     #[cfg(unix)]
@@ -268,16 +327,16 @@ mod tests {
         let (dir, path) = file(b"echo 1\n");
         let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         mode(0o755);
-        save_edit(&path, "echo 2\n", None).unwrap();
+        save_edit(&path, "echo 2\n", None, None).unwrap();
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o755);
         // The other name of a hard link sees the change too.
         let other = dir.path().join("other");
         std::fs::hard_link(&path, &other).unwrap();
-        save_edit(&path, "echo 3\n", None).unwrap();
+        save_edit(&path, "echo 3\n", None, None).unwrap();
         assert_eq!(std::fs::read(&other).unwrap(), b"echo 3\n");
         mode(0o444);
         assert_eq!(read_edit(&path).unwrap(), None);
-        assert!(save_edit(&path, "echo 4\n", None).is_err());
+        assert!(save_edit(&path, "echo 4\n", None, None).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"echo 3\n");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "nothing left behind");
     }

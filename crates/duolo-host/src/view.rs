@@ -2084,6 +2084,7 @@ pub struct DocumentText {
 pub struct EditView {
     pub content: String,
     pub version: String,
+    pub format: String,
 }
 
 /// One of the user's notes (see `duolo_engine::ops::Note`).

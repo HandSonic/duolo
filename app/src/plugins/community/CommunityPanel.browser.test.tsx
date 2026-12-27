@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { userEvent } from "@vitest/browser/context";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import "../../styles.css";
 import type { PanelContext } from "../../ui";
@@ -367,21 +367,23 @@ it("drops a message sent once ReadmeX has it, even off the latest page", async (
 
 it("stops loading pictures nobody can see", async () => {
   const asked: number[] = [];
+  let answer = () => {};
   const picture = (seq: number) =>
     message(seq, "", { attachments: [{ id: `00000000-0000-4000-9000-${String(seq).padStart(12, "0")}`, name: "a.png", mime: "image/png", kind: "image", size: 9 }] });
   const fake = plugin(null, {
     attachment: async (a) => {
       asked.push(Number(a.part));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await new Promise<void>((resolve) => (answer = resolve));
       return { mime: "image/png", parts: 3, data: "" };
     },
   });
   fake.state.latest = [picture(1), picture(2), picture(3)];
   await show(fake.ctx);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  await vi.waitFor(() => expect(asked).toEqual([0]));
   act(() => root?.unmount());
   root = null;
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+  await act(async () => answer());
+  await settle();
   // The part being asked for when the panel closed, and nothing after it.
   expect(asked).toEqual([0]);
 });

@@ -1361,6 +1361,8 @@ export interface EditText {
   content: string;
   /** Names these exact contents: saving with it finds out whether the file was changed since. */
   version: string;
+  /** Its encoding and line endings, handed back to make it again when it is gone. */
+  format?: string;
 }
 
 /** A text file in the user's notes' folder. */
@@ -2084,15 +2086,18 @@ export const api = {
     invokeLocal<DocumentView>("view_document", {
       path, worktree, cwd, host, task: terminal?.task, agent: terminal?.agent, line, exact,
     }),
+  /** `DocumentView.version` of the file as it is now; null when it is gone. */
+  documentVersion: (path: string, { worktree, host }: FilePlace) =>
+    invokeLocal<string | null>("document_version", { path, worktree, host }),
   /** All of a file `viewDocument` showed, to edit it; null when it can only be shown. */
   readDocument: (path: string, { worktree, host }: FilePlace) =>
     invokeLocal<EditText | null>("read_document", { path, worktree, host }),
   /**
    * Saves an edited file and returns its version now. Fails with `fileChanged` when it is no longer `version`; null
-   * writes over whatever is there.
+   * writes over whatever is there. `format` is what the file was read with.
    */
-  saveDocument: (path: string, { worktree, host }: FilePlace, content: string, version: string | null) =>
-    invokeLocal<string>("save_document", { path, worktree, host, content, version }),
+  saveDocument: (path: string, { worktree, host }: FilePlace, content: string, version: string | null, format?: string) =>
+    invokeLocal<string>("save_document", { path, worktree, host, content, version, format }),
   /** Makes an empty file or a folder, and the folders it is in. */
   createDocument: (path: string, { worktree, host }: FilePlace, folder = false) =>
     invokeLocal<void>("create_document", { path, worktree, host, folder }),

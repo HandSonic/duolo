@@ -491,10 +491,12 @@ fn first_turn() -> Vec<Update> {
 fn a_turn_cut_short_by_a_lost_connection_goes_on() {
     let mut c = loses_connection(&[Duration::from_millis(100); 3]);
     let done = Update::Entry(Entry::Agent("All done.".into()));
-    let mut early = false;
+    let (mut was_idle, mut early) = (false, false);
     let updates = until(&mut c, "the end", |c, updates| {
+        // `updates` were taken after that status was read: with both of now, it could finish in between.
+        early |= was_idle && !updates.contains(&done);
         let idle = c.status() == Status::Idle;
-        early |= idle && updates.len() > 1 && !updates.contains(&done);
+        was_idle = idle && updates.len() > 1;
         idle && updates.contains(&done)
     });
     let go_on = || sent(&duolo_core::t("chat.connectionLost"), None);

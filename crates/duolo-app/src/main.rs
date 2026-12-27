@@ -552,6 +552,7 @@ fn main() {
             commands::reveal,
             commands::open_document,
             commands::view_document,
+            commands::document_version,
             commands::read_document,
             commands::save_document,
             commands::create_document,

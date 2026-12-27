@@ -312,14 +312,34 @@ body.is-resizing * {
   padding: 0;
 }
 .side-search {
+  position: relative;
   flex: none;
   display: flex;
-  gap: 6px;
+  gap: 4px;
   padding: 0 10px 10px;
 }
-.search-box {
-  flex: 1;
+/* As many as there are fit in the sidebar at any width. */
+.side-search > .square-btn {
+  flex: 0 1 30px;
   min-width: 0;
+}
+/* The open search takes the whole row; the buttons are back when it closes. */
+.side-search.is-searching > .square-btn {
+  visibility: hidden;
+}
+.side-search > .search-box {
+  position: absolute;
+  inset: 0 10px auto;
+  animation: search-open 0.14s ease-out;
+  transform-origin: left;
+}
+@keyframes search-open {
+  from {
+    opacity: 0;
+    transform: scaleX(0.6);
+  }
+}
+.search-box {
   height: 30px;
   display: flex;
   align-items: center;

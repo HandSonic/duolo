@@ -335,7 +335,7 @@ export function Sidebar(props: Props) {
           </button>
         )}
       </div>
-      <div className="side-search">
+      <div className={`side-search ${searching ? "is-searching" : ""}`}>
         {!searching && (
           <button
             className="square-btn"
@@ -346,7 +346,7 @@ export function Sidebar(props: Props) {
             <Search {...ICON} />
           </button>
         )}
-        {!searching && <span className="grow" />}
+        <span className="grow" />
         {searching && <label className="search-box" title={`${t("sidebar.search")} (${kbd("⌘K")})`}>
           <Search {...ICON} />
           <input
@@ -377,7 +377,22 @@ export function Sidebar(props: Props) {
               }
             }}
           />
-          {!query && <kbd className={isMac ? undefined : "long"}>{kbd("⌘K")}</kbd>}
+          {query ? (
+            <button
+              type="button"
+              className="icon-btn search-close"
+              title={t("history.clear")}
+              aria-label={t("history.clear")}
+              onClick={() => {
+                setQuery("");
+                setSearching(false);
+              }}
+            >
+              <X size={13} strokeWidth={1.75} />
+            </button>
+          ) : (
+            <kbd className={isMac ? undefined : "long"}>{kbd("⌘K")}</kbd>
+          )}
         </label>}
         {accountPlugins.tokens && (
           <button

@@ -28,9 +28,10 @@ pub struct Note {
     pub modified: u64,
 }
 
-/// The notes' folder, made when it isn't there.
+/// The notes' folder, made when it isn't there. Always in the usual place: they take up next to nothing, and following
+/// the storage folder would leave those already written behind, gone from the list.
 pub fn notes_dir() -> io::Result<PathBuf> {
-    let dir = duolo_core::process::projects_dir().join(NOTES_FOLDER);
+    let dir = duolo_core::process::default_projects_dir().join(NOTES_FOLDER);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -52,7 +53,7 @@ pub fn list_notes(dir: &Path, query: &str) -> io::Result<Vec<Note>> {
             let name = entry.file_name().to_string_lossy().into_owned();
             // Links aren't followed: they can go round in circles or lead to the whole disk.
             let Ok(kind) = entry.file_type() else { continue };
-            if name.starts_with('.') || kind.is_symlink() {
+            if name.starts_with('.') || kind.is_symlink() || duolo_core::store::is_temporary(&name) {
                 continue;
             }
             let path = format!("{prefix}{name}");
@@ -132,6 +133,9 @@ mod tests {
         write("empty.md", b"", 20);
         write("photo.png", b"\x89PNG\x00", 40);
         write(".hidden", b"no", 0);
+        // A note being saved.
+        write("shop.md.4711.12.tmp", b"# Shopping", 0);
+        write("my.tmp", b"Mine", 50);
         let list = |query: &str| -> Vec<(String, String, String)> {
             let notes = list_notes(dir.path(), query).unwrap();
             notes.into_iter().map(|n| (n.path, n.title, n.excerpt)).collect()
@@ -140,7 +144,13 @@ mod tests {
         let shop = row("shop.md", "Shopping", "Milk");
         assert_eq!(
             list(""),
-            [row("work/plan.txt", "Plan", "Ship it"), row("empty.md", "", ""), shop.clone(), row("photo.png", "", "")]
+            [
+                row("work/plan.txt", "Plan", "Ship it"),
+                row("empty.md", "", ""),
+                shop.clone(),
+                row("photo.png", "", ""),
+                row("my.tmp", "Mine", "")
+            ]
         );
         assert_eq!(list("GREEN"), [row("shop.md", "Shopping", "Green tea")]);
         assert_eq!(list("shopping"), [shop]);

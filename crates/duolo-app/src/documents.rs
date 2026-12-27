@@ -85,9 +85,7 @@ impl Previews {
         if !meta.is_file() {
             return Ok(view);
         }
-        let modified =
-            meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
-        view.version = format!("{modified:x}-{:x}", meta.len());
+        view.version = version_of(&meta);
         let extension = extension(&target);
         let preview = match extension.as_str() {
             "md" | "markdown" | "mdx" => Some(Preview::Markdown),
@@ -141,6 +139,18 @@ impl Previews {
         let range = request.headers().get(header::RANGE).and_then(|h| h.to_str().ok());
         serve(&path, mime, range).unwrap_or_else(|_| status(StatusCode::NOT_FOUND))
     }
+}
+
+/// `DocumentView::version`: another one once the file was written.
+fn version_of(meta: &std::fs::Metadata) -> String {
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+    format!("{modified:x}-{:x}", meta.len())
+}
+
+/// The version of the file now, without reading it; `None` when it isn't there.
+pub fn version(path: &str, worktree: &str, distro: Option<&str>) -> Option<String> {
+    let meta = own_file(path, worktree, distro).and_then(|file| file.metadata()).ok()?;
+    meta.is_file().then(|| version_of(&meta))
 }
 
 /// The file `path` names when it comes from the file tree or a `DocumentView`: links are followed.
@@ -220,12 +230,20 @@ pub fn read(path: &str, worktree: &str, distro: Option<&str>) -> Result<Option<E
     }
     let text = own_file(path, worktree, distro).and_then(|file| duolo_engine::ops::read_edit(&file));
     let text = text.map_err(|err| failed(err, path))?;
-    Ok(text.map(|t| EditView { content: t.content, version: t.version }))
+    Ok(text.map(|t| EditView { content: t.content, version: t.version, format: t.format }))
 }
 
 /// Saves what the user edited; the file's version now. `known` is the version they edited: a file that is another one
-/// by now is left as it is (`FileChanged`). Empty, there was none, and it is made; `None` writes anyway.
-pub fn save(path: &str, worktree: &str, distro: Option<&str>, content: &str, known: Option<&str>) -> Result<String> {
+/// by now is left as it is (`FileChanged`). Empty, there was none, and it is made; `None` writes anyway. `format`: the
+/// one it had when it was read, for a file to be made.
+pub fn save(
+    path: &str,
+    worktree: &str,
+    distro: Option<&str>,
+    content: &str,
+    known: Option<&str>,
+    format: Option<&str>,
+) -> Result<String> {
     let file = match own_file(path, worktree, distro) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound && known.is_some_and(|v| !v.is_empty()) => {
@@ -234,7 +252,7 @@ pub fn save(path: &str, worktree: &str, distro: Option<&str>, content: &str, kno
         Err(err) if err.kind() == io::ErrorKind::NotFound => place(path, worktree, distro)?,
         Err(err) => return Err(failed(err, path).into()),
     };
-    match duolo_engine::ops::save_edit(&file, content, known) {
+    match duolo_engine::ops::save_edit(&file, content, known, format) {
         Ok(Saved::Done(version)) => Ok(version),
         Ok(Saved::Changed) => Err(UserError::FileChanged { path: path.into() }.into()),
         Err(err) => Err(UserError::CannotSaveFile { path: path.into(), detail: format!("{err:#}") }.into()),
@@ -423,14 +441,24 @@ mod tests {
     }
 
     #[test]
+    fn a_files_version_is_the_one_it_was_shown_with_until_it_is_written() {
+        let (_dir, work) = setup();
+        let shown = Previews::default().view("docs/style.css", &work, &work, None, None, true).unwrap().version;
+        assert_eq!(version("docs/style.css", &work, None), Some(shown.clone()));
+        std::fs::write(Path::new(&work).join("docs/style.css"), "h1{color:red}").unwrap();
+        assert_ne!(version("docs/style.css", &work, None).unwrap(), shown);
+        assert_eq!((version("docs", &work, None), version("none.txt", &work, None)), (None, None));
+    }
+
+    #[test]
     fn files_are_edited_made_and_renamed_inside_their_folder() {
         let (dir, work) = setup();
         let opened = read("docs/style.css", &work, None).unwrap().unwrap();
         assert_eq!(opened.content, "h1{}");
         assert!(read("app.bin", &work, None).unwrap().is_none());
-        let version = save("docs/style.css", &work, None, "h2{}", Some(&opened.version)).unwrap();
+        let version = save("docs/style.css", &work, None, "h2{}", Some(&opened.version), None).unwrap();
         assert_ne!(version, opened.version);
-        assert_eq!(code(save("docs/style.css", &work, None, "h3{}", Some(&opened.version))), "fileChanged");
+        assert_eq!(code(save("docs/style.css", &work, None, "h3{}", Some(&opened.version), None)), "fileChanged");
         assert_eq!(std::fs::read(Path::new(&work).join("docs/style.css")).unwrap(), b"h2{}");
 
         create("new/deep/a.txt", &work, None, false).unwrap();
@@ -451,11 +479,11 @@ mod tests {
         let name = outside.to_str().unwrap();
         let opened = read(name, &work, None).unwrap().unwrap();
         std::fs::remove_file(&outside).unwrap();
-        assert_eq!(code(save(name, &work, None, "y", Some(&opened.version))), "fileChanged");
-        save(name, &work, None, "y", Some("")).unwrap();
+        assert_eq!(code(save(name, &work, None, "y", Some(&opened.version), None)), "fileChanged");
+        save(name, &work, None, "y", Some(""), None).unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), b"y");
         // Said to be gone, but there is one again: not written over.
-        assert_eq!(code(save(name, &work, None, "z", Some(""))), "fileChanged");
+        assert_eq!(code(save(name, &work, None, "z", Some(""), None)), "fileChanged");
         assert_eq!(code(trash("gone.txt", &work, None)), "cannotOpenFile");
     }
 
@@ -476,7 +504,7 @@ mod tests {
         create("10:00.log", &folder, None, false).unwrap();
         let log = format!("{folder}/10:00.log");
         let opened = read(&log, &folder, None).unwrap().unwrap();
-        save(&log, &folder, None, "x", Some(&opened.version)).unwrap();
+        save(&log, &folder, None, "x", Some(&opened.version), None).unwrap();
         rename(&log, &format!("{folder}/11:00.log"), &folder, None).unwrap();
         assert_eq!(std::fs::read(at("a:b/11:00.log")).unwrap(), b"x");
     }

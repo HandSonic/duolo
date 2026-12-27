@@ -1549,6 +1549,41 @@ class TerminalSyncTest {
         reader.cancel()
     }
 
+    /** The news that the computer came online can be behind a terminal opened since, and its going away behind its
+     *  coming back: neither touches a stream that is newer. */
+    @Test
+    fun lateNewsOfTheLinkLeavesANewerStreamAlone() = test {
+        val rig = Rig()
+        rig.online()
+        val session = rig.engine.openTerminal(7)
+        val seen = CopyOnWriteArrayList<TerminalEvent>()
+        val reader = launch { session.events.collect { seen += it } }
+        rig.engine.terminals.linkChanged(false, 0)
+        rig.engine.terminals.linkChanged(true, 1)
+        assertEquals(1, rig.sent("terminal_open").size)
+        rig.engine.terminals.linkChanged(false, 1)
+        until("offline") { TerminalEvent.State(TerminalSession.State.Offline) in seen }
+        assertEquals(1, seen.size)
+        rig.engine.terminals.linkChanged(true, 2)
+        assertEquals(2, rig.sent("terminal_open").size)
+        session.close()
+        reader.cancel()
+    }
+
+    /** Away and back before anybody looked: the computer dropped the stream all the same. */
+    @Test
+    fun aShortAbsenceOpensANewStreamToo() = test {
+        val rig = Rig()
+        rig.online()
+        val session = rig.engine.openTerminal(7)
+        repeat(20) { round ->
+            rig.relay.push("""{"type":"presence","device":"mac","online":false}""")
+            rig.relay.push("""{"type":"presence","device":"mac","online":true}""")
+            until("opened again") { rig.sent("terminal_open").size == round + 2 }
+        }
+        session.close()
+    }
+
     @Test
     fun aReconnectOpensANewStream() = test {
         val rig = Rig()
