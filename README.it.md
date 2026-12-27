@@ -175,7 +175,7 @@ duolo serve --web                                           # usare Duolo in un 
 
 ## Community
 
-- **Nell'app.** Il pulsante a fumetto in fondo alla barra laterale apre la community di Duolo accanto alle tue attività. Segnala bug, chiedi funzioni e ricevi risposte lì, senza lasciare il lavoro.
+- **Nell'app.** Il pulsante con le persone in cima alla barra laterale apre la community di Duolo accanto alle tue attività. Segnala bug, chiedi funzioni e ricevi risposte lì, senza lasciare il lavoro.
 - **Gruppo WeChat** (in cinese). Per provare per primo le nuove build e decidere insieme cosa viene dopo, inquadra il codice con WeChat. Il codice del gruppo dura sette giorni; se è scaduto, ci trovi nella community dentro l'app.
 - **GitHub.** Leggiamo anche le [issue](https://github.com/OtterMind/duolo/issues).
 

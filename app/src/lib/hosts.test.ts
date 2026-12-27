@@ -275,8 +275,8 @@ it("sends what is typed for a remote task in order, one call at a time, and drop
   const task = remoteTask("ssh:box", 5);
   const calls: { method: string; args: { data?: string }; end: (error?: unknown) => void }[] = [];
   vi.mocked(invoke).mockReset().mockImplementation((cmd, args) => new Promise((resolve, reject) => {
-    // A failed call is also noted for error reports (lib/invoke.ts), on this computer.
-    if (cmd !== "host_call") return resolve(null);
+    // The failure's record (invoke.ts) isn't a call to the host.
+    if (cmd === "command_failed") return resolve(null);
     const { method, args: own } = args as { method: string; args: { data?: string } };
     calls.push({ method, args: own, end: (error) => (error ? reject(error) : resolve(null)) });
   }));

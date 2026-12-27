@@ -175,7 +175,7 @@ duolo serve --web                                              # utiliser Duolo 
 
 ## Communauté
 
-- **Dans l’application.** Le bouton en forme de bulle en bas de la barre latérale ouvre la communauté de Duolo à côté de vos tâches. Signalez des bugs, demandez des fonctionnalités et obtenez des réponses, sans quitter votre travail.
+- **Dans l’application.** Le bouton avec des silhouettes en haut de la barre latérale ouvre la communauté de Duolo à côté de vos tâches. Signalez des bugs, demandez des fonctionnalités et obtenez des réponses, sans quitter votre travail.
 - **Groupe WeChat** (en chinois). Pour essayer les nouvelles versions en premier et décider de la suite, scannez le code avec WeChat. Un code de groupe est valable sept jours ; s’il a expiré, vous nous trouverez dans la communauté intégrée à l’application.
 - **GitHub.** Les [issues](https://github.com/OtterMind/duolo/issues) sont lues aussi.
 

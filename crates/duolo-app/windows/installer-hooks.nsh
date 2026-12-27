@@ -20,7 +20,8 @@ Var OldInstallDir
       ; Asks before it closes a running Duolo; the uninstaller, being silent, would not.
       !insertmacro CheckIfAppIsRunning "$OldInstallDir\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
       ; With `_?=` it runs in place and is waited for, but can't remove itself and its folder.
-      ExecWait '"$OldInstallDir\uninstall.exe" /S _?=$OldInstallDir' $0
+      ; /KEEPAGENTS: see NSIS_HOOK_PREUNINSTALL.
+      ExecWait '"$OldInstallDir\uninstall.exe" /S /KEEPAGENTS _?=$OldInstallDir' $0
       ${If} $0 = 0
         Delete "$OldInstallDir\uninstall.exe"
         RMDir "$OldInstallDir"
@@ -35,4 +36,23 @@ Var OldInstallDir
     ${EndIf}
     ClearErrors
   ${EndIf}
+!macroend
+
+; Agents may be running without Duolo, in a program copied out of this folder so that updates leave it alone
+; (holder_program in crates/duolo-pty/src/holder/place.rs): with Duolo gone nobody could get to them. An update runs
+; this too, and lets them be; so does moving Duolo to another folder (/KEEPAGENTS, from the hook above).
+!macro NSIS_HOOK_PREUNINSTALL
+  ClearErrors
+  ${GetOptions} $CMDLINE "/KEEPAGENTS" $0
+  ${If} ${Errors}
+  ${AndIf} $UpdateMode <> 1
+    nsis_tauri_utils::KillProcessCurrentUser "duolo-hold.exe"
+    Pop $0
+    ; Its file is let go of a moment after it has ended.
+    ${If} $0 = 0
+      Sleep 500
+    ${EndIf}
+    RMDir /r "$LOCALAPPDATA\duolo-hold"
+  ${EndIf}
+  ClearErrors
 !macroend

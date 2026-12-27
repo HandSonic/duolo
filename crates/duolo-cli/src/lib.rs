@@ -1122,6 +1122,7 @@ fn run(cli: Cli) -> Result<()> {
                 engine.set_reviewer(id, kind.clone())?;
                 println!("{}", tf("cli.reviewerSwitched", &[("id", &id), ("agent", &engine.agents().name(&kind))]));
             }
+            duolo_engine::kept::end_replaced(&Mutex::new(engine));
             Ok(())
         }
         Some(Cmd::Handoff { task, to, fork, review, request }) => {
@@ -1144,6 +1145,7 @@ fn run(cli: Cli) -> Result<()> {
                 // 只改状态：Agent 在桌面应用里跑的话，由它停掉原来的、在打开任务时启动新的。
                 engine.switch_writer_with(id, kind, &request)?;
                 println!("{}", tf("cli.writerSwitched", &[("id", &id), ("agent", &name)]));
+                duolo_engine::kept::end_replaced(&Mutex::new(engine));
             }
             Ok(())
         }
@@ -1487,6 +1489,7 @@ fn run(cli: Cli) -> Result<()> {
                     let agent = name(&kind, &engine);
                     let engine = Mutex::new(engine);
                     duolo_engine::ops::switch_writer(&engine, id, kind, &text)?;
+                    duolo_engine::kept::end_replaced(&engine);
                     engine.lock().unwrap_or_else(|p| p.into_inner()).mark_findings_sent(id, round, &sent)?;
                     agent
                 }

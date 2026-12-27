@@ -175,7 +175,7 @@ duolo serve --web                                      # dùng Duolo trong trìn
 
 ## Cộng đồng
 
-- **Ngay trong ứng dụng.** Nút bong bóng hội thoại ở cuối thanh bên mở cộng đồng Duolo ngay cạnh các tác vụ của bạn. Báo lỗi, đề xuất tính năng và nhận câu trả lời ở đó, không phải rời khỏi công việc.
+- **Ngay trong ứng dụng.** Nút hình người ở đầu thanh bên mở cộng đồng Duolo ngay cạnh các tác vụ của bạn. Báo lỗi, đề xuất tính năng và nhận câu trả lời ở đó, không phải rời khỏi công việc.
 - **Nhóm WeChat** (tiếng Trung). Để dùng thử bản mới trước tiên và cùng quyết định việc tiếp theo, hãy quét mã bằng WeChat. Mã nhóm có hiệu lực bảy ngày; nếu mã này đã hết hạn, bạn có thể tìm chúng tôi trong cộng đồng trong ứng dụng.
 - **GitHub.** Chúng tôi cũng đọc các [issue](https://github.com/OtterMind/duolo/issues).
 

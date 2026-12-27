@@ -50,7 +50,8 @@ pnpm test                 # 端到端测试（每次建一个临时数据库，�
 | `DOUBAO_ASR_RESOURCE_ID` / `DOUBAO_ASR_URL` | 豆包流式语音识别的资源和地址 | `volc.seedasr.sauc.duration` / `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async` |
 | `VOICE_DAILY_MINUTES` / `VOICE_ANONYMOUS_DAILY_MINUTES` | 每个用户每天能用多少分钟语音输入（登录的 / 匿名的） | `120` / `30` |
 | `REPORTS_ADMIN_TOKEN` | 开发者查看错误报告和日志的接口（`GET /v1/reports/groups`、`GET /v1/diagnostics/:id`）用的令牌。不填时这些接口返回 404 | 空 |
-| `REPORTS_WEBHOOK_URL` | 第一次出现的错误、突然变多的错误会以 `{ "text": "…" }` 发到这里。不填就不通知 | 空 |
+| `REPORTS_WEBHOOK_URL` | 第一次出现的错误、突然变多的错误会发到这里：飞书自定义机器人，或者接受 `{ "text": "…" }` 的地址（例如 Slack）。不填就不通知 | 空 |
+| `REPORTS_WEBHOOK_SECRET` | 飞书机器人开了签名校验时，填它的密钥 | 空 |
 | `VOICE_ORGANIZE_BASE_URL` / `VOICE_ORGANIZE_API_KEY` / `VOICE_ORGANIZE_MODEL` | 把原话整理成指令用的模型（OpenAI 兼容接口，地址到 `/v1` 为止）。有一项为空就不整理 | 空 |
 | `VOICE_ORGANIZE_TIMEOUT_MS` | 整理最多等多久，超时用原话 | `4000` |
 | `APNS_KEY_P8` / `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_TOPIC` | iPhone 的推送通知：APNs 密钥（.p8 的内容，换行可以写成 `\n`）、密钥 ID、Apple 团队 ID、应用的 Bundle ID（`io.duolo.app`）。有一项为空就不给 iPhone 发 | 空 |

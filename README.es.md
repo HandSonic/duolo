@@ -175,7 +175,7 @@ duolo serve --web                                          # usar Duolo en un na
 
 ## Comunidad
 
-- **En la aplicación.** El botón con forma de bocadillo al pie de la barra lateral abre la comunidad de Duolo junto a tus tareas. Informa de errores, pide funciones y obtén respuestas allí, sin salir de tu trabajo.
+- **En la aplicación.** El botón con el icono de personas en la parte superior de la barra lateral abre la comunidad de Duolo junto a tus tareas. Informa de errores, pide funciones y obtén respuestas allí, sin salir de tu trabajo.
 - **Grupo de WeChat** (en chino). Para probar antes que nadie las nuevas versiones y decidir qué viene después, escanea el código con WeChat. Un código de grupo dura siete días; si este ha caducado, nos encontrarás en la comunidad de la aplicación.
 - **GitHub.** También leemos los [issues](https://github.com/OtterMind/duolo/issues).
 

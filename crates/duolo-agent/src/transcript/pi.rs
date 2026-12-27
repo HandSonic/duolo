@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use duolo_core::tokens::Tokens;
 use serde_json::Value;
 
-use super::{first_lines, recent_sessions, tool_target, user_text, Entry, Format, Usage, UsageState};
+use super::{first_lines, recent_sessions, said, tool_target, user_text, Entry, Format, InUse, Usage, UsageState};
 
 #[derive(Debug)]
 pub(super) struct Pi;
@@ -83,6 +83,16 @@ impl Format for Pi {
         }
     }
 
+    /// Named as its list does: `provider/model`.
+    fn in_use(&self, v: &Value) -> Option<InUse> {
+        let message = &v["message"];
+        if v["type"] != "message" || message["role"] != "assistant" {
+            return None;
+        }
+        let (provider, model) = (said(&message["provider"])?, said(&message["model"])?);
+        Some(InUse { model: format!("{provider}/{model}"), effort: said(&message["thinkingLevel"]) })
+    }
+
     fn usage_roots(&self, data: &Path) -> Vec<PathBuf> {
         vec![data.join("sessions")]
     }
@@ -127,5 +137,13 @@ mod tests {
     fn dir_names() {
         assert_eq!(dir_name(Path::new("/Users/a/.duolo/wt/shop/5-hi")), "--Users-a-.duolo-wt-shop-5-hi--");
         assert_eq!(dir_name(Path::new(r"C:\code\shop")), "--C--code-shop--");
+    }
+
+    #[test]
+    fn a_reply_names_its_model_and_level() {
+        let reply = serde_json::json!({"type": "message", "message":
+            {"role": "assistant", "provider": "one", "model": "a", "thinkingLevel": "high", "content": []}});
+        assert_eq!(Pi.in_use(&reply), Some(InUse { model: "one/a".into(), effort: Some("high".into()) }));
+        assert_eq!(Pi.in_use(&serde_json::json!({"type": "message", "message": {"role": "user"}})), None);
     }
 }

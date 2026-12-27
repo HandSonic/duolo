@@ -187,8 +187,11 @@ public actor SyncEngine {
     let localhost = LocalhostTunnel()
     /// The terminals mirrored on this phone (see `SyncEngine+Terminal.swift`).
     let terminals = TerminalHub()
-    /// The computer coming online or going away, told to `terminals` one after another, in order (as Android's flow).
-    private let linkChanges: AsyncStream<Bool>.Continuation
+    /// How often the computer came online.
+    private var timesOnline: Int64 = 0
+    /// The computer coming online or going away, and which time online that began or ended: told to `terminals` one
+    /// after another, in order (as Android's).
+    private let linkChanges: AsyncStream<(online: Bool, time: Int64)>.Continuation
 
     public init(
         computer: Computer, secrets: Secrets, store: LocalStore, transport: any RelayTransport = URLSessionTransport(), timing: Timing = Timing(),
@@ -204,10 +207,10 @@ public actor SyncEngine {
         self.now = now
         token = secrets.token
         channel = try SecureChannel(privateKey: secrets.privateKey, desktopKey: computer.desktopKey, secret: secrets.secret)
-        let (changes, linkChanges) = AsyncStream.makeStream(of: Bool.self)
+        let (changes, linkChanges) = AsyncStream.makeStream(of: (online: Bool, time: Int64).self)
         self.linkChanges = linkChanges
         Task { [terminals] in
-            for await online in changes { await terminals.linkChanged(online: online) }
+            for await change in changes { await terminals.linkChanged(online: change.online, time: change.time) }
         }
     }
 
@@ -272,7 +275,8 @@ public actor SyncEngine {
         emit(.link(next))
         let online = next == .connected(computerOnline: true)
         if online != wasOnline {
-            linkChanges.yield(online)
+            if online { timesOnline += 1 }
+            linkChanges.yield((online, timesOnline))
         }
     }
 
@@ -1272,9 +1276,15 @@ public actor SyncEngine {
     /// 不进离线信箱的消息（打开电脑本机网页的请求）。
     /// False when it didn't go: the computer is offline, or the connection dropped.
     func sendTransient(_ plaintext: Data, id: String) async -> Bool {
-        guard link == .connected(computerOnline: true) else { return false }
-        guard let body = try? channel.seal(plaintext, id: id, from: computer.deviceId, to: computer.id) else { return false }
-        return await transmit(.send(to: computer.id, id: id, body: body, transient: true))
+        await sendOnline(plaintext, id: id) > 0
+    }
+
+    /// The same, telling which time online it went out in; 0 when it didn't.
+    func sendOnline(_ plaintext: Data, id: String) async -> Int64 {
+        guard link == .connected(computerOnline: true) else { return 0 }
+        let time = timesOnline
+        guard let body = try? channel.seal(plaintext, id: id, from: computer.deviceId, to: computer.id) else { return 0 }
+        return await transmit(.send(to: computer.id, id: id, body: body, transient: true)) ? time : 0
     }
 
     @discardableResult

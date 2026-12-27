@@ -39,7 +39,8 @@ pub(crate) const REQUEST_INTRO: &str = "\n\nWhat the user wants you to do now:\n
 /// "Continue" in any language: it was said in the one chosen then, which may since have changed.
 fn said_by_duolo(text: &str) -> bool {
     let text = text.trim();
-    let continues = ["account.continue", "account.moved", "account.resume", "chat.connectionLost"];
+    let continues =
+        ["account.continue", "account.moved", "account.resume", "chat.connectionLost", "task.folderMadeAgain"];
     [TAKEOVER_INTRO, FRESH_INTRO, WELCOME_INTRO, POINTER_INTRO, crate::dispatch::BOT_BRIEF]
         .iter()
         .any(|intro| text.starts_with(intro))
@@ -105,6 +106,9 @@ impl Engine {
         if task.in_place {
             if task.agents.iter().chain(&task.retired).any(|a| a.imported) {
                 text.push_str("\nContinue in the existing folder and preserve any unrelated changes.");
+            } else if task.worktree.join(".git").exists() {
+                // In the repository's own folder: what is uncommitted may be the user's too.
+                text.push_str("\nRun `git status`, `git diff` and `git log` to see how far the work got.");
             } else {
                 // Run in the project folder itself (not a git repository): no branch to compare with.
                 text.push_str("\nThis folder is not a git repository: look at its files to see how far the work got.");

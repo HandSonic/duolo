@@ -250,6 +250,15 @@ pub fn is_within(path: &Path, folder: &Path) -> bool {
     within(path, folder, cfg!(windows))
 }
 
+/// Before a program is started in `dir`: a missing folder is said as such. The system reports it with the same error as
+/// a missing program, and a terminal would open in the home folder instead.
+pub fn check_run_dir(dir: &Path) -> Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    Err(crate::UserError::FolderGone { path: dir.display().to_string() }.into())
+}
+
 /// Whether `a` and `b` name the same folder (see [`is_within`]).
 pub fn same_folder(a: &Path, b: &Path) -> bool {
     within(a, b, cfg!(windows)) && within(b, a, cfg!(windows))

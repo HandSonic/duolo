@@ -155,10 +155,15 @@ pub struct Settings {
     /// Plugin catalogs to search (URLs or paths of an `index.json`); [`DEFAULT_PLUGIN_CATALOG`] when unset.
     #[serde(default)]
     pub plugin_catalogs: Option<Vec<String>>,
-    /// What quitting Duolo (⌘Q, or closing the window on Windows / Linux) does: `true` keeps it running in the
-    /// background, `false` stops every agent and quits; asks each time when unset (docs/design/background-service.md).
+    /// What quitting Duolo (⌘Q, or closing the window on Windows / Linux) does, see [`Settings::on_quit`]: `true`
+    /// keeps it running in the background, `false` quits; asks each time when unset
+    /// (docs/design/background-service.md).
     #[serde(default)]
     pub quit_to_background: Option<bool>,
+    /// Quitting leaves the agents that can go on without Duolo running (docs/design/agents-outlive-app.md); otherwise
+    /// it stops them all.
+    #[serde(default)]
+    pub quit_leaves_agents: bool,
     /// Whether we already asked about starting in the background at login (asked once, after the first phone pairs).
     #[serde(default)]
     pub login_asked: Option<bool>,
@@ -279,6 +284,7 @@ impl Default for Settings {
             patrol_min_mb: None,
             plugin_catalogs: None,
             quit_to_background: None,
+            quit_leaves_agents: false,
             login_asked: None,
             login_offer_pending: false,
             keep_awake: None,
@@ -288,6 +294,18 @@ impl Default for Settings {
             earlier_storage_dirs: Vec::new(),
         }
     }
+}
+
+/// What quitting Duolo does with the agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnQuit {
+    /// Duolo stays, without a window.
+    Background,
+    /// Duolo ends; agents in terminals go on, the others resume when it is opened again.
+    Leave,
+    /// Everything ends.
+    Stop,
 }
 
 impl Settings {
@@ -440,6 +458,20 @@ impl Settings {
 
     pub fn sound_muted(&self) -> bool {
         self.sound_muted.unwrap_or(false)
+    }
+
+    /// What quitting does from now on; None: asks each time.
+    pub fn on_quit(&self) -> Option<OnQuit> {
+        self.quit_to_background.map(|background| match (background, self.quit_leaves_agents) {
+            (true, _) => OnQuit::Background,
+            (false, true) => OnQuit::Leave,
+            (false, false) => OnQuit::Stop,
+        })
+    }
+
+    pub fn set_on_quit(&mut self, choice: Option<OnQuit>) {
+        self.quit_to_background = choice.map(|choice| choice == OnQuit::Background);
+        self.quit_leaves_agents = choice == Some(OnQuit::Leave);
     }
 
     pub fn auto_check_updates(&self) -> bool {

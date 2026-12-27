@@ -16,6 +16,7 @@ import {
 import { errorMessage, useT } from "../i18n";
 import { api, isUnknownMethod, type Agent, type MergeCheck, type Permission, type Surface, type Task } from "../lib/api";
 import { isLive } from "../lib/format";
+import { openTaskPanel } from "../lib/taskPanels";
 import { terminalFor } from "../lib/terminals";
 import { useDiff } from "../lib/useDiff";
 import { AgentIcon } from "./AgentIcon";
@@ -28,7 +29,7 @@ import { TaskModelMenu } from "./TaskModelMenu";
 /** The same task-local activities appear beside the chat composer and in the terminal footer. */
 export function TaskActivity() {
   const t = useT();
-  const { sources, active, setActive } = useTaskContext();
+  const { task, sources, active } = useTaskContext();
   const items = Object.entries(sources)
     .filter(([id, s]) => s.activity && active !== id)
     .map(([id, s]) => ({ id, label: [s.title, s.activity].join(" · "), attention: s.attention }))
@@ -56,7 +57,7 @@ export function TaskActivity() {
   if (!first) return null;
   const open = (id: string) => {
     setExpanded(false);
-    setActive(id);
+    openTaskPanel(task.id, id);
   };
   return (
     <div

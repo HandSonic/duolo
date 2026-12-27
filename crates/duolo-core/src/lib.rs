@@ -9,6 +9,7 @@ pub mod dispatch;
 pub mod error;
 pub mod errors;
 pub mod event;
+pub mod file_lock;
 pub mod forge;
 pub mod github;
 pub mod gitlab;
@@ -20,6 +21,8 @@ pub mod model;
 pub mod models;
 pub mod paths;
 pub mod pending;
+#[cfg(unix)]
+pub mod private_dir;
 pub mod process;
 pub mod proctree;
 pub mod redact;
@@ -27,6 +30,7 @@ pub mod reports;
 pub mod settings;
 pub mod storage;
 pub mod store;
+pub mod system;
 pub mod text;
 pub mod tokens;
 pub mod tools;
@@ -48,6 +52,7 @@ pub use event::{
     HandoffMode, HandoffSeen, Image, PromptTransform, Question, QuestionOption, Speaker, TaskEvent, TextInput,
     ToolCall,
 };
+pub use file_lock::FileLock;
 pub use i18n::{t, tf};
 pub use model::{
     AgentKey, AgentKind, AgentRole, AgentSpec, Automation, AutomationId, AutomationRun, Checkout, CheckoutRef,
@@ -56,7 +61,7 @@ pub use model::{
     TaskId, TaskModel, Verdict,
 };
 pub use paths::Paths;
-pub use settings::{Settings, TaskToolbar};
+pub use settings::{OnQuit, Settings, TaskToolbar};
 pub use store::{Loaded, Stamp, Store};
 
 /// The build this program is: the release version when the release workflow sets `DUOLO_VERSION` (the tag, such as

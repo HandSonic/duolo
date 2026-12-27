@@ -7,10 +7,15 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use duolo_core::{EventKind, Store, TaskEvent, TaskId};
+
+/// A marker touched less than this long ago may be touched again without its time changing (FAT keeps two seconds).
+const MARKER_SETTLES: Duration = Duration::from_secs(2);
+/// Every file is looked at this often though the marker stands still: a writer may end before it touches it.
+const LOOK_ANYWAY: Duration = Duration::from_secs(5);
 
 fn written_marker(dir: &Path) -> PathBuf {
     dir.join(".written")
@@ -25,6 +30,8 @@ pub struct EventLog {
     foreign: Vec<TaskEvent>,
     /// Writers in other processes may have the lock. Keep each task in order without stalling other tasks.
     deferred: HashMap<TaskId, Vec<TaskEvent>>,
+    /// The marker's time when every task's file was last looked at, and when that was.
+    looked: Option<(Option<SystemTime>, Instant)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +50,7 @@ impl EventLog {
     }
 
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, known: HashMap::new(), foreign: Vec::new(), deferred: HashMap::new() }
+        Self { dir, known: HashMap::new(), foreign: Vec::new(), deferred: HashMap::new(), looked: None }
     }
 
     fn file(&self, task: TaskId) -> PathBuf {
@@ -138,12 +145,31 @@ impl EventLog {
         self.catch_up(task).map_or(0, |known| known.next - 1)
     }
 
-    /// 别的进程给这些任务记的新事件（第一次看的任务只记下读到哪里）。
+    /// What other processes recorded for these tasks since the last look (of a task seen for the first time, only how
+    /// far its file goes). Asked several times a second with every task there is: while the marker says that nobody
+    /// recorded anything, their files are left alone.
     pub fn foreign(&mut self, tasks: &[TaskId]) -> Vec<TaskEvent> {
-        for task in tasks {
-            let _ = self.catch_up(*task);
+        if !tasks.is_empty() && self.may_have_news(tasks) {
+            // Before the files: what is recorded while they are read shows in the marker next time.
+            let marker = self.marker_time();
+            for task in tasks {
+                let _ = self.catch_up(*task);
+            }
+            self.looked = Some((marker, Instant::now()));
         }
         std::mem::take(&mut self.foreign)
+    }
+
+    fn marker_time(&self) -> Option<SystemTime> {
+        fs::metadata(self.written_marker()).and_then(|m| m.modified()).ok()
+    }
+
+    fn may_have_news(&self, tasks: &[TaskId]) -> bool {
+        let Some((then, at)) = self.looked else { return true };
+        let marker = self.marker_time();
+        // One in the future (the clock was set back) never counts as settled.
+        let settled = marker.is_none_or(|time| time.elapsed().is_ok_and(|age| age >= MARKER_SETTLES));
+        !settled || marker != then || at.elapsed() >= LOOK_ANYWAY || tasks.iter().any(|t| !self.known.contains_key(t))
     }
 
     /// Consume complete records up to one snapshot of the file length. Never assign a sequence after a failed read.
@@ -320,6 +346,50 @@ mod tests {
         assert!(log.since(TaskId(5), 0).unwrap().is_empty(), "不存在的任务的事件被清理");
         assert!(!dir.path().join("5.jsonl.lock").exists(), "lock file for pruned task is also removed");
         assert_eq!(log.since(task, 0).unwrap().len(), 5, "还在的任务不动");
+    }
+
+    #[test]
+    fn files_are_left_alone_while_the_marker_stands_still_but_not_for_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = TaskId(1);
+        let mut log = EventLog::new(dir.path().to_path_buf());
+        let mut other = EventLog::new(dir.path().to_path_buf());
+        let old = SystemTime::now() - Duration::from_secs(60);
+        let marked = |at: SystemTime| {
+            let marker = OpenOptions::new().write(true).open(written_marker(dir.path())).unwrap();
+            marker.set_modified(at).unwrap();
+        };
+        other.record(task, EventKind::ConversationStarted).unwrap();
+        marked(old);
+        assert!(log.foreign(&[task]).is_empty(), "seen for the first time");
+
+        // Its writer ended before it touched the marker.
+        other.record(task, EventKind::ConversationStarted).unwrap();
+        marked(old);
+        assert!(log.foreign(&[task]).is_empty(), "the file is not looked at");
+        log.looked = log.looked.map(|(marker, at)| (marker, at.checked_sub(LOOK_ANYWAY).unwrap()));
+        assert_eq!(log.foreign(&[task]).len(), 1, "looked at anyway after a while");
+
+        other.record(task, EventKind::ConversationStarted).unwrap();
+        assert_eq!(log.foreign(&[task]).len(), 1, "the marker moved");
+        // Within one tick of the file system's clock the marker's time stays the same.
+        let now = SystemTime::now();
+        marked(now);
+        log.foreign(&[task]);
+        other.record(task, EventKind::ConversationStarted).unwrap();
+        marked(now);
+        assert_eq!(log.foreign(&[task]).len(), 1, "a marker just touched is not trusted");
+        // The clock was set back since.
+        marked(now + Duration::from_secs(3600));
+        log.foreign(&[task]);
+        other.record(task, EventKind::ConversationStarted).unwrap();
+        marked(now + Duration::from_secs(3600));
+        assert_eq!(log.foreign(&[task]).len(), 1, "nor is one from the future");
+        // A task that appears is read though nothing was recorded.
+        marked(old);
+        log.foreign(&[task]);
+        log.foreign(&[task, TaskId(2)]);
+        assert!(log.known.contains_key(&TaskId(2)));
     }
 
     #[test]

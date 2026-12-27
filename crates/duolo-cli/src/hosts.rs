@@ -115,7 +115,14 @@ fn run_over_ssh(host: &str, args: &[OsString]) -> anyhow::Result<Option<i32>> {
     if !started && code.is_none_or(|code| code == SSH_FAILED) {
         return Err(handle.failure().into());
     }
-    eprint!("{}", duolo_host::ssh::without_greeting(&handle.said()));
+    let said = handle.said();
+    let said = duolo_host::ssh::without_greeting(&said);
+    eprint!("{said}");
+    if code == Some(SSH_FAILED) && said.trim().is_empty() {
+        // Nor does `ssh` always say that it lost the connection.
+        let detail = duolo_core::t("ssh.detailEnded");
+        return Err(duolo_core::UserError::SshFailed { host: host.to_string(), detail }.into());
+    }
     if code.is_none() {
         // Its output may have stopped halfway.
         return Err(handle.failure().into());

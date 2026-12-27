@@ -12,6 +12,7 @@ use duolo_core::errors::Frame;
 const SEEN: &str = "crashes-seen";
 /// The system may still be writing the report when Duolo is opened again at once.
 const SETTLE: Duration = Duration::from_secs(20);
+#[cfg(any(target_os = "macos", windows))]
 const MAX_REPORT: u64 = 8 << 20;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -158,7 +159,7 @@ fn version(text: Option<&str>) -> Option<String> {
 
 #[cfg(any(windows, test))]
 fn utf16(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let units: Vec<u16> = bytes.as_chunks().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     String::from_utf16_lossy(&units).trim_start_matches('\u{feff}').into()
 }
 

@@ -15,8 +15,7 @@ import {
   type NewTaskOptions,
   type PluginInfo,
   type Snapshot,
-  type Task,
-} from "./lib/api";
+  type Task, type QuitOptions } from "./lib/api";
 import {
   followHosts, hosts, knownHosts, mayAppear, merge as mergeHosts, onHostConnected, syncHost, taskOn, useHosts,
 } from "./lib/hosts";
@@ -55,6 +54,8 @@ import { SessionHistoryDialog } from "./components/SessionHistoryDialog";
 import { openTaskPanel, reusableTask, selectAddedProject, type TaskPanelState } from "./lib/newTaskDraft";
 import { NewTaskPanel } from "./components/NewTaskPanel";
 import { PaneGrid } from "./components/PaneGrid";
+import { PaneDivider } from "./components/PaneDivider";
+import { PluginPage, usePluginPage } from "./components/PluginPage";
 import { HostQuestions } from "./components/HostQuestion";
 import { PaneDragGhost } from "./components/PaneDragGhost";
 import { SetupDialog } from "./components/SetupDialog";
@@ -69,7 +70,9 @@ import { setDropHandler, type DropZone } from "./lib/paneDrag";
 import { requestShell } from "./lib/shellPanel";
 import { forgetSidePanelState, requestSidePanel } from "./lib/sidePanel";
 import { isMac, kbd, matches } from "./lib/platform";
-import { QUICK } from "./lib/quick";
+import { QUICK, projectFor } from "./lib/quick";
+import type { PageAsk } from "./ui";
+import { referenceBytes, withReferences } from "./components/TaskContext";
 import { requestNotes } from "./lib/notes";
 import { useLaterInput } from "./lib/useLaterInput";
 import { dropAllUnsaved, unsavedIn } from "./lib/unsaved";
@@ -113,9 +116,12 @@ const NOT_IN_BROWSER = new Set(["quit", "reveal", "bot-panel", "bot-home", "note
 
 /**
  * While the keyboard is in the text editor these are its own: select the next match, move a line, find. On Windows and
- * Linux the app's ⌘D and ⌘F take Shift too, so they don't clash.
+ * Linux the app's ⌘D takes Shift too, so it doesn't clash.
  */
-const EDITOR_KEYS = isMac ? ["⌘D", "⌥↓", "⌘F"] : ["⌥↓"];
+const EDITOR_KEYS = isMac ? ["⌘D", "⌥↓", "⌘F"] : ["⌥↓", "⌘F"];
+/** In a plugin's page these are the page's, not the task's beside it: run a statement that writes, move between rows, find. */
+const PAGE_KEYS = ["⌘⇧↵", "⌥↓", "⌘F"];
+const inPage = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".plugin-page");
 const inEditor = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".cm-editor");
 
 export type View =
@@ -255,6 +261,7 @@ export function App() {
   }, []);
 
   const current = view.kind === "task" ? findTask(snap, view.task) : null;
+  const page = usePluginPage(view, current?.task.id ?? null);
   const blankTask = useRef<number | null>(null);
   useEffect(() => {
     const task = current?.task;
@@ -403,7 +410,7 @@ export function App() {
 
   /** Reuse a blank task only when there is no request or launch override to apply. */
   const createTask = useCallback(
-    async (project: string, prompt: string, opts: NewTaskOptions = {}): Promise<boolean> => {
+    async (project: string, prompt: string, opts: NewTaskOptions = {}, prepare?: (task: number) => Promise<void>): Promise<boolean> => {
       const p = snapRef.current?.projects.find((x) => x.id === project);
       // Whether new tasks get a git worktree of their own, asked each time: Settings may have changed it since.
       const worktree = opts.repo && !prompt ? await api.worktreeForNewTasks().catch(() => null) : null;
@@ -425,6 +432,8 @@ export function App() {
         const on = taskOn(id);
         if (on) await syncHost(on.host).catch(() => {});
         await refresh();
+        // Before the task is in view: that starts its agent. Failing, the agent still gets the message and asks.
+        await prepare?.(id).catch(fail);
         setView({ kind: "task", task: id });
       } catch (err) {
         fail(err);
@@ -435,6 +444,37 @@ export function App() {
       return created;
     },
     [openTask, refresh, fail],
+  );
+
+  /** A message from a plugin's page: to a task there is, or as the request of a new one. */
+  const askFromPage = useCallback(
+    async ({ text, refs, to, prepare }: PageAsk): Promise<boolean> => {
+      try {
+        if (!("task" in to)) {
+          const project = await projectFor(to.project ?? QUICK);
+          const defaults = await api.agentDefaults();
+          // What a plugin shows in the conversation needs the chat.
+          const surface = pluginOf(defaults.writer)?.chat === true ? "chat" : undefined;
+          return await createTask(project, withReferences(text, refs, t("context.heading")), { surface }, prepare && ((task) => prepare(project, task)));
+        }
+        const found = findTask(snapRef.current, to.task);
+        const writer = found && writerOf(found.task);
+        if (!found || !writer) return false;
+        await prepare?.(found.project.id, to.task);
+        if (writer.surface === "chat" && isLive(writer.status) && !found.task.host && referenceBytes(refs) > 2048) {
+          await api.sendChatContext({ task: to.task, agent: writer.id }, text, refs, []);
+        } else {
+          const sent = await api.execute({ type: "send_message", task: to.task, text: withReferences(text, refs, t("context.heading")) });
+          if (!sent.ok) throw { code: sent.error ?? "internal" };
+        }
+        openTask(to.task);
+        return true;
+      } catch (err) {
+        fail(err);
+        return false;
+      }
+    },
+    [createTask, openTask, fail, t],
   );
 
   /** ⌘N：打开新建任务面板。 */
@@ -915,23 +955,23 @@ export function App() {
   );
 
   /** Quitting while something would stop with it asks whether to keep running in the background. */
-  const [quitAsk, setQuitAsk] = useState<number | null>(null);
+  const [quitAsk, setQuitAsk] = useState<Pick<QuitOptions, "live" | "kept" | "keeps"> | null>(null);
   const requestQuit = useCallback(() => {
     // Acknowledge before reading the options so the native fallback stays closed.
     void api.quitSeen();
     void api.quitOptions(true).then(
       (options) => {
         const live = options.live;
-        if (options.remembered === true) return void api.goBackground().catch(fail);
-        if (options.remembered === false || (live === 0 && options.phones === 0 && options.automations === 0)) {
+        if (options.remembered === "background") return void api.goBackground().catch(fail);
+        if (options.remembered !== null || (live === 0 && options.phones === 0 && options.automations === 0)) {
           return void api.requestFullQuit().catch(fail);
         }
-        setQuitAsk(live);
+        setQuitAsk(options);
       },
       (err) => {
         // Without the options, quitting still has to work.
         fail(err);
-        setQuitAsk(endingWithDuolo(snapRef.current));
+        setQuitAsk({ live: endingWithDuolo(snapRef.current), kept: 0, keeps: false });
       },
     );
   }, [fail]);
@@ -1008,7 +1048,9 @@ export function App() {
   handlers.current["toggle-sidebar"] = toggleSidebar;
   handlers.current["toggle-right-panel"] = () => {
     const v = viewRef.current;
-    if (v.kind === "task") requestSidePanel(v.task, { type: "toggle-panel" });
+    // A plugin's page on the right is what the key folds away and brings back.
+    if (page.shown && !page.shown.full) page.fold(!page.shown.folded);
+    else if (v.kind === "task") requestSidePanel(v.task, { type: "toggle-panel" });
   };
   handlers.current["changes"] = () => {
     const v = viewRef.current;
@@ -1142,6 +1184,7 @@ export function App() {
         if (v.kind === "task") requestShell(v.task, "toggle");
         return;
       }
+      if (inPage(e) && PAGE_KEYS.some((keys) => matches(e, keys))) return;
       if (inEditor(e) && EDITOR_KEYS.some((keys) => matches(e, keys))) return;
       const hit = shortcuts.find(([, keys]) => matches(e, keys));
       if (hit) {
@@ -1251,6 +1294,8 @@ export function App() {
         onAutomations={openAutomations}
         onTokens={() => setView({ kind: "tokens" })}
         onNotes={() => setView({ kind: "notes" })}
+        page={page.shown?.full && !page.shown.project ? page.shown.view : null}
+        onPage={page.open}
         onClosePane={closePane}
         onOpenShell={(task) => {
           openTask(task);
@@ -1280,7 +1325,8 @@ export function App() {
             {waitingCount > 0 && <span className="sidebar-toggle-dot" aria-hidden="true" />}
           </button>
         )}
-        {view.kind === "task" && current ? (
+        <div className={`main-split${page.shown ? " has-page" : ""}`}>
+        {!page.shown?.full && <div className="main-view">{view.kind === "task" && current ? (
           <PaneGrid
             tasks={panes.map((p) => p.task.id)}
             active={current.task.id}
@@ -1383,7 +1429,20 @@ export function App() {
             onNewTask={() => newTask()}
             onProjectAdded={(id) => projectAdded(id, [])}
           />
+        )}</div>}
+        {page.shown && !page.shown.full && !page.shown.folded && (
+          <PaneDivider vertical onStart={page.grab} onDrag={page.drag} onEven={page.even} />
         )}
+        {page.shown && (
+          <PluginPage
+            page={page}
+            projects={userProjects(snap)}
+            current={current && current.task.id !== snap?.bot ? { task: current.task, project: current.project.id } : null}
+            onOpenTask={openTask}
+            onAsk={askFromPage}
+          />
+        )}
+        </div>
       </main>
       <Dock />
       {settingsOpen && (
@@ -1428,9 +1487,9 @@ export function App() {
           env={env}
           defaults={agentDefaults}
           onRefreshEnv={refreshEnv}
-          onCreate={async (project, prompt, opts, keepOpen) => {
+          onCreate={async (project, prompt, opts) => {
             const created = await createTask(project, prompt, opts);
-            if (created && !keepOpen) setPanel((current) => current?.key === panel.key ? null : current);
+            if (created) setPanel((current) => current?.key === panel.key ? null : current);
             return created;
           }}
           onAddProject={openAddProject}
@@ -1492,9 +1551,9 @@ export function App() {
       <DesktopPrompts blocked={!!access || confirm !== null || quitAsk !== null} onError={fail} />
       {quitAsk !== null && (
         <QuitDialog
-          live={quitAsk}
+          {...quitAsk}
           onBackground={(remember) => api.goBackground(remember)}
-          onQuit={(remember) => api.quit(remember)}
+          onQuit={(stop, remember) => api.quit(stop, remember)}
           onDone={() => setQuitAsk(null)}
           onError={fail}
         />

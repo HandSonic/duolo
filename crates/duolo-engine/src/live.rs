@@ -69,6 +69,7 @@ pub(crate) struct LiveState {
     /// 上次 poll 之后新记的事件。
     fresh: Vec<TaskEvent>,
     pub(crate) watchers: HashMap<AgentKey, Watch>,
+    pub(crate) catch_up: HashMap<AgentKey, crate::kept::CatchUp>,
     /// 上次记下的状态和提示，变了才记新事件。
     status: HashMap<AgentKey, String>,
     /// 记下的状态是什么时候变成的（Unix 毫秒）。
@@ -136,9 +137,13 @@ pub(crate) struct LiveState {
     pub(crate) closed: HashSet<AgentKey>,
 }
 
+/// Where [`Engine::keep_forms`] keeps it.
+const FORM_NOTE: &str = "form";
+
 /// A form an agent asks in its terminal, told by its `PreToolUse` hook (see `duolo_agent::ask`), until the tool's
 /// `PostToolUse`. It is answered from the form (all at once, pressed a step at a time) once its screen takes keys.
-#[derive(Debug)]
+/// Kept with the terminal for the next Duolo ([`Engine::keep_forms`]): fields are only added.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HookForm {
     /// The tool call.
     id: String,
@@ -563,6 +568,7 @@ impl LiveState {
             log: EventLog::new(events_dir),
             fresh: Vec::new(),
             watchers: HashMap::new(),
+            catch_up: HashMap::new(),
             status: HashMap::new(),
             status_since: HashMap::new(),
             turns: HashMap::new(),
@@ -604,6 +610,7 @@ impl Engine {
     pub fn poll_events(&mut self) -> Vec<TaskEvent> {
         self.poll_foreign_events();
         self.poll_hooks();
+        self.keep_forms();
         self.poll_transcripts();
         self.poll_chats();
         self.poll_agent_states();
@@ -830,13 +837,26 @@ impl Engine {
         Some(seq)
     }
 
-    /// Agent 启动后开始跟着它的会话记录。`resumed` 时接着读它原来的那次会话。
+    /// Follows the agent's transcript from its start on; `resumed`: its earlier session's.
     pub(crate) fn watch_transcript(&mut self, key: AgentKey, resumed: bool) {
+        self.live.catch_up.remove(&key);
+        self.watch_transcript_since(key, resumed, None, None);
+    }
+
+    /// The same, for an agent that went on meanwhile (see `kept.rs`): also what was written `since` then. What was
+    /// written after Duolo `left` is known to be new.
+    pub(crate) fn watch_transcript_since(
+        &mut self,
+        key: AgentKey,
+        resumed: bool,
+        since: Option<std::time::SystemTime>,
+        left: Option<std::time::SystemTime>,
+    ) {
         let Some(task) = self.state.task(key.task) else { return };
         let own = task.agent(key.agent).and_then(|a| a.session.clone()).filter(|_| resumed);
         let pinned = task.agent(key.agent).is_some_and(|a| a.imported);
-        let sessions =
-            Sessions { own, pinned, others: folder_sessions(&self.state, key).map(str::to_string).collect() };
+        let others = folder_sessions(&self.state, key).map(str::to_string).collect();
+        let sessions = Sessions { own, pinned, others, since, left };
         match self
             .plugin_of(key)
             .ok()
@@ -859,13 +879,18 @@ impl Engine {
         let mut found = Vec::new();
         let mut sessions = Vec::new();
         for (key, watch) in &self.live.watchers {
-            found.extend(watch.take().into_iter().map(|entry| (*key, entry)));
+            found.extend(watch.take_found().into_iter().map(|entry| (*key, entry)));
             if let Some(id) = watch.session() {
                 sessions.push((*key, id));
             }
         }
         self.remember_sessions(sessions);
-        for (key, entry) in found {
+        self.live.catch_up.retain(|_, catch_up| !catch_up.is_over());
+        for (key, found) in found {
+            if self.live.catch_up.get_mut(&key).is_some_and(|catch_up| catch_up.knows(&found)) {
+                continue;
+            }
+            let entry = found.entry;
             let kind = match entry {
                 Entry::User(text) if self.take_notice(key.task, &text) => EventKind::Notice { agent: key.agent, text },
                 Entry::User(text) => EventKind::Message {
@@ -935,6 +960,26 @@ impl Engine {
                     }
                 }
             }
+        }
+    }
+
+    /// The next Duolo doesn't hear of an open form again: its hook event is read only once.
+    fn keep_forms(&self) {
+        for (key, session) in &self.sessions {
+            let form = self.live.forms.get(key).map(|form| {
+                // Partly answered: from the first row on, the rest would answer something else.
+                let manual = form.manual || self.live.typing.contains_key(key);
+                serde_json::to_value(HookForm { manual, ..form.clone() }).unwrap_or_default()
+            });
+            session.keep_note(FORM_NOTE, form.unwrap_or_default());
+        }
+    }
+
+    /// The form an agent left running was asking when the Duolo before went.
+    pub(crate) fn restore_form(&mut self, key: AgentKey) {
+        let kept = self.sessions.get(&key).map(|session| session.kept_note(FORM_NOTE)).unwrap_or_default();
+        if let Ok(form) = serde_json::from_value(kept) {
+            self.live.forms.insert(key, form);
         }
     }
 
@@ -2708,6 +2753,17 @@ impl Engine {
         self.changes.raise();
     }
 
+    /// Like [`Engine::queue_message`], but never given to the process running now, which is about to be replaced.
+    pub(crate) fn queue_for_restart(&mut self, key: AgentKey, message: impl Into<Outgoing>) {
+        let mut message = message.into();
+        self.note_turn(key);
+        if self.surface_of(key) == duolo_core::Surface::Chat {
+            message.delivery.get_or_insert_with(|| self.new_delivery());
+        }
+        self.live.pending.entry(key).or_default().push(message);
+        self.changes.raise();
+    }
+
     /// Like [`Engine::queue_message`], but ahead of messages already waiting (a new session's prompt or resume note).
     /// Duolo's own: not shown to the user as waiting, nor cancelled with theirs.
     pub(crate) fn queue_first(&mut self, key: AgentKey, message: impl Into<Outgoing>) {
@@ -3008,7 +3064,7 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::thread;
 
     use std::sync::Mutex;
@@ -3022,8 +3078,8 @@ mod tests {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// 一个仓库，写代码的 Agent 是 `script`（sh 脚本）。
-    fn engine(script: &str) -> (tempfile::TempDir, Engine, ProjectId) {
+    /// A repository, and `script` (sh) as the writing agent.
+    pub(crate) fn engine(script: &str) -> (tempfile::TempDir, Engine, ProjectId) {
         engine_with(script, "")
     }
 
@@ -6773,6 +6829,43 @@ mod tests {
         engine.stop_agent(key);
         engine.start_agent(key).unwrap();
         wait_screen(&mut engine, key, "args:--resume 5b4c8a2e-0000-4000-8000-000000000001");
+        engine.shutdown();
+    }
+
+    /// The model and level shown for a terminal are its last reply's, also when changed there; a new start has said
+    /// nothing yet.
+    #[test]
+    fn a_terminal_tells_the_model_it_works_with() {
+        let (dir, mut engine, project) = engine_with("cat", "session_id_args = []\n");
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        assert_eq!(engine.model_in_use(key), None);
+        let worktree = engine.state().task(task).unwrap().worktree.display().to_string();
+        let folder: String =
+            worktree.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+        let sessions = dir.path().join("user-home/.claude/projects").join(folder);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let mut record = String::new();
+        for (model, effort) in [("claude-opus-5-5", "medium"), ("claude-opus-5-6", "high")] {
+            record += &format!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"2100-01-01T00:00:00Z\",\"effort\":\"{effort}\",\
+                 \"message\":{{\"model\":\"{model}\",\"content\":[]}}}}\n"
+            );
+            std::fs::write(sessions.join("aaaa-1.jsonl"), &record).unwrap();
+            let want = Some((model.to_string(), Some(effort.to_string())));
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while engine.model_in_use(key) != want {
+                assert!(Instant::now() < deadline, "{:?}", engine.model_in_use(key));
+                engine.poll_events();
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        assert_eq!(engine.chosen_model(key), None, "only told, not chosen for the task");
+        engine.stop_agent(key);
+        assert_eq!(engine.model_in_use(key), None);
+        engine.start_agent(key).unwrap();
+        assert_eq!(engine.model_in_use(key), None);
         engine.shutdown();
     }
 

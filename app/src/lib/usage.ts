@@ -16,6 +16,14 @@ export function spanName(t: Translate, w: Pick<UsageWindow, "minutes">) {
       : t("usage.hoursShort", { n: Math.round(w.minutes / 60) });
 }
 
+/** A window's duration as it fits inside its ball: `5h`, `7d`; only the number when the unit is a longer word (`30 min`). */
+export function ballLabel(span: string) {
+  const tight = span.replace(/\s+/g, "");
+  // Chinese, Japanese and Korean characters are twice as wide as the digits.
+  const width = [...tight].reduce((sum, c) => sum + (c > "\u2e80" ? 2 : 1), 0);
+  return width > 4 ? (tight.match(/\d+/)?.[0] ?? tight) : tight;
+}
+
 /** Compact window label: 5h, 7d, 30m; prefixed with the model name when scoped (`Opus 7d`). */
 export function shortName(t: Translate, w: UsageWindow) {
   const span = spanName(t, w);

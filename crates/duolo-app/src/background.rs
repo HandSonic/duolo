@@ -173,7 +173,7 @@ fn update_tray(app: &AppHandle, tray: &TrayIcon, status: &TrayStatus) -> tauri::
         menu.append(&CheckMenuItem::with_id(app, "pause", label, true, paused, None::<&str>)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(app, "quit", duolo_core::t("tray.quit"), true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "quit", duolo_core::t("menu.quit"), true, None::<&str>)?)?;
     tray.set_menu(Some(menu))?;
     // The macOS menu bar shows how many tasks wait for you next to the icon.
     #[cfg(target_os = "macos")]

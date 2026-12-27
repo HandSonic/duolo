@@ -15,6 +15,6 @@ native = "feedback"
 [[contributes.entries]]
 id = "feedback"
 slot = "sidebar.top"
-icon = "lightbulb"
+icon = "message-square-plus"
 title = "%feedback.title%"
 action = "panel:feedback"

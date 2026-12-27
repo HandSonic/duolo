@@ -73,7 +73,7 @@ beforeEach(async () => {
     const lines = content.split("\n").length;
     const text = { content, firstLine: 1, shownLines: lines, totalLines: lines, truncated: false };
     const md = path.endsWith(".md");
-    return { path, text, preview: md ? "markdown" : null, token: md ? "tok" : null, file: md ? path : null, version: content };
+    return { path, text, preview: md ? "markdown" : null, token: md ? "tok" : null, file: md ? path : null, page: null, version: content };
   });
   vi.spyOn(api, "readDocument").mockImplementation(async (path, place) => {
     const content = disk[full(path, place)];

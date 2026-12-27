@@ -131,6 +131,7 @@ pub trait Ui: Send + Sync {
 /// as other commands do (see [`HostState::changed`]). `host_call` reaches a remote host, which reports its own changes.
 pub const QUIET_COMMANDS: &[&str] = &[
     "diff_stat",
+    "document_version",
     "link_status",
     "link_phones",
     "log",

@@ -175,7 +175,7 @@ duolo serve --web                                                     # Duolo'yu
 
 ## Topluluk
 
-- **Uygulamanın içinde.** Kenar çubuğunun altındaki konuşma balonu düğmesi, Duolo topluluğunu görevlerinizin yanında açar. Hata bildirin, özellik isteyin ve yanıt alın; işinizden ayrılmadan.
+- **Uygulamanın içinde.** Kenar çubuğunun üstündeki kişiler düğmesi, Duolo topluluğunu görevlerinizin yanında açar. Hata bildirin, özellik isteyin ve yanıt alın; işinizden ayrılmadan.
 - **WeChat grubu** (Çince). Yeni sürümleri ilk deneyenlerden olmak ve sırada ne olacağına birlikte karar vermek için kodu WeChat ile taratın. Grup kodu yedi gün geçerlidir; süresi dolduysa bizi uygulama içi toplulukta bulabilirsiniz.
 - **GitHub.** [Issue'lar](https://github.com/OtterMind/duolo/issues) da okunuyor.
 

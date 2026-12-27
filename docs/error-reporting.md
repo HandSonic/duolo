@@ -20,11 +20,12 @@
 |---|---|---|
 | Rust panic | `errors::install` 装的 panic hook，桌面应用、命令行、`duolo serve` 都装 | 源码位置、每一帧的模块名和模块内偏移；panic 信息只有在源码里就是固定字符串时才记 |
 | 界面异常 | `app/src/lib/errorReport.ts`：`error`、`unhandledrejection`、`ErrorBoundary` | 错误类型、堆栈和组件栈里属于 Duolo 自己脚本的位置 |
-| 命令失败 | `app/src/lib/invoke.ts`：界面调用的命令返回错误时；`errors::failed` 用于后台 | 命令名、`UserError` 错误码；内部错误另记类别（`io.NotFound`），不记原文 |
+| 命令失败 | `app/src/lib/invoke.ts`：界面调用的命令返回错误时；`errors::failed` 用于后台 | 命令名、`UserError` 错误码；内部错误另记类别（`io.NotFound`），不记原文；主机没连上（`hostNotConnected`）不算命令失败，不记 |
 | 原生崩溃 | `duolo-app/src/crashes.rs`：下次启动时读系统写的崩溃报告（macOS 的 `.ips`、Windows 的 `Report.wer`） | 信号或异常码、每一帧的模块名和偏移（Windows 只有出错的那一个地址） |
 | 没有正常退出 | `duolo-app/src/uptime.rs` 发现上次没有正常退出，又找不到系统的崩溃报告（Linux 总是这样） | 只有这件事本身；断电、强制退出也算 |
 
-每条记录还带最近 20 个界面命令的名字（`errors::action`），不带参数。
+每条记录还带最近 20 个界面命令的名字（`errors::action`），不带参数；以及系统版本（`system`，如 `15.2`、`10.0.26100`、`ubuntu 22.04`，
+取自 `duolo_core::system`），只收数字和 Linux 发行版的 ID。不收机型：它更容易让人认出是谁。
 
 - 同一个错误一次运行只记一条，一次运行最多 100 条。
 - 抛出的不是 `Error`（命令返回的错误对象、字符串）时不记，只写日志：没有堆栈，内容又不能要。
@@ -51,9 +52,11 @@
 - **发送**（`duolo_host::reports`）：只有桌面应用发。启动 45 秒后第一次，之后每 15 分钟看一次；没有待发的不联网；
   失败后加倍等待，最长 6 小时。同一个错误一天最多发一次，每天最多 20 个，崩溃先于命令失败。
 - **服务端**（`server/src/reports.ts`）：`POST /v1/reports`，有不认识的字段就整个拒绝（格式的样例见 `mobile/contract/reports.json`，
-  桌面、服务端、两个手机端的测试都读它）。不带账号、设备 ID、安装 ID；按地址限流只在内存里；应用、Nginx、APISIX 都不为这些接口记录地址。
+  桌面、服务端、两个手机端的测试都读它）。不带账号、设备 ID、安装 ID；按地址限流只在内存里；应用和 Nginx 不为这些接口记录地址；
+  国内那套的 APISIX 和别的业务共用，它的访问日志仍有 IP、时间和接口路径（不含内容），隐私政策里写明了。
   保留 30 天。
-- **聚合和告警**：同一个错误归为一组（`groupOf`）。没见过的、一小时内突然变多的发到 `REPORTS_WEBHOOK_URL`，同一组一天最多一次；
+- **聚合和告警**：同一个错误归为一组（`groupOf`）。没见过的、一小时内突然变多的发到 `REPORTS_WEBHOOK_URL`（飞书机器人收到卡片，其他收到 `{ text }`，见 `server/src/alert.ts`；
+  带类型、程序、系统和处理器、版本、时间、24 小时内的数量和分布、出错前的操作、代码位置），同一组一天最多一次；
   用户自己能处理的错误（有 `UserError` 错误码的）和“没有正常退出”只计数，不告警。
 - **查看**：`GET /v1/reports/groups` 和 `/v1/reports/groups/<编号>`，带 `REPORTS_ADMIN_TOKEN`。
 - **什么时候不发**（`reports::State`）：用户还没回应过提示（先留在本机）；关掉了；设了 `DO_NOT_TRACK` 或在 CI 里；

@@ -25,6 +25,10 @@ impl Title {
         has_spinner(&self.text) && self.spun_at.is_some_and(|at| at.elapsed() < STALE_SPINNER)
     }
 
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
     fn set(&mut self, text: String) {
         // Only a new frame turns the spinner: a fixed glyph set again on every repaint is not work.
         if has_spinner(&text) && text != self.text {

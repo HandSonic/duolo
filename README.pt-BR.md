@@ -175,7 +175,7 @@ duolo serve --web                                         # usar o Duolo no nave
 
 ## Comunidade
 
-- **No app.** O botão de balão de fala no pé da barra lateral abre a comunidade do Duolo ao lado das suas tarefas. Relate bugs, peça recursos e tire dúvidas ali mesmo, sem sair do trabalho.
+- **No app.** O botão com ícone de pessoas no topo da barra lateral abre a comunidade do Duolo ao lado das suas tarefas. Relate bugs, peça recursos e tire dúvidas ali mesmo, sem sair do trabalho.
 - **Grupo no WeChat** (em chinês). Para testar as novas versões primeiro e decidir o que vem a seguir, escaneie o código com o WeChat. O código do grupo vale sete dias; se este tiver expirado, você nos encontra na comunidade dentro do app.
 - **GitHub.** As [issues](https://github.com/OtterMind/duolo/issues) também são lidas.
 

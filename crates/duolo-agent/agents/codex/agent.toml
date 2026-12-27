@@ -195,4 +195,9 @@ args = ["--model", "{model}"]
 flags = ["-m"]
 effort_args = ["-c", "model_reasoning_effort={effort}"]
 chat_effort = "protocol"
+# `/model` keeps the user's default here.
+settings = "config.toml"
+settings_key = "model"
+project_settings = [".codex/config.toml"]
+resume_keeps_model = true
 strict = true

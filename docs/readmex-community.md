@@ -126,14 +126,14 @@ ReadmeX 已全站开放（`access.required=false`，不要邀请码），匿名�
 ```toml
 [[contributes.entries]]
 id = "community"
-slot = "app.dock"            # 侧边栏底部的按钮；点了在主窗口右侧打开这个窗口，再点收起
-icon = "message-square"
+slot = "app.dock"            # 侧边栏顶部的按钮；点了在主窗口右侧打开这个窗口，再点收起
+icon = "users"
 title = "%community.title%"
 action = "panel:community"
 ```
 
 - 和 `sidebar.footer` 一样只开内置插件的原生窗口（`panel:<native>`），要图标；窗口拿到的是整个应用的上下文（没有项目）。
-- 界面：侧边栏底部的按钮是开关，开着时高亮；主窗口右侧一个可拖宽度的栏，同时只开一个。开关和宽度存在本机（`localStorage`）。
+- 界面：侧边栏顶部的按钮是开关，开着时高亮；主窗口右侧一个可拖宽度的栏，同时只开一个。开关和宽度存在本机（`localStorage`）。
   窗口的 `onDone` 收起面板。插件停用时按钮和面板一起消失。
 - 原来草案里的"插件向界面推送事件""插件后台长连接""系统浏览器登录助手""侧边栏角标"第一版都用不上（轮询、邮箱登录），
   等做到需要它们的功能时再加。

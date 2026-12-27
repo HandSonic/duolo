@@ -2001,6 +2001,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tempfile",
+ "ureq",
  "uuid",
  "which",
  "windows-sys 0.61.2",
@@ -2327,8 +2328,11 @@ dependencies = [
  "duolo-core",
  "libc",
  "portable-pty",
+ "serde",
  "serde_json",
  "tempfile",
+ "uds_windows",
+ "uuid",
  "vt100",
 ]
 

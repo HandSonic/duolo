@@ -7,6 +7,7 @@ mobile/
   contract/          三端共用的样例：wire.json（消息格式）、crypto.json（加密）、behavior.json（列表、时间线、配对链接、语言匹配、Agent 的话怎么分块显示）、
                      localhost.json（打开电脑本机的网页）、terminal.json（手机上的终端）
   terminal/          手机上画终端的网页（xterm.js 和桥接脚本），iOS 和 Android 打包同一份
+                     vendor/ 由 app/scripts/phone-terminal.mjs 生成：转成旧 Android WebView（Chrome 64 起）认得的语法
   ios/DuoloKit/      核心（Swift 包，不依赖界面和第三方库）
   ios/Duolo/         界面（SwiftUI，iOS 17+）；工程由 XcodeGen 从 project.yml 生成
   ios/DuoloPush/     通知扩展：解开加密的推送再显示

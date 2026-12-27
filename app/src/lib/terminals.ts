@@ -445,7 +445,7 @@ function create(ref: AgentRef): Entry {
         if (term.modes.mouseTrackingMode !== "none") e.stopPropagation();
         if (!hovered.valid || hovered.valid()) request(hovered, e, modKey(e) ? "other" : "click");
       } else {
-        void openTaskUrl(ref.task, hovered.url).catch(() => {});
+        void openTaskUrl(ref.task, hovered.url, modKey(e)).catch(() => {});
       }
     },
     true,

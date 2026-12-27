@@ -58,6 +58,7 @@ pub const ALLOWED: &[&str] = &[
     "setup_preview",
     "branches",
     "fetch_branches",
+    "direct_branch",
     "review_bases",
     "discover_repos",
     "folder_repos",
@@ -341,6 +342,11 @@ host_commands! {
         })
     }
 
+    /// The version of a file `view_document` showed as it is now, null when it is gone. `path` is that view's.
+    fn document_version(_host, path: String, worktree: String) -> Option<String> {
+        Ok(Path::new(&worktree).join(path).metadata().ok().filter(|m| m.is_file()).map(|m| version_of(&m)))
+    }
+
     /// A file for the side panel, read only. `path` is taken as an agent wrote it from `cwd`, else from where the
     /// terminal it was printed in is, else from the task's folder; or, with `exact`, as a file's own in that.
     fn view_document(
@@ -409,6 +415,11 @@ fn list_folder_at(path: &Path) -> Result<FolderView> {
     })
 }
 
+fn version_of(meta: &std::fs::Metadata) -> String {
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+    format!("{modified:x}-{:x}", meta.len())
+}
+
 fn document(file: &Path, worktree: &Path, line: Option<usize>) -> std::io::Result<DocumentView> {
     let file = file.canonicalize()?;
     let worktree = worktree.canonicalize().ok();
@@ -419,14 +430,14 @@ fn document(file: &Path, worktree: &Path, line: Option<usize>) -> std::io::Resul
         preview: None,
         token: None,
         file: None,
+        page: None,
         version: String::new(),
     };
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Ok(view);
     }
-    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
-    view.version = format!("{modified:x}-{:x}", meta.len());
+    view.version = version_of(&meta);
     let extension = file.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     let picture = picture_type(&file).is_some();
     if !picture || extension == "svg" {

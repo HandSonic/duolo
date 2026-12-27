@@ -175,7 +175,7 @@ duolo serve --web                                     # use Duolo in a browser, 
 
 ## Community
 
-- **In the app.** The speech-bubble button at the bottom of the sidebar opens Duolo's community beside your tasks. Report bugs, ask for features and get answers there, without leaving your work.
+- **In the app.** The people button at the top of the sidebar opens Duolo's community beside your tasks. Report bugs, ask for features and get answers there, without leaving your work.
 - **WeChat group** (in Chinese). For trying new builds first and deciding what comes next, scan the code with WeChat. A group code lasts seven days; if this one has expired, you'll find us in the in-app community.
 - **GitHub.** [Issues](https://github.com/OtterMind/duolo/issues) are read too.
 

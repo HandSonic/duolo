@@ -17,6 +17,7 @@ import {
   isShellTab,
   keepFile,
   loadSidePanelState,
+  browse,
   openFileTab,
   openTab,
   pickFile,
@@ -30,12 +31,13 @@ import {
   togglePanel,
   toggleTab,
   undockTerminalToSide,
+  useSidePanelOnScreen,
   useSidePanelRequests,
   type SidePanelState,
   type SideTabId,
 } from "../lib/sidePanel";
 import { usePluginActions } from "../lib/usePluginActions";
-import { TASK_VIEWS } from "../plugins/views";
+import { PAGES, TASK_VIEWS } from "../plugins/views";
 import { ContextMenu } from "./ContextMenu";
 import { documentEntries } from "./documentMenu";
 import { ShellPanel, useShellPanel } from "./ShellPanel";
@@ -160,7 +162,7 @@ function TaskBody(props: Props) {
   const panelActions = pluginActions.filter((a) => {
     const p = a.panel;
     if (!p) return false;
-    return !p.native || (TASK_VIEWS.has(p.native) && !!sources[a.id]);
+    return !p.native || (TASK_VIEWS.has(p.native) && !PAGES.has(p.native) && !!sources[a.id]);
   });
 
   const root = useRef<HTMLDivElement>(null);
@@ -237,10 +239,14 @@ function TaskBody(props: Props) {
     [shells, shellPicked, openNewShellTab, setShellPicked, updateSide],
   );
 
+  useSidePanelOnScreen(task.id, useSide);
   useSidePanelRequests(task.id, (req) => {
     if (!useSide) return;
+    if (req.type === "browse") return updateSide((s) => browse(s, req.url));
     if (req.type === "toggle-panel") {
       updateSide(togglePanel);
+    } else if (req.type === "close") {
+      updateSide((s) => (s.open ? { ...s, open: false } : s));
     } else if (req.type === "open") {
       if (req.tab === "changes" && task.inPlace) return;
       if (req.tab === "review" && task.inPlace) return;
@@ -510,13 +516,14 @@ function TaskBody(props: Props) {
             updateSide(dockTerminalToBottom);
           }}
           onPickFile={(path) => updateSide((s) => pickFile(s, path))}
+          onVisited={(visited) => updateSide((s) => ({ ...s, visited }))}
           onKeepFile={(path) => updateSide((s) => keepFile(s, path))}
           onCloseFiles={(path) => updateSide((s) => closeFiles(s, path))}
           onRenameFiles={(from, to) => updateSide((s) => renameFiles(s, from, to))}
           onConfirm={props.onConfirm}
           onCloseTask={onClose}
           onSent={focusTerminal}
-          onNative={(view) => openViewFor(view, task.id)}
+          onNative={(view, keep) => openViewFor(view, task.id, keep)}
           onError={onError}
         />
       )}

@@ -131,7 +131,7 @@ function Link({ href, id, children }: { href: string; id?: string; children: Rea
   }
   const open = (e: MouseEvent) => {
     e.preventDefault();
-    void (task === null ? api.openUrl(url) : openTaskUrl(task, url)).catch(() => {});
+    void (task === null ? api.openUrl(url) : openTaskUrl(task, url, modKey(e.nativeEvent))).catch(() => {});
   };
   return (
     <>

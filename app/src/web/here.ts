@@ -87,7 +87,7 @@ export const HERE: Record<string, (args: Args, call: Call) => unknown> = {
   agent_updates: (): AgentUpdates => ({ enabled: false, latest: {}, dismissed: {}, unreachable: {} }),
   check_updates: (): Updates => ({ duolo: null, duoloFailed: false, agents: {} }),
   background_settings: (): BackgroundSettings => ({ launchAtLogin: false, loginAsked: true, keepAwake: false }),
-  quit_options: (): QuitOptions => ({ live: 0, remembered: null, phones: 0, automations: 0 }),
+  quit_options: (): QuitOptions => ({ live: 0, kept: 0, keeps: false, remembered: null, phones: 0, automations: 0 }),
   offline_summary: (): OfflineSummary => ({ sleep: 0, update: 0, quit: 0, crash: 0 }),
   usage_sharing: (): UsageSharing => ({ on: false, available: false }),
   notification_settings: (): NotificationSettings => ({
@@ -128,7 +128,9 @@ export const ABSENT = new Set([
   "quit", "quit_seen", "request_full_quit", "request_system_permission", "reveal", "send_diagnostics",
   "sent_diagnostics", "sent_error_reports", "set_auto_check_updates", "set_check_agent_updates", "set_error_reports",
   "set_keep_awake", "set_launch_at_login", "set_login_asked", "set_notification_settings",
-  "set_quit_to_background", "set_share_usage", "set_storage_location", "set_agent_location",
+  "set_on_quit", "set_share_usage", "set_storage_location", "set_agent_location",
+  // The side panel's browser: `localhost` there would be the user's own computer, not the server.
+  "refuses_frames",
   // Editing files, the notes page.
   "create_document", "list_notes", "notes_dir", "rename_document", "save_document", "trash_document",
   // Installing an agent and signing in to it: in a shell on the server for now.

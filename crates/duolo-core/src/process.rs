@@ -910,6 +910,57 @@ pub fn new_session() {
     }
 }
 
+/// Starts this program over, in place, as a process responsible for itself: macOS asks for (and remembers) access to
+/// folders, the microphone and the like in the name of the app that started a process, which is no longer there to
+/// answer for one that outlives it. Still this app's program, so what the user allowed Duolo counts. Returns when it
+/// already did, or can't. First thing in the process, before threads.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn answer_for_itself() {
+    use std::os::unix::ffi::OsStringExt;
+    const DONE: &str = "DUOLO_ANSWERS_FOR_ITSELF";
+    if std::env::var_os(DONE).is_some() {
+        return;
+    }
+    let Ok(program) = std::env::current_exe() else { return };
+    let c_string = |s: OsString| std::ffi::CString::new(s.into_vec()).ok();
+    let Some(path) = c_string(program.into_os_string()) else { return };
+    let args: Vec<_> = std::env::args_os().filter_map(c_string).collect();
+    let mut vars: Vec<_> = std::env::vars_os()
+        .filter_map(|(mut name, value)| {
+            name.push("=");
+            name.push(value);
+            c_string(name)
+        })
+        .collect();
+    vars.extend(c_string(format!("{DONE}=1").into()));
+    let pointers = |list: &[std::ffi::CString]| -> Vec<*mut libc::c_char> {
+        list.iter().map(|s| s.as_ptr().cast_mut()).chain(std::iter::once(std::ptr::null_mut())).collect()
+    };
+    let (args, vars) = (pointers(&args), pointers(&vars));
+    // SAFETY: the function is looked up by name and has this signature in every system that has it (Chromium and LLVM
+    // use it the same way); the strings outlive the call, their lists end with a null pointer, and the attributes are
+    // set up before they are used. On success the call doesn't return.
+    unsafe {
+        let disclaim = libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_spawnattrs_setdisclaim".as_ptr());
+        if disclaim.is_null() {
+            return;
+        }
+        let disclaim: unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int =
+            std::mem::transmute(disclaim);
+        let mut attributes: libc::posix_spawnattr_t = std::mem::zeroed();
+        if libc::posix_spawnattr_init(&mut attributes) != 0 {
+            return;
+        }
+        let flags = libc::POSIX_SPAWN_SETEXEC as libc::c_short;
+        if libc::posix_spawnattr_setflags(&mut attributes, flags) == 0 && disclaim(&mut attributes, 1) == 0 {
+            let mut pid = 0;
+            libc::posix_spawn(&mut pid, path.as_ptr(), std::ptr::null(), &attributes, args.as_ptr(), vars.as_ptr());
+        }
+        libc::posix_spawnattr_destroy(&mut attributes);
+    }
+}
+
 /// A command for [`spawn_tied`].
 pub fn tied_command(program: impl AsRef<OsStr>) -> Command {
     #[cfg(unix)]
@@ -936,6 +987,38 @@ pub fn spawn_tied(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     #[cfg(windows)]
     tree.end_with_us();
     Ok((child, tree))
+}
+
+/// Programs started from now on don't get this process's own stdin, stdout and stderr on top of those they are given:
+/// whoever reads what this one prints would wait for them to end, too. `Stdio::inherit` still works, with copies.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn keep_std_handles() {
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: only changes a flag of a handle this process has; one that isn't there is refused.
+        unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+/// Starts `cmd` (from [`command`]) to go on after this process, whatever this one was started by: on Windows that may
+/// have put it in a job object, which ends all in it. Elsewhere the program sees to that itself ([`new_session`]).
+pub fn spawn_apart(cmd: &mut Command) -> io::Result<Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+        keep_std_handles();
+        // Not CREATE_NEW_PROCESS_GROUP as well: that has Ctrl+C ignored, by all the program starts too.
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        match cmd.spawn() {
+            // The job doesn't let go of anything.
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => cmd.creation_flags(CREATE_NO_WINDOW),
+            started => return started,
+        };
+    }
+    cmd.spawn()
 }
 
 /// Runs `cmd` and what it starts, reading its stdout and stderr; past `timeout` all of it is ended and the

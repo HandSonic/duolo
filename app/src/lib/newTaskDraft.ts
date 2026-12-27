@@ -6,11 +6,11 @@ import { QUICK } from "./quick";
 
 /** An empty prompt does not make a task with pinned launch settings interchangeable with a fresh one. */
 export function reusableTask(project: Project | undefined, prompt: string, opts: NewTaskOptions, worktree?: boolean | null) {
-  if (!project || prompt || opts.images?.length || opts.issue || opts.base || opts.branch ||
+  if (!project || prompt || opts.images?.length || opts.issue || opts.base || opts.branch || opts.onBase ||
       opts.model || opts.account != null || opts.permission || opts.dir || opts.repos?.length) return;
   const norm = (path: string) => path.replace(/\\/g, "/");
   return project.tasks.find((task) => {
-    if (!task.untitled || task.model || task.modelControls?.effort || task.account != null || task.permission || task.checkouts?.length) return false;
+    if (!task.untitled || task.existingBranch || task.model || task.modelControls?.effort || task.account != null || task.permission || task.checkouts?.length) return false;
     // With a repository chosen, a blank task made the other way round (the worktree switch) is not what a new task
     // would be now.
     if (opts.repo && worktree != null && task.inPlace === worktree) return false;

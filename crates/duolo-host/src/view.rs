@@ -117,9 +117,13 @@ pub enum DesktopPrompt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuitOptionsView {
-    /// `true`: run in the background; `false`: stop everything and quit; `null`: ask.
-    pub remembered: Option<bool>,
+    /// `null`: ask.
+    pub remembered: Option<duolo_core::OnQuit>,
     pub live: usize,
+    /// How many of those go on when Duolo quits without stopping them.
+    pub kept: usize,
+    /// Agents in terminals can go on without Duolo on this computer.
+    pub keeps: bool,
     /// Paired phones: they lose this computer when Duolo quits.
     pub phones: usize,
     /// Automations that are on: they only run while Duolo runs.
@@ -127,9 +131,9 @@ pub struct QuitOptionsView {
 }
 
 impl QuitOptionsView {
-    /// Apply the saved stop choice identically to a window or tray full quit.
+    /// Apply the saved choice identically to a window or tray full quit.
     pub fn confirm_full_quit(&self) -> bool {
-        self.live > 0 && self.remembered != Some(false)
+        self.live > 0 && !matches!(self.remembered, Some(duolo_core::OnQuit::Leave | duolo_core::OnQuit::Stop))
     }
 
     pub fn needs_dialog(&self) -> bool {
@@ -251,6 +255,8 @@ pub struct TaskView {
     pub permission: Option<Permission>,
     /// 直接在项目文件夹里运行（没有用 git）：没有分支，看改动、审阅、合并、分出新任务都用不了。
     pub in_place: bool,
+    /// It works right on a branch that was there before it, see `Task::existing_branch`.
+    pub existing_branch: bool,
     /// How many resources of each plugin the task may use (plugin id → count), for the toolbar's `task.grants`.
     pub grants: BTreeMap<String, usize>,
     /// 最近一次记下的改动统计（事件摘要里的，不现跑 git）；还没改过时为 null。侧边栏每行的第二行用。
@@ -290,6 +296,11 @@ pub struct ModelControlsView {
     pub effort: Option<String>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
+    /// What the running agent really works with, as it says itself: the model's full id, and the level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_in_use: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_in_use: Option<String>,
 }
 
 /// An agent started without the model chosen for its task: the event's number (closing the note remembers it), the
@@ -1492,6 +1503,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
     let model = selected.filter(|m| !m.id.is_empty()).map(|m| m.id.clone());
     let model_controls = writer.and_then(|a| {
         let key = task.key(a.id);
+        let (model_in_use, effort_in_use) = engine.model_in_use(key).map_or((None, None), |(m, e)| (Some(m), e));
         let chat = engine.surface_of(key) == Surface::Chat;
         let plugin = engine.agents().get(&a.kind).ok()?;
         if !chat && !plugin.picks_model() {
@@ -1502,6 +1514,8 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
         Some(ModelControlsView {
             default_model,
             default_effort,
+            model_in_use,
+            effort_in_use,
             supports_effort: plugin.picks_effort(chat),
             live,
             // The account whose models apply: the running chat's, else the one it starts with next. Without one
@@ -1565,6 +1579,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
         issue: task.issue.as_ref().map(Into::into),
         permission: task.permission,
         in_place: task.in_place,
+        existing_branch: task.existing_branch,
         plan: task.plan,
         diff: digest.diff.map(|(files, insertions, deletions)| DiffView { files, insertions, deletions }),
         last: digest.last,
@@ -2060,6 +2075,8 @@ pub struct DocumentView {
     /// Where the preview protocol serves the file: `/<token>/<file>`, and files next to it alike.
     pub token: Option<String>,
     pub file: Option<String>,
+    /// The address of an HTML page with its scripts running; None when it can only be shown without.
+    pub page: Option<String>,
     /// Changes when the file does.
     pub version: String,
 }
@@ -2080,6 +2097,7 @@ pub struct DocumentText {
 pub struct EditView {
     pub content: String,
     pub version: String,
+    pub format: String,
 }
 
 /// One of the user's notes (see `duolo_engine::ops::Note`).

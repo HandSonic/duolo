@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use duolo_core::{AgentKey, AgentKind, Command, CommandResult, Image, TaskEvent, TaskId};
-use duolo_core::{Permission, Settings, Surface, TaskToolbar, UserError};
+use duolo_core::{OnQuit, Permission, Settings, Surface, TaskToolbar, UserError};
 use duolo_engine::check_environment;
 use duolo_plugin_api::protocol::{task_source, SourceDraft};
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -168,11 +168,12 @@ pub async fn create_task(
     dir: Option<String>,
     repos: Option<Vec<String>>,
     bases: Option<std::collections::BTreeMap<String, String>>,
+    on_base: Option<bool>,
 ) -> Res<u64> {
     blocking(app, move |state| {
         host::create_task(
             state, project, prompt, repo, base, branch, writer, reviewer, surface, issue, permission, images, account,
-            model, dir, repos, bases,
+            model, dir, repos, bases, on_base,
         )
     })
     .await
@@ -775,6 +776,11 @@ pub async fn branches(app: AppHandle, repo: String) -> Res<Vec<host::BranchView>
 #[tauri::command]
 pub async fn review_bases(app: AppHandle, repo: String) -> Res<Vec<view::ReviewBase>> {
     blocking(app, move |state| host::review_bases(&state.host, repo)).await
+}
+
+#[tauri::command]
+pub async fn direct_branch(app: AppHandle, repo: String, base: Option<String>) -> Res<host::DirectBranchView> {
+    blocking(app, move |state| host::direct_branch(&state.host, repo, base)).await
 }
 
 #[tauri::command]
@@ -1517,6 +1523,18 @@ async fn on_document<T: Send + 'static>(
     blocking(app, move |_| work(distro.as_deref())).await
 }
 
+/// The version of a file `view_document` showed as it is now, null when it is gone: asked again and again while the
+/// file is open, to show what something else wrote.
+#[tauri::command]
+pub async fn document_version(
+    app: AppHandle,
+    path: String,
+    worktree: String,
+    host: Option<String>,
+) -> Res<Option<String>> {
+    on_document(app, host, move |distro| Ok(crate::documents::version(&path, &worktree, distro))).await
+}
+
 /// The whole of a file `view_document` showed, to edit it; null when it can only be shown. Paths here are a
 /// `DocumentView`'s or from the file tree.
 #[tauri::command]
@@ -1529,7 +1547,8 @@ pub async fn read_document(
     on_document(app, host, move |distro| crate::documents::read(&path, &worktree, distro)).await
 }
 
-/// Saves an edited file; its version now. `version` is the one that was edited, null to write over any other.
+/// Saves an edited file; its version now. `version` is the one that was edited, null to write over any other; `format`
+/// the one it had, to make it again.
 #[tauri::command]
 pub async fn save_document(
     app: AppHandle,
@@ -1538,9 +1557,12 @@ pub async fn save_document(
     host: Option<String>,
     content: String,
     version: Option<String>,
+    format: Option<String>,
 ) -> Res<String> {
-    on_document(app, host, move |distro| crate::documents::save(&path, &worktree, distro, &content, version.as_deref()))
-        .await
+    on_document(app, host, move |distro| {
+        crate::documents::save(&path, &worktree, distro, &content, version.as_deref(), format.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1741,6 +1763,13 @@ fn link_error(err: anyhow::Error) -> anyhow::Error {
 #[tauri::command]
 pub fn open_url(url: String) -> Res<()> {
     Ok(crate::platform::open_url(&url)?)
+}
+
+/// Whether the site can't be shown in the side panel; fails when nothing answers there.
+#[tauri::command]
+pub async fn refuses_frames(url: String) -> Res<bool> {
+    let asked = tauri::async_runtime::spawn_blocking(move || crate::pages::refuses_frames(&url));
+    Ok(asked.await.map_err(anyhow::Error::from)??)
 }
 
 /// Opens the desktop app that shares an agent's account (its plugin's `[account].apps`), to ask its AI for help.
@@ -2130,45 +2159,48 @@ pub fn quit_options(app: AppHandle, state: State<'_, AppState>, show_dialog: Opt
 }
 
 pub(crate) fn current_quit_options(state: &AppState) -> view::QuitOptionsView {
-    let (paths, live, automations) = {
+    let (paths, live, kept, keeps, automations) = {
         let mut engine = state.engine();
         (
             engine.paths().clone(),
             // The hosts' too: quitting ends their `duolo serve` (docs/design/wsl-host.md), but not a server's.
             engine.live_agent_count() + state.remote.live_agents(),
+            engine.kept_agent_count(),
+            engine.keeps_agents(),
             engine.state().automations.iter().filter(|a| a.enabled).count(),
         )
     };
-    let remembered = Settings::load(&paths.settings_file()).unwrap_or_default().quit_to_background;
+    let remembered = Settings::load(&paths.settings_file()).unwrap_or_default().on_quit();
     let phones = state.link.get().map_or(0, |(link, _)| link.phones().len());
-    view::QuitOptionsView { remembered, live, phones, automations }
+    view::QuitOptionsView { remembered, live, kept, keeps, phones, automations }
 }
 
 /// Keeps Duolo running in the background instead of quitting; `remember` makes it the answer from now on.
 #[tauri::command]
 pub fn go_background(app: AppHandle, remember: bool) -> Res<()> {
     if remember {
-        remember_quit_choice(&app, true)?;
+        set_on_quit(app.clone(), Some(OnQuit::Background))?;
     }
     crate::background::enter(&app);
     Ok(())
 }
 
-/// Stops every agent and quits; `remember` makes it the answer from now on.
+/// Quits; `stop`: every agent stops first, otherwise those that can go on do. `remember` makes it the answer from now
+/// on.
 #[tauri::command]
-pub fn quit(app: AppHandle, remember: Option<bool>) -> Res<()> {
+pub fn quit(app: AppHandle, stop: bool, remember: Option<bool>) -> Res<()> {
     if remember == Some(true) {
-        remember_quit_choice(&app, false)?;
+        set_on_quit(app.clone(), Some(if stop { OnQuit::Stop } else { OnQuit::Leave }))?;
     }
-    crate::quit_now(&app);
+    crate::quit_now(&app, stop);
     Ok(())
 }
 
 /// What quitting does from now on: `None` asks each time again (Settings → General).
 #[tauri::command]
-pub fn set_quit_to_background(app: AppHandle, background: Option<bool>) -> Res<()> {
+pub fn set_on_quit(app: AppHandle, choice: Option<OnQuit>) -> Res<()> {
     let path = app.state::<AppState>().paths().settings_file();
-    Ok(Settings::update(&path, |s| s.quit_to_background = background)?)
+    Ok(Settings::update(&path, |s| s.set_on_quit(choice))?)
 }
 
 /// Starting at login and staying awake (Settings → General).
@@ -2235,11 +2267,6 @@ pub fn set_share_usage(app: AppHandle, on: bool) -> Res<()> {
 pub fn offline_summary(state: State<'_, AppState>) -> crate::uptime::OfflineSummary {
     let root = state.paths().root().to_path_buf();
     crate::uptime::summary(&root)
-}
-
-fn remember_quit_choice(app: &AppHandle, background: bool) -> anyhow::Result<()> {
-    let path = app.state::<AppState>().paths().settings_file();
-    Settings::update(&path, |s| s.quit_to_background = Some(background))
 }
 
 /// 一种 Agent 的账号和各自的登录状态（每个账号查一次，同时查）。

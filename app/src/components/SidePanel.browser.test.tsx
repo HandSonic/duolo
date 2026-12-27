@@ -47,7 +47,7 @@ const changes = {
 const source = (path: string, content: string, more: Partial<DocumentView> = {}): DocumentView => {
   const lines = content.split("\n").length;
   const text = { content, firstLine: 1, shownLines: lines, totalLines: lines, truncated: false };
-  return { path, text, preview: null, token: null, file: null, version: "1", ...more };
+  return { path, text, preview: null, token: null, file: null, page: null, version: "1", ...more };
 };
 
 let root: Root;
@@ -170,7 +170,7 @@ it("previews Markdown with its images, links and HTML, and switches to the sourc
   unbind();
 });
 
-it("previews pages in a frame without scripts, images as images, and offers other apps for the rest", async () => {
+it("previews pages with or without scripts, images as images, and offers other apps for the rest", async () => {
   const html = source("page.html", "<h1>Hi</h1><script src=x></script>", { preview: "html", token: "tok", file: "page.html" });
   vi.mocked(api.viewDocument).mockResolvedValue(html);
   const open = vi.spyOn(api, "openDocument").mockResolvedValue(undefined);
@@ -182,13 +182,21 @@ it("previews pages in a frame without scripts, images as images, and offers othe
   expect(frame.src).toContain("/tok/page.html?v=1-0");
   expect(host.querySelector(".files-note")?.textContent).toContain("Scripts don't run");
 
+  // Served from an origin of its own, it runs them.
+  vi.mocked(api.viewDocument).mockResolvedValue({ ...html, page: "http://127.0.0.1:1/tok/page.html" });
+  await act(async () => root.render(<FilesPanel task={task} stamp="2" file={{ path: "page.html", opened: 2 }} onError={() => {}} />));
+  const running = host.querySelector("iframe")!;
+  expect(running.srcdoc).toContain('src="http://127.0.0.1:1/tok/page.html?v=1-0"');
+  expect(running.getAttribute("sandbox")).toContain("allow-scripts");
+  expect(host.querySelector(".files-note")).toBeNull();
+
   vi.mocked(api.viewDocument).mockResolvedValue({ ...html, path: "a.png", text: null, preview: "image", file: "a.png" });
-  await show("a.png", 2);
+  await show("a.png", 3);
   expect(host.querySelector<HTMLImageElement>(".files-image img")?.src).toContain("/tok/a.png");
   expect(host.querySelector('button[aria-label="Source"]')).toBeNull();
 
   vi.mocked(api.viewDocument).mockResolvedValue({ ...html, path: "a.pdf", text: null, preview: null, token: null, file: null });
-  await show("a.pdf", 3);
+  await show("a.pdf", 4);
   await act(async () => host.querySelector<HTMLButtonElement>(".files-empty .btn")!.click());
   expect(open).toHaveBeenCalledWith("a.pdf", task);
 });
@@ -258,6 +266,7 @@ it("renders empty launcher when no tabs are open, opens tabs via launcher/+ menu
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />
@@ -330,6 +339,7 @@ it("FilesPanel right-click menu attaches context / reveals / opens terminal, and
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />
@@ -425,6 +435,7 @@ it("opens the + add-tab menu outside scrollable .sp-tabs and opens a tab from it
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />
@@ -578,6 +589,7 @@ it("hides git-only tabs and browses files without calling taskChanges for in-pla
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />
@@ -665,6 +677,7 @@ it("renders shortcut badges on plugin empty-state items only when defined and ke
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />

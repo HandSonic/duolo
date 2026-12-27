@@ -7,6 +7,7 @@
 
 mod detect;
 mod folder;
+pub mod holder;
 mod session;
 mod status;
 mod title;
