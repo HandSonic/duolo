@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { AtSign, Check, ChevronsUpDown, Database, History, Plus, Search, Settings2, SquareTerminal, Star, Table2 } from "lucide-react";
+import { Check, ChevronsUpDown, Database, History, Plus, Search, Settings2, Sparkles, SquareTerminal, Star, Table2, X } from "lucide-react";
 import { errorMessage, useT } from "../../i18n";
+import { composing } from "../../lib/platform";
 import { Popover } from "../../ui";
 import type { DatabaseLibraryEntry } from "./api";
 import type { Catalog } from "./catalog";
@@ -11,8 +12,8 @@ export function Dot({ ok }: { ok?: boolean | null }) {
   return <span className={`db-dot${ok === true ? " is-ok" : ok === false ? " is-bad" : ""}`} title={ok === true ? t("db.statusOk") : ok === false ? t("db.statusFailed") : undefined} />;
 }
 
-/** The connection in use and what is in it: saved queries and tables. */
-export function Tree({ connections, linked, connection, catalog, saved, current, onConnection, onAdd, onTable, onSql, onNew, onHistory, onSettings, onReference }: {
+/** The connection in use, what can be done with it, and what is in it: saved queries and tables. */
+export function Tree({ connections, linked, connection, catalog, saved, current, onConnection, onAdd, onTable, onSql, onNew, onHistory, onSettings, onAsk }: {
   connections: DatabaseLibraryEntry[];
   /** Those of the project in view, listed first. */
   linked: string[];
@@ -27,10 +28,12 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
   onNew(): void;
   onHistory(): void;
   onSettings(): void;
-  onReference?(table: TableName, at: HTMLElement): void;
+  /** Asks an agent about a table. None where no agent could be. */
+  onAsk?(table: TableName, at: HTMLElement): void;
 }) {
   const t = useT();
   const [choosing, setChoosing] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [filter, setFilter] = useState("");
   const [tables, setTables] = useState<TableName[] | null>(null);
   const [more, setMore] = useState(false);
@@ -53,6 +56,7 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
     setTables(null);
     setError("");
     setFilter("");
+    setSearching(false);
     void load("", 0);
     return () => void ticket.current++;
   }, [catalog]);
@@ -60,11 +64,27 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
   again.current = () => void load(filter.trim(), 0);
   useEffect(() => catalog?.watch(() => again.current()), [catalog]);
   const search = useRef<number>();
+  const input = useRef<HTMLInputElement>(null);
   useEffect(() => () => clearTimeout(search.current), []);
+  useEffect(() => {
+    if (searching) input.current?.focus();
+  }, [searching]);
   const find = (text: string) => {
     setFilter(text);
     clearTimeout(search.current);
     search.current = window.setTimeout(() => void load(text.trim(), 0), text ? 180 : 0);
+  };
+  const closeSearch = () => {
+    setSearching(false);
+    if (filter) find("");
+  };
+  /** Enter opens the first match, also before the list caught up with what was typed. */
+  const openFirst = async () => {
+    const found = await catalog?.page(filter.trim(), 0).catch(() => null);
+    if (found?.tables[0]) onTable(found.tables[0], false);
+    else if (queries[0]) onSql(queries[0]);
+    else return;
+    closeSearch();
   };
   const first = connections.filter((c) => linked.includes(c.id));
   const others = connections.filter((c) => !linked.includes(c.id));
@@ -78,6 +98,9 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
   );
   const needle = filter.trim().toLowerCase();
   const queries = saved.filter((sql) => sql.toLowerCase().includes(needle));
+  const tool = (label: "db.filterTables" | "db.newQuery" | "db.history" | "db.settings", Icon: typeof Search, run: () => void) => (
+    <button className="side-tool" disabled={!connection} title={t(label)} aria-label={t(label)} onClick={run}><Icon size={16} strokeWidth={1.75} /></button>
+  );
   return (
     <nav className="db-tree" aria-label={t("db.connections")}>
       <div className="db-anchor">
@@ -101,10 +124,40 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
           </Popover>
         )}
       </div>
-      <label className="db-find">
-        <Search size={12} strokeWidth={2} />
-        <input value={filter} placeholder={t("db.filterTables")} aria-label={t("db.filterTables")} spellCheck={false} onChange={(e) => find(e.target.value)} />
-      </label>
+      <div className="db-side-tools">
+        {searching ? (
+          <label className="search-box">
+            <Search size={14} strokeWidth={1.75} />
+            <input
+              ref={input}
+              value={filter}
+              placeholder={t("db.filterTables")}
+              aria-label={t("db.filterTables")}
+              spellCheck={false}
+              onChange={(e) => find(e.target.value)}
+              onBlur={(e) => !e.currentTarget.value && setSearching(false)}
+              onKeyDown={(e) => {
+                if (composing(e.nativeEvent)) return;
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  closeSearch();
+                } else if (e.key === "Enter" && needle) {
+                  e.preventDefault();
+                  void openFirst();
+                }
+              }}
+            />
+            <button type="button" className="icon-btn search-close" title={t("history.clear")} aria-label={t("history.clear")} onMouseDown={(e) => e.preventDefault()} onClick={closeSearch}><X size={13} /></button>
+          </label>
+        ) : (
+          <>
+            {tool("db.filterTables", Search, () => setSearching(true))}
+            {tool("db.newQuery", SquareTerminal, onNew)}
+            {tool("db.history", History, onHistory)}
+            {tool("db.settings", Settings2, onSettings)}
+          </>
+        )}
+      </div>
       <div className="db-list">
         {queries.length > 0 && <div className="db-cap">{t("db.savedQueries")}</div>}
         {queries.map((sql) => (
@@ -115,7 +168,8 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
             </button>
           </div>
         ))}
-        {connection && <div className="db-cap">{t("db.tables")}</div>}
+        {connection && !(needle && tables && !tables.length) && <div className="db-cap">{t("db.tables")}</div>}
+        {needle && tables?.length === 0 && !queries.length && <small className="db-hint">{t("db.noTables")}</small>}
         {error && <p role="alert" className="db-hint is-bad">{error}</p>}
         {connection && !tables && !error && <small className="db-hint">{t("common.pleaseWait")}</small>}
         {tables?.map((table) => {
@@ -129,9 +183,9 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
                   {table.table}
                 </span>
               </button>
-              {onReference && (
-                <button className="icon-btn" title={t("context.add")} aria-label={t("context.add")} onClick={(e) => onReference(table, e.currentTarget)}>
-                  <AtSign size={12} />
+              {onAsk && (
+                <button className="icon-btn" title={t("db.askAgent")} aria-label={t("db.askAgent")} onClick={(e) => onAsk(table, e.currentTarget)}>
+                  <Sparkles size={12} />
                 </button>
               )}
             </div>
@@ -139,12 +193,6 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
         })}
         {more && <button className="link-btn db-more" onClick={() => void load(filter.trim(), tables?.length ?? 0)}>{t("common.more")}</button>}
       </div>
-      <footer className="db-foot">
-        <button className="icon-btn" disabled={!connection} title={t("db.newQuery")} aria-label={t("db.newQuery")} onClick={onNew}><SquareTerminal size={14} strokeWidth={1.75} /></button>
-        <button className="icon-btn" disabled={!connection} title={t("db.history")} aria-label={t("db.history")} onClick={onHistory}><History size={14} strokeWidth={1.75} /></button>
-        <span className="grow" />
-        <button className="icon-btn" disabled={!connection} title={t("db.settings")} aria-label={t("db.settings")} onClick={onSettings}><Settings2 size={14} strokeWidth={1.75} /></button>
-      </footer>
     </nav>
   );
 }

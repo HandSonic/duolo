@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AtSign, BarChart3, Copy, Download, Table2 } from "lucide-react";
+import { AtSign, BarChart3, Copy, Download, Rows4, Table2 } from "lucide-react";
 import { errorMessage, useT } from "../../i18n";
 import type { DatabaseConnection, DatabaseResult } from "./api";
 import { csv, measures, sample, time, type Report } from "./analysis";
@@ -14,12 +14,14 @@ export function gridRows(result: DatabaseResult, first: number): GridRow[] {
 }
 
 /** What a statement returned: a table, or bars when it has a number in every row, with what can be done with them. */
-export function ResultView({ connection, report, onChange, onReference, exportCsv, live }: {
+export function ResultView({ connection, report, onChange, onReference, onKeep, exportCsv, live }: {
   connection: DatabaseConnection;
   report: Report;
   onChange(report: Report): void;
   /** Hands the chosen rows, or all, to an agent. None when no agent can take them. */
   onReference?(report: Report, at: HTMLElement): void;
+  /** Puts it on the conversation's analysis page. */
+  onKeep?(report: Report): void;
   exportCsv(data: string): Promise<void>;
   /** An agent's: says when it was read. */
   live?: boolean;
@@ -112,6 +114,11 @@ export function ResultView({ connection, report, onChange, onReference, exportCs
               onClick={() => void exportCsv(csv(result, selected)).catch((e) => setError(errorMessage(t, e)))}>
               <Download size={14} strokeWidth={1.75} />
             </button>
+            {onKeep && (
+              <button className="icon-btn" title={t("db.addToAnalysis")} aria-label={t("db.addToAnalysis")} onClick={() => onKeep(report)}>
+                <Rows4 size={14} strokeWidth={1.75} />
+              </button>
+            )}
             {onReference && some > 0 && (
               <button className="btn small" onClick={(e) => onReference(report, e.currentTarget)}>
                 <AtSign size={12} />

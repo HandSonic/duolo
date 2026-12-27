@@ -466,6 +466,8 @@ order = 50                    # 可选
 - **页面**：`index.tsx` 还可以导出 `pages`（`PluginPageProps`，`app/src/ui/context.ts`）。页面不是弹窗：从侧边栏顶部或项目菜单打开时占满主区域，
   从任务打开时和任务左右分屏，中间的线可以拖。宿主（`components/PluginPage.tsx`）管位置、宽度和切换，页面只看 `beside`、`task`；
   左上角的元素带 `page-top` 类，侧边栏收起时给窗口按钮让位。一个名字只能是窗口或页面之一。
+  在任务旁边时还可以收成 44px 的一条（`folded`、`onFold`，⌘⌥B 或把分隔线拖到头），页面自己画收起的样子，不卸载，展开后原样。
+  页面用 `onAsk(PageAsk)` 给 Agent 发消息：新建任务或接着已有的任务，`prepare` 在消息送到之前运行，插件在这里授权；没发出去返回 `false`，页面保留用户写的内容。
 - **后台循环 panic 后自动重来**：给插件分发事件的循环（`host.rs` 的 `pump`）和刷新界面的循环用 `duolo_core::keep::running` 启动，
   panic 后隔 1、2、4……最多 30 秒从头开始。
 - **一个插件出错不影响 Duolo**：每个插件的界面在第一次渲染前各自加载（`loadPluginUi`），加载失败的写日志、跳过；画的时候都包着

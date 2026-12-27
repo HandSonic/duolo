@@ -4,14 +4,20 @@ import { EditorView } from "@codemirror/view";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Project } from "../../lib/api";
 import { isMac } from "../../lib/platform";
-import type { PanelContext, PluginPageProps } from "../../ui";
-import type { DatabaseLibraryEntry, DatabaseOperation, DatabaseRecord } from "./api";
+import type { PageAsk, PanelContext, PluginPageProps } from "../../ui";
+import type { DatabaseActivity, DatabaseLibraryEntry, DatabaseOperation, DatabaseRecord } from "./api";
+import { forgetDraft } from "./AskBar";
+import { tell } from "./desk";
 import { forget } from "./docs";
 import { Workspace } from "./Workspace";
 import "../../styles.css";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-beforeEach(forget);
+beforeEach(() => {
+  forget();
+  forgetDraft();
+  tell({ failed: {}, wanted: null, chats: [] });
+});
 
 const sqlite = (path: string) => ({ kind: "sqlite" as const, path });
 const postgres = { kind: "postgres" as const, host: "localhost", port: 5432, database: "shop", user: "app", tls: false };
@@ -23,7 +29,7 @@ const entry = (id: string, name: string, more: Partial<DatabaseLibraryEntry> = {
 const answer = (columns: string[], rows: (string | null)[][], more = {}) => ({ columns, rows, affected: null, truncated: false, elapsedMs: 1, ...more });
 
 /** The page over a library the test changes, with each command it got. */
-async function open(options: { library: DatabaseLibraryEntry[]; project?: Project; history?: Partial<DatabaseRecord>[]; run?(op: DatabaseOperation): unknown }) {
+async function open(options: { library: DatabaseLibraryEntry[]; project?: Project; history?: Partial<DatabaseRecord>[]; activity?: DatabaseActivity; resolved?: unknown; run?(op: DatabaseOperation): unknown }) {
   const box = document.body.appendChild(document.createElement("div"));
   box.style.cssText = "width: 1100px; height: 700px; display: flex;";
   const root = createRoot(box);
@@ -39,6 +45,18 @@ async function open(options: { library: DatabaseLibraryEntry[]; project?: Projec
     if (name === "drivers") return [driver("sqlite"), driver("postgres", 5432)];
     if (name === "grants" || name === "detect") return [];
     if (name === "history") return options.history ?? [];
+    if (name === "list") return library.map((c) => [c, "ask"]);
+    if (name === "activity") return options.activity ?? { records: [], pending: null, proposals: [] };
+    if (name === "settle") {
+      options.activity!.proposals = options.activity!.proposals!.filter((p) => p.id !== args.id);
+      return null;
+    }
+    if (name === "resolve") {
+      options.activity!.pending = null;
+      if (options.resolved === undefined) throw new Error("refused");
+      return options.resolved;
+    }
+    if (name === "link" || name === "grant") return null;
     if (name === "test") return { version: "16", tables: 1, elapsedMs: 1, superuser: true };
     if (name === "setSavedQuery") return void (args.saved ? queries.add(args.sql as string) : queries.delete(args.sql as string));
     if (name === "add") {
@@ -58,10 +76,11 @@ async function open(options: { library: DatabaseLibraryEntry[]; project?: Projec
     }
     throw new Error(name);
   });
-  const ctx = { command, call: async () => ({ value: [...queries] }) } as unknown as PanelContext;
+  const told: string[] = [];
+  const ctx = { command, call: async (method: string, params: { text: string }) => (method === "message/send" ? void told.push(params.text) : { value: [...queries] }) } as unknown as PanelContext;
   const props: PluginPageProps = {
-    ctx, project: options.project, projects: [shop, blog], task: null, beside: false, activityRevision: 0, opened: 1,
-    exportCsv: async () => {}, onReference: () => {}, onExpand: () => {}, onClose: () => {},
+    ctx, project: options.project, projects: [shop, blog], task: null, beside: false, folded: false, activityRevision: 0, opened: 1,
+    exportCsv: async () => {}, onReference: () => {}, onAsk: async () => true, onFocusTask: () => {}, onExpand: () => {}, onFold: () => {}, onClose: () => {},
   };
   const settle = (ms = 30) => act(async () => new Promise((done) => setTimeout(done, ms)));
   const render = async (more: Partial<PluginPageProps> = {}) => {
@@ -76,7 +95,7 @@ async function open(options: { library: DatabaseLibraryEntry[]; project?: Projec
   };
   const button = (label: string) => all("button").find((b) => !b.closest("[hidden]") && (b.getAttribute("aria-label") ?? b.textContent) === label)!;
   return {
-    box, calls, render, settle, all, click, button,
+    box, calls, told, render, settle, all, click, button,
     press: (label: string) => click(button(label)),
     /** Statements run, without those reading what tables there are. */
     ran: () => calls.filter(([name]) => name === "run").map(([, a]) => a.operation as DatabaseOperation).filter((op) => op.action !== "schema"),
@@ -474,4 +493,236 @@ it("scrolls to the last of many projects", async () => {
   } finally {
     await w.close();
   }
+});
+
+it("asks a new conversation from the start, allowing only what the question shows and only once it is sent", async () => {
+  const w = await open({ library: [entry("a", "A", { projects: ["shop"] })] });
+  const asked: PageAsk[] = [];
+  await w.render({ onAsk: async (message) => { asked.push(message); return true; } });
+  expect(w.box.querySelector(".db-hero h2")!.textContent).toBe("What do you want to know from A?");
+  await w.click(w.box.querySelector<HTMLElement>(".db-ask-more .db-chip")!);
+  await w.click(w.all(".db-hero .db-level")[1]);
+  await w.click(w.all(".db-tries button")[0]);
+  expect(asked, "a suggestion is written for the user to send").toEqual([]);
+  await w.press("Send");
+  expect(asked[0]).toMatchObject({ text: "What data is in here? Give me an overview", to: { project: null }, refs: [{ kind: "connection", data: { connection: "a" } }] });
+  expect(w.calls.some(([name]) => name === "grant" || name === "link")).toBe(false);
+  await asked[0].prepare!("home", 3);
+  expect(w.calls.filter(([name]) => name === "grant" || name === "link").map(([, a]) => a)).toEqual([{ project: "home", id: "a" }, { project: "home", task: 3, id: "a", access: "ask" }]);
+  await w.close();
+});
+
+it("asks about the table in view, unless it is taken out", async () => {
+  const w = await open({ library: [entry("a", "A")] });
+  const asked: PageAsk[] = [];
+  await w.render({ onAsk: async (message) => { asked.push(message); return true; } });
+  await w.click(w.all(".db-item.is-table button")[0]);
+  const line = w.box.querySelector<HTMLTextAreaElement>(".db-ask textarea")!;
+  const send = async (text: string) => {
+    await act(async () => type(line, text));
+    await act(async () => void line.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await w.settle();
+  };
+  await send("Why?");
+  expect(asked[0].refs).toMatchObject([{ kind: "table", data: { table: "items" } }]);
+  expect(line.value).toBe("");
+  await act(async () => line.focus());
+  await w.click(w.box.querySelector<HTMLElement>(".db-ask .db-chip:not(.is-button) button")!);
+  await send("And now?");
+  expect(asked[1].refs).toMatchObject([{ kind: "connection" }]);
+  await send("Once more");
+  expect(asked[2].refs, "taken out of one question only").toMatchObject([{ kind: "table", data: { table: "items" } }]);
+  await w.close();
+});
+
+it("searches the tables from the row of tools, as the sidebar does", async () => {
+  const w = await open({ library: [entry("a", "A")], run: (op) => (op.action === "schema" && !op.table ? answer([], [["public", "items"], ["public", "notes"]].filter(([, n]) => n.includes(op.search ?? ""))) : null) });
+  expect(w.box.querySelector(".db-side-tools input")).toBeNull();
+  await w.press("Filter tables");
+  const input = w.box.querySelector<HTMLInputElement>(".db-side-tools input")!;
+  expect(document.activeElement).toBe(input);
+  await act(async () => type(input, "not"));
+  await w.settle(320);
+  expect(w.all(".db-item.is-table").map((x) => x.textContent)).toEqual(["notes"]);
+  await act(async () => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  await w.settle();
+  expect(w.box.querySelector(".db-tabbar [role=tab]")!.textContent).toContain("notes");
+  expect(w.box.querySelector(".db-side-tools input"), "done with once a table is open").toBeNull();
+  await w.press("Filter tables");
+  await act(async () => type(w.box.querySelector<HTMLInputElement>(".db-side-tools input")!, "not"));
+  await act(async () => void w.box.querySelector(".db-side-tools input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await w.settle(320);
+  expect(w.box.querySelector(".db-side-tools input")).toBeNull();
+  expect(w.all(".db-item.is-table")).toHaveLength(2);
+  await w.close();
+});
+
+const busy = { ...shop, tasks: [{ id: 7, title: "Refunds", agents: [{ id: 1, role: "writer" }] }] } as unknown as Project;
+const beside = (w: Page) => w.render({ project: busy, projects: [busy, blog], task: 7, beside: true });
+
+it("shows a suggested query as a change to the one it is for, and takes it only when told to", async () => {
+  const w = await open({
+    library: [entry("a", "A", { projects: ["shop"] })],
+    activity: { records: [], pending: null, proposals: [{ id: "o", connection: "a", query: 1, sql: "SELECT 1\nWHERE x", note: "Only x", at: 1 }] },
+  });
+  await w.query("SELECT 1\nWHERE y");
+  await beside(w);
+  const lines = () => w.all(".db-diff span").map((x) => `${x.className}:${x.textContent!.trimEnd()}`);
+  expect(lines()).toEqual([":SELECT 1", "is-out:WHERE y", "is-in:WHERE x"]);
+  // The key that runs a write must not run the query out of sight behind the suggestion.
+  const offer = w.box.querySelector(".db-offer")!;
+  await act(async () => void offer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey: isMac, ctrlKey: !isMac, shiftKey: true, bubbles: true, cancelable: true })));
+  await w.settle();
+  expect(w.ran()).toEqual([]);
+  await w.press("Discard");
+  expect(w.calls.filter(([name]) => name === "settle").map(([, a]) => a)).toEqual([{ task: 7, id: "o" }]);
+  expect(lines()).toEqual([]);
+  expect((await w.editor()).state.doc.toString()).toBe("SELECT 1\nWHERE y");
+  await w.close();
+});
+
+it("shows the rows a waiting write would change without writing", async () => {
+  const w = await open({
+    library: [entry("a", "A", { projects: ["shop"] })],
+    activity: { records: [], proposals: [], pending: { id: "p", connection: "a", reason: "Close them", operation: { action: "execute", sql: "UPDATE items SET body = 'done' WHERE id < 3", paramsText: "[]" } } },
+    run: (op) => (op.action === "query" ? answer(["id", "state", "body"], [["1", "s", "open"], ["2", "s", "done"]]) : null),
+  });
+  await beside(w);
+  await w.press("See what changes");
+  expect(w.ran()).toMatchObject([{ action: "query", sql: "SELECT * FROM items WHERE id < 3" }]);
+  expect(w.box.querySelector(".db-previewing")!.textContent).toContain("Nothing is written yet.");
+  expect(w.all("td.is-changed").map((x) => x.textContent), "a row that is that way already isn't marked").toEqual(["open done"]);
+  expect(w.calls.some(([name]) => name === "resolve")).toBe(false);
+  await w.close();
+});
+
+it("shows a later change to a query that was itself suggested", async () => {
+  const activity: DatabaseActivity = { records: [], pending: null, proposals: [{ id: "new", connection: "a", query: null, sql: "SELECT 1", note: "", at: 1 }] };
+  const w = await open({ library: [entry("a", "A", { projects: ["shop"] })], activity });
+  await beside(w);
+  await w.click(w.box.querySelector<HTMLElement>(".db-latest")!);
+  await w.press("Accept and run ⌘↵".replace("⌘↵", isMac ? "⌘↵" : "Ctrl+Enter"));
+  expect(w.ran()).toMatchObject([{ action: "query", sql: "SELECT 1" }]);
+  activity.proposals = [{ id: "change", connection: "a", query: 1, sql: "SELECT 2", note: "", at: 2 }];
+  await w.render({ activityRevision: 1 });
+  expect(w.all(".db-diff span").map((x) => x.textContent!.trimEnd())).toEqual(["SELECT 1", "SELECT 2"]);
+  expect(w.all(".db-tabbar [role=tab]")).toHaveLength(1);
+  await w.close();
+});
+
+it("keeps a failed write in view once its request is gone, until it is dismissed", async () => {
+  const activity: DatabaseActivity = { records: [], proposals: [], pending: { id: "p", connection: "a", reason: "Close them", operation: { action: "execute", sql: "UPDATE items SET id = 1 WHERE id = 2", paramsText: "[]" } } };
+  const w = await open({ library: [entry("a", "A", { projects: ["shop"] })], activity });
+  await beside(w);
+  await w.press("Execute write");
+  await w.settle();
+  expect(w.box.querySelector(".db-approval:not(.is-failed)")).toBeNull();
+  expect(w.box.querySelector(".is-failed")!.textContent).toContain("UPDATE items SET id = 1");
+  await w.press("Dismiss");
+  expect(w.box.querySelector(".is-failed")).toBeNull();
+  await w.close();
+});
+
+it("leaves a request to the chat that shows it, also with another task's chat beside", async () => {
+  const activity: DatabaseActivity = { records: [], proposals: [], pending: { id: "p", connection: "a", reason: "Why", operation: null } };
+  const w = await open({ library: [entry("a", "A", { projects: ["shop"] })], activity });
+  await beside(w);
+  expect(w.all(".db-approval")).toHaveLength(1);
+  await act(async () => tell({ chats: [7, 8] }));
+  expect(w.all(".db-approval")).toHaveLength(0);
+  await w.close();
+});
+
+it("doesn't lower what a task may do when it goes on before that was loaded", async () => {
+  const w = await open({ library: [entry("a", "A", { projects: ["shop"] })] });
+  const asked: PageAsk[] = [];
+  const onAsk = async (message: PageAsk) => { asked.push(message); return true; };
+  await beside(w);
+  const loaded = w.hold("list");
+  await w.render({ beside: false, onAsk });
+  const line = w.box.querySelector<HTMLTextAreaElement>(".db-ask-line textarea")!;
+  await act(async () => type(line, "Go on"));
+  await w.press("Send");
+  expect(asked[0].to).toEqual({ task: 7 });
+  await loaded();
+  await asked[0].prepare!("shop", 7);
+  expect(w.calls.some(([name]) => name === "grant"), "it may confirm each write already").toBe(false);
+  await w.close();
+});
+
+it("keeps a result added while the others are read again", async () => {
+  const w = await open({ library: [entry("a", "A", { projects: ["shop"] })], run: (op) => (op.action === "query" ? answer(["n", "v"], [["x", "1"], ["y", "2"]]) : null) });
+  await beside(w);
+  await w.query("SELECT 1");
+  await run(w);
+  await w.press("Add to analysis");
+  await w.query("SELECT 2");
+  await run(w);
+  const again = w.hold("run");
+  await w.click(w.all(".db-tabbar [role=tab]").find((x) => x.textContent!.includes("Analysis"))!);
+  await w.press("Run all again");
+  await w.click(w.all(".db-tabbar [role=tab]").find((x) => x.textContent!.includes("Query 2"))!);
+  await w.press("Add to analysis");
+  await again();
+  expect(w.all(".db-analysis [data-db-block]")).toHaveLength(2);
+  await w.close();
+});
+
+const write = (sql: string): DatabaseActivity => ({ records: [], proposals: [], pending: { id: "p", connection: "a", reason: "Fix", operation: { action: "execute", sql, paramsText: "[]" } } });
+
+it("says what a write approved on the page did, and shows the rows it returned", async () => {
+  const library = [entry("a", "A", { projects: ["shop"] })];
+  const plain = await open({ library, activity: write("UPDATE items SET id = 1 WHERE id = 2"), resolved: answer([], [], { affected: 3 }) });
+  await beside(plain);
+  await plain.press("Execute write");
+  expect(plain.box.querySelector('.db-message[role="status"]')!.textContent).toBe("3 affected");
+  await plain.close();
+  forget();
+  const rows = await open({ library, activity: write("UPDATE items SET id = 1 WHERE id = 2 RETURNING id"), resolved: answer(["id"], [["1"]], { affected: 1 }) });
+  await beside(rows);
+  await rows.press("Execute write");
+  await rows.settle(80);
+  expect(rows.box.querySelector('[data-db-block="p"]')!.textContent).toContain("RETURNING");
+  await rows.close();
+});
+
+it("tells the agent to go on when its request is answered by setting the access", async () => {
+  const activity: DatabaseActivity = { records: [], proposals: [], pending: { id: "p", connection: null, reason: "Why", operation: null } };
+  const w = await open({ library: [entry("a", "A", { projects: ["shop"] })], activity });
+  await beside(w);
+  await w.click(w.box.querySelector<HTMLElement>(".db-pill")!);
+  await w.click(w.all(".db-level")[1]);
+  expect(w.calls.filter(([name]) => name === "grant").map(([, a]) => a)).toMatchObject([{ access: "read", request: "p" }]);
+  expect(w.told).toEqual(["Approved. Please go on."]);
+  await w.close();
+});
+
+it("keeps the preview of a waiting write across the page's sizes", async () => {
+  const w = await open({
+    library: [entry("a", "A", { projects: ["shop"] })],
+    activity: write("UPDATE items SET body = 'x' WHERE id = 1"),
+    run: (op) => (op.action === "query" ? answer(["id", "body"], [["1", "y"]]) : null),
+  });
+  await beside(w);
+  await w.press("See what changes");
+  const says = () => w.box.querySelector(".db-previewing")?.textContent;
+  const before = says();
+  expect(before).toContain("Nothing is written yet.");
+  await w.render({ beside: false });
+  expect(says()).toBe(before);
+  // Drawn again before what waits is known.
+  await w.click(w.all(".db-tabbar [role=tab]")[0]);
+  await w.render({ beside: true });
+  await w.settle(60);
+  expect(says()).toBe(before);
+  await w.close();
+});
+
+it("shows only the strip when folded, whatever task is in view", async () => {
+  const w = await open({ library: [entry("a", "A")] });
+  await w.click(w.all(".db-item.is-table button")[0]);
+  await w.render({ folded: true });
+  expect(w.box.querySelector(".db-rail")).not.toBeNull();
+  expect(w.box.querySelector(".db-ask")).toBeNull();
+  await w.close();
 });

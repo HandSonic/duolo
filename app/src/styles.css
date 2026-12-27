@@ -2701,6 +2701,15 @@ body.is-resizing * {
 .plugin-page:first-child {
   flex: 1 1 0;
 }
+/* Folded away: a strip at the edge, the task has the room. */
+.plugin-page.is-folded {
+  flex: none;
+  width: 44px;
+  min-width: 0;
+  /* What its icons are for shows beside them, over the task. */
+  overflow: visible;
+  border-left: 1px solid var(--line);
+}
 .plugin-page > .crashed.is-plugin {
   position: static;
   width: auto;

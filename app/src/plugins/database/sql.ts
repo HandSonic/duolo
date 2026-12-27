@@ -265,3 +265,73 @@ export function statementAt(kind: string, sql: string, start: number, end: numbe
   const here = all.find(([, b]) => start <= b + 1) ?? all[all.length - 1];
   return here ? sql.slice(...here).trim() : "";
 }
+
+/** What a write would do to rows there are: the statement that finds them, and what each of its columns becomes. */
+export interface Effect { table: string; sql: string; set: { column: string; value: string | null }[]; removes: boolean }
+
+/** Reads a plain `UPDATE t SET a = 'x', b = 1 WHERE …` or `DELETE FROM t WHERE …`. Null for anything else: a value that
+ *  is worked out, a join, a LIMIT or a statement for all rows can't be told without running it. */
+export function effectOf(kind: string, statement: string): Effect | null {
+  const sql = statement.trim().replace(/;\s*$/, "");
+  const slash = isMysql(kind);
+  const strings = slash ? /'(?:[^'\\]|''|\\[\s\S])*'/.source : /'(?:[^']|'')*'/.source;
+  const names = /"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[\p{L}_][\p{L}\p{N}_$]*/u.source;
+  // Words, strings and signs, without spaces; a comment or anything unknown ends it here.
+  const token = new RegExp(`\\s*(${strings}|${names}|\\d+(?:\\.\\d+)?|<>|[<>!]=|[-+*/%=<>().,])`, "uy");
+  const tokens: { text: string; at: number }[] = [];
+  let depth = 0;
+  while (token.lastIndex < sql.length) {
+    const m = token.exec(sql);
+    if (!m || (m[1] === "-" && sql[token.lastIndex] === "-") || (m[1] === "/" && sql[token.lastIndex] === "*")) return null;
+    tokens.push({ text: m[1], at: token.lastIndex - m[1].length });
+  }
+  const word = (i: number) => tokens[i]?.text.toLowerCase();
+  let at = 0;
+  const name = () => {
+    const from = tokens[at]?.at;
+    if (!isName(tokens[at]?.text)) return null;
+    at++;
+    while (word(at) === "." && isName(tokens[at + 1]?.text)) at += 2;
+    return sql.slice(from, tokens[at - 1].at + tokens[at - 1].text.length);
+  };
+  const removes = word(0) === "delete" && word(1) === "from";
+  if (!removes && word(0) !== "update") return null;
+  at = removes ? 2 : 1;
+  const table = name();
+  if (!table) return null;
+  const set: Effect["set"] = [];
+  if (!removes) {
+    if (word(at++) !== "set") return null;
+    for (;;) {
+      const column = name();
+      if (!column || word(at++) !== "=") return null;
+      const minus = word(at) === "-";
+      if (minus) at++;
+      const value = tokens[at++]?.text;
+      if (value === undefined) return null;
+      if (/^\d/.test(value)) set.push({ column: bareName(column), value: (minus ? "-" : "") + value });
+      else if (minus) return null;
+      else if (value.startsWith("'")) {
+        const text = value.slice(1, -1).replace(/''/g, "'");
+        if (slash && text.includes("\\")) return null;
+        set.push({ column: bareName(column), value: text });
+      } else if (value.toLowerCase() === "null") set.push({ column: bareName(column), value: null });
+      else return null;
+      if (word(at) !== ",") break;
+      at++;
+    }
+  }
+  if (word(at) !== "where" || !tokens[at + 1]) return null;
+  for (let i = at + 1; i < tokens.length; i++) {
+    if (word(i) === "(") depth++;
+    if (word(i) === ")" && --depth < 0) return null;
+    if (!depth && ["order", "limit", "returning", "from", "output", "union", "group", "having", "option"].includes(word(i)!)) return null;
+  }
+  return depth ? null : { table, set, removes, sql: `SELECT * FROM ${table} ${sql.slice(tokens[at].at)}` };
+}
+const isName = (text?: string) => !!text && /^["`[\p{L}_]/u.test(text) && !/^(set|where|from|only|as|using)$/i.test(text);
+/** The last part of a name, as the database lists it. */
+function bareName(name: string) {
+  const last = /("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|[^."`[\]]+)$/u.exec(name)![1];
+  return /^["`[]/.test(last) ? last.slice(1, -1).replace(/""/g, '"') : last;
+}

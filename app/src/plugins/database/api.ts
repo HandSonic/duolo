@@ -68,9 +68,14 @@ export interface DatabaseResult { columns: string[]; rows: (string | null)[][]; 
 export interface DatabaseActivity {
   records: { connection: string; record: DatabaseRecord; available: boolean; rows: number | null; elapsedMs: number | null }[];
   expiresInMs?: number | null;
-  pending: { id: string; connection: string | null; operation: (DatabaseOperation & {paramsText: string}) | null; reason: string } | null;
+  /** What an agent suggests for the queries the user has open, by their number (none: a new query). */
+  proposals?: DatabaseProposal[];
+  /** `write`: it asks to be allowed to propose writes. */
+  pending: { id: string; connection: string | null; write?: boolean; operation: (DatabaseOperation & {paramsText: string}) | null; reason: string } | null;
 }
-export interface DatabaseRecord { id: string; complete: boolean; parameterized: boolean; task: number | null; time: number; sql: string; action: DatabaseOperation["action"]; success: boolean }
+export interface DatabaseProposal { id: string; connection: string; query: number | null; sql: string; note: string; at: number }
+/** `at`: `time` in milliseconds. `title`, `measure`: what the agent said its query is about, and the column to chart. */
+export interface DatabaseRecord { id: string; complete: boolean; parameterized: boolean; task: number | null; time: number; at?: number; title?: string; measure?: string; sql: string; action: DatabaseOperation["action"]; success: boolean }
 /** The client library a database's driver loads (its `client`): there (`ready`), being installed, or
  *  `missing` with why. `package`: what "Download" installs on this platform (none where its maker builds none).
  *  `setup` (Linux): what only the administrator can do, as commands to run; empty when done and Duolo needs a
@@ -87,6 +92,7 @@ export interface ClientStatus {
   license: string;
 }
 export type ClientSource = { from: "download" } | { from: "file" | "folder"; path: string };
+export type Decision = "once" | "read" | "ask" | "deny";
 export type DatabaseApi = ReturnType<typeof databaseApi>;
 
 export function databaseApi(ctx: PanelContext) {
@@ -94,8 +100,10 @@ export function databaseApi(ctx: PanelContext) {
   activity: (project: string, task: number) => ctx.command<DatabaseActivity>("activity", { project, task }),
   snapshot: (project: string, task: number, record: string) =>
     ctx.command<DatabaseResult | null>("activity", { project, task, record }),
-  resolve: (project: string, task: number, connection: DatabaseConnection, request: string, decision: "once" | "read" | "deny") =>
+  resolve: (project: string, task: number, connection: DatabaseConnection, request: string, decision: Decision) =>
     ctx.command<DatabaseResult | {status: string}>("resolve", { project, task, id: connection.id, target: connection.target, request, decision }),
+  /** The user took or discarded an agent's suggestion. */
+  settle: (task: number, id: string) => ctx.command<void>("settle", { task, id }),
   drivers: () => ctx.command<DatabaseDriver[]>("drivers"),
   /** The connections linked to a project, with what `task` may do with each. */
   list: (project: string, task: number | null) => ctx.command<[DatabaseConnection, DatabaseAccess][]>("list", { project, task }),

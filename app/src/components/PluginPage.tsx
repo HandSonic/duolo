@@ -1,5 +1,6 @@
 // A built-in plugin's page in the main area of the window (`pages`, plugins/views.tsx): it covers the area, or takes
-// the right part of it with the open task on the left. One at a time; it stays mounted while tasks are switched.
+// the right part of it with the open task on the left, folded away to a strip at the edge when the task needs the room.
+// One at a time; it stays mounted while tasks are switched and between these.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { View } from "../App";
 import { api, type NativeView, type Project, type Task } from "../lib/api";
@@ -7,20 +8,23 @@ import { useViews } from "../lib/bundledPlugins";
 import { useActivityRevision } from "../lib/pluginActivity";
 import { panelContext } from "../lib/pluginContext";
 import { requestSidePanel } from "../lib/sidePanel";
-import { referTo } from "../lib/taskReferences";
+import { focusTask, referTo } from "../lib/taskReferences";
 import { PAGES } from "../plugins/views";
-import type { Reference } from "../ui";
+import type { PageAsk, Reference } from "../ui";
 
 interface Shown {
   view: NativeView;
   /** The project it was opened for; null for the whole app, or beside a task. */
   project: string | null;
   full: boolean;
+  folded: boolean;
   opened: number;
 }
 
 const WIDTH_KEY = "duolo.pageWidth";
 const HALF = 0.5;
+/** Dragged narrower than this it folds away. */
+const FOLDS = 0.2;
 /** The page's share of the main area, beside a task. */
 const clamp = (width: number) => Math.min(0.78, Math.max(0.3, width));
 function savedWidth() {
@@ -37,6 +41,8 @@ export function usePluginPage(view: View, current: number | null) {
   const [width, setWidth] = useState(savedWidth);
   const task = useRef(current);
   task.current = current;
+  /** Where the divider is dragged to, also past where it stops, and the width before. */
+  const dragged = useRef({ at: width, before: width });
   useEffect(() => {
     try {
       localStorage.setItem(WIDTH_KEY, String(width));
@@ -58,36 +64,50 @@ export function usePluginPage(view: View, current: number | null) {
   const open = useCallback((name: NativeView | null, project: string | null, beside: number | null, keep = false) => {
     if (beside !== null) requestSidePanel(beside, { type: "close" });
     setState((s) => {
-      if (name === null || (!keep && beside !== null && s?.view === name && !s.full)) return null;
-      return { view: name, project: beside === null ? project : null, full: beside === null, opened: (s?.opened ?? 0) + 1 };
+      if (name === null || (!keep && beside !== null && s?.view === name && !s.full && !s.folded)) return null;
+      return { view: name, project: beside === null ? project : null, full: beside === null, folded: false, opened: (s?.opened ?? 0) + 1 };
     });
   }, []);
   /** Covers the task, going on with its project, or shows it on the left again. */
   const expand = useCallback((full: boolean, project: string | null) => {
     if (!full && task.current !== null) requestSidePanel(task.current, { type: "close" });
-    setState((s) => s && { ...s, full, project: full ? project : null });
+    setState((s) => s && { ...s, full, folded: false, project: full ? project : null });
+  }, []);
+  const fold = useCallback((folded: boolean) => {
+    if (!folded && task.current !== null) requestSidePanel(task.current, { type: "close" });
+    setState((s) => s && { ...s, folded });
   }, []);
   // Turned off, or not in this build: the task has the room for itself.
   const views = useViews();
-  const shown = state && views.has(state.view) && PAGES.has(state.view) ? { ...state, full: state.full || current === null } : null;
+  const covers = !!state && (state.full || current === null);
+  const shown = state && views.has(state.view) && PAGES.has(state.view) ? { ...state, full: covers, folded: state.folded && !covers } : null;
   return {
     shown,
     width,
     open,
     expand,
+    fold,
     close: useCallback(() => setState(null), []),
-    drag: useCallback((delta: number) => setWidth((w) => clamp(w - delta)), []),
+    grab: useCallback(() => (dragged.current = { at: width, before: width }), [width]),
+    drag: useCallback((delta: number) => {
+      const { at, before } = dragged.current;
+      dragged.current.at = at - delta;
+      if (at - delta >= FOLDS) return setWidth(clamp(at - delta));
+      setWidth(before);
+      setState((s) => s && { ...s, folded: true });
+    }, []),
     even: useCallback(() => setWidth(HALF), []),
   };
 }
 
-export function PluginPage({ page, projects, current, onOpenTask }: {
+export function PluginPage({ page, projects, current, onOpenTask, onAsk }: {
   page: ReturnType<typeof usePluginPage>;
   projects: Project[];
   current: { task: Task; project: string } | null;
   onOpenTask(task: number): void;
+  onAsk(ask: PageAsk): Promise<boolean>;
 }) {
-  const { view, full, project, opened } = page.shown!;
+  const { view, full, folded, project, opened } = page.shown!;
   const plugin = useViews().get(view)!;
   // Another computer's task has no tool session: its agent can't use plugins.
   const task = current && !current.task.host ? current.task.id : null;
@@ -105,8 +125,17 @@ export function PluginPage({ page, projects, current, onOpenTask }: {
     },
     [task, onOpenTask, expand],
   );
+  const ask = useCallback(
+    async (message: PageAsk) => {
+      if (!(await onAsk(message))) return false;
+      // The task it went to may be in view already: opening it again changes nothing.
+      setFull(false, null);
+      return true;
+    },
+    [onAsk, setFull],
+  );
   return (
-    <section className="plugin-page" style={full ? undefined : { width: `${page.width * 100}%` }}>
+    <section className={`plugin-page${folded ? " is-folded" : ""}`} style={full || folded ? undefined : { width: `${page.width * 100}%` }}>
       <Page
         key={view}
         ctx={panelContext(plugin)}
@@ -114,11 +143,15 @@ export function PluginPage({ page, projects, current, onOpenTask }: {
         projects={projects}
         task={task}
         beside={!full && task !== null}
+        folded={folded}
         activityRevision={activityRevision}
         opened={opened}
         exportCsv={api.exportCsv}
         onReference={onReference}
+        onAsk={ask}
+        onFocusTask={() => task !== null && focusTask(task)}
         onExpand={expand}
+        onFold={page.fold}
         onClose={page.close}
       />
     </section>

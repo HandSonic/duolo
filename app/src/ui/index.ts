@@ -9,5 +9,5 @@ export { ContextMenu, type MenuEntry } from "../components/ContextMenu";
 export { PaneDivider } from "../components/PaneDivider";
 export { StatusIcon } from "../components/StatusIcon";
 export { useNow } from "../lib/time";
-export type { PanelContext, PluginPageProps, PluginWindowProps } from "./context";
+export type { ChatCard, PageAsk, PanelContext, PluginPageProps, PluginWindowProps } from "./context";
 export type { Reference, ContextChoice, PluginTaskProps, TaskSource } from "./context";

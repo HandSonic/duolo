@@ -72,6 +72,31 @@ export function useDatabaseActivity(db: DatabaseApi, project: string | null, tas
 }
 const NO_ENTRIES: Entries = [];
 
+const reports = new Map<string, Report>();
+/** A result an agent read, asked for once while it is on screen somewhere. */
+export function useReport(db: DatabaseApi, project: string | null, item: Activity): { report: Report | null; error: string } {
+  const t = useT();
+  const { id, task } = item.record;
+  const [state, setState] = useState<{ id: string; report: Report | null; error: string }>({ id, report: reports.get(id) ?? null, error: "" });
+  const known = state.id === id ? state : { id, report: reports.get(id) ?? null, error: "" };
+  useEffect(() => {
+    if (known.report || project === null || task === null) return;
+    let live = true;
+    readReport(db, project, task, item, t("db.expired")).then(
+      (report) => {
+        reports.set(id, report);
+        if (reports.size > 40) reports.delete(reports.keys().next().value!);
+        if (live) setState({ id, report, error: "" });
+      },
+      (e) => live && setState({ id, report: null, error: errorMessage(t, e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [db, project, task, id, t]);
+  return known;
+}
+
 /** The rows an agent read, while they are kept. */
 export async function readReport(db: DatabaseApi, project: string, task: number, { record }: Activity, expired: string): Promise<Report> {
   const result = await db.snapshot(project, task, record.id);

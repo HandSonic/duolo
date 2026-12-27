@@ -1,19 +1,59 @@
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, type ComponentProps } from "react";
 import { useT } from "../../i18n";
-import type { ContextChoice, PluginTaskProps } from "../../ui";
+import type { ChatCard, ContextChoice, PluginTaskProps } from "../../ui";
 import { LEVELS } from "./Access";
-import { databaseApi } from "./api";
+import { AccessControl } from "./AccessControl";
+import { databaseApi, type DatabaseAccess } from "./api";
+import { ApprovalCard, FailureNote } from "./ApprovalCard";
+import { ChatOffer, ChatResult } from "./ChatResult";
+import { announce, deskNow, tell, useFailure, type Failure, type Place } from "./desk";
 import { connectionRef, SOURCE, time, resultRef, version } from "./analysis";
 import { kept } from "./docs";
 import { readReport, useDatabaseActivity } from "./useDatabaseActivity";
 
-/** Draws nothing: publishes what a task can refer to (connections, tables, results) and what its agent did, for the
- *  composer. The database page itself is beside the task (Workspace). */
-export function DatabaseTask({ ctx, project, task, activityRevision, onSource }: PluginTaskProps) {
+/** The chat has it: the page beside leaves it to the chat. */
+function useInChat(task: number) {
+  useEffect(() => {
+    tell({ chats: [...deskNow().chats, task] });
+    return () => tell({ chats: deskNow().chats.filter((x) => x !== task) });
+  }, [task]);
+}
+function ChatAsk(props: ComponentProps<typeof ApprovalCard>) {
+  useInChat(props.task);
+  return <ApprovalCard {...props} />;
+}
+function ChatFailure({ failed }: { failed: Failure }) {
+  useInChat(failed.task);
+  return <FailureNote failed={failed} />;
+}
+
+/** Draws nothing itself: publishes what a task can refer to (connections, tables, results), what its agent did and
+ *  asks, and what it may use, for the chat and the composer. The database page is beside the task (Workspace). */
+export function DatabaseTask({ ctx, project, task, agent, activityRevision, onSource, onManage }: PluginTaskProps) {
   const t = useT();
   const db = useMemo(() => databaseApi(ctx), [ctx]);
   const { entries, listError, activity } = useDatabaseActivity(db, project, task, activityRevision);
-  const { pending, records } = activity;
+  const { pending, records, proposals } = activity;
+  const failed = useFailure(task);
+  const onShow = useCallback(
+    (place: Place) => {
+      tell({ wanted: { task, place } });
+      if (deskNow().beside !== task) onManage();
+    },
+    [task, onManage],
+  );
+  const grant = useCallback(
+    async (id: string, level: DatabaseAccess) => {
+      try {
+        const answers = level && pending && !pending.connection ? pending.id : undefined;
+        await db.grant(project, task, id, level, answers);
+        if (answers && agent !== null) void db.askAgent(task, agent, t("db.goOn")).catch(() => {});
+      } finally {
+        announce();
+      }
+    },
+    [db, project, task, agent, pending, t],
+  );
   useEffect(() => {
     const resources = { source: SOURCE, versions: entries.map(([c]) => version(c)) };
     if (listError) return onSource({ ...resources, unavailable: listError, activity: t("setup.retry") });
@@ -48,8 +88,18 @@ export function DatabaseTask({ ctx, project, task, activityRevision, onSource }:
         const conn = doc.kind === "sql" && doc.report?.result.columns.length ? entries.find(([c]) => c.id === doc.connection)?.[0] : undefined;
         return conn && doc.kind === "sql" ? [resultRef(t, conn, doc.report!)] : [];
       });
+    const nameOf = (id: string) => entries.find(([c]) => c.id === id)?.[0].name ?? "";
+    const cards: ChatCard[] = [
+      ...records
+        .filter((r) => r.record.success && r.record.action !== "schema")
+        .map((item) => ({ id: item.record.id, at: item.record.at ?? item.record.time * 1000, body: <ChatResult db={db} project={project} item={item} name={nameOf(item.connection)} onShow={onShow} /> })),
+      ...(proposals ?? []).map((offer) => ({ id: offer.id, at: offer.at, body: <ChatOffer offer={offer} onShow={onShow} /> })),
+    ];
     onSource({
       ...resources,
+      cards,
+      asking: pending ? <ChatAsk key={pending.id} db={db} project={project} task={task} agent={agent} pending={pending} entries={entries} onPreview={() => onShow({ kind: "preview" })} /> : failed ? <ChatFailure failed={failed} /> : undefined,
+      control: <AccessControl entries={entries} onGrant={grant} onManage={onManage} />,
       suggestions: choices,
       activity: pending
         ? t("status.needs_input")
@@ -61,6 +111,6 @@ export function DatabaseTask({ ctx, project, task, activityRevision, onSource }:
       attention: !!pending,
       choices: async () => [...own(), ...choices],
     });
-  }, [entries, listError, db, project, task, pending, records, onSource, t]);
+  }, [entries, listError, db, project, task, agent, pending, failed, records, proposals, onSource, onShow, onManage, grant, t]);
   return null;
 }

@@ -4,7 +4,7 @@ import type { TaskSource } from "../ui";
 import { useTaskContext } from "./TaskContext";
 import { PaneDivider } from "./PaneDivider";
 import { X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { api, type TaskPanel } from "../lib/api";
 import { pluginTabId, requestSidePanel } from "../lib/sidePanel";
@@ -130,6 +130,10 @@ function NativeTaskSlot({
   const register = useCallback((s: TaskSource | null) => publish(id, s && { ...s, title }), [publish, id, title]);
   useEffect(() => () => register(null), [register]);
   const activityRevision = useActivityRevision(plugin, task.id);
+  // What a view publishes may hold these: new ones each time would have it publish again without end.
+  const manage = useRef(onManage);
+  manage.current = onManage;
+  const openPage = useCallback(() => manage.current(), []);
   const View = TASK_VIEWS.get(name)!;
   return (
     <aside
@@ -142,12 +146,13 @@ function NativeTaskSlot({
         ctx={panelContext(plugin)}
         project={project}
         task={task.id}
+        agent={task.agents.find((a) => a.role === "writer")?.id ?? null}
         activityRevision={activityRevision}
         open={activeId === id}
         onSource={register}
         exportCsv={api.exportCsv}
         onReference={attach}
-        onManage={onManage}
+        onManage={openPage}
         onClose={() => setActive(null)}
       />
     </aside>

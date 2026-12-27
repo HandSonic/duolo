@@ -1,12 +1,12 @@
 schema = 1
 id = "duolo.database"
 name = "%db.title%"
-version = "1.3.0"
+version = "1.4.0"
 execution = "program"
 # The tasks' list (task:read) shows who may use a connection; storage keeps the connections, grants who may
 # use them, secrets their passwords. agent:send hands the task's agent a setup command the user chose to give it
-# (Oracle's client on Linux needs the administrator), only when the user clicks for it; url:open shows Oracle's
-# license for the client Duolo downloads.
+# (Oracle's client on Linux needs the administrator), and tells it to go on once the user agreed to what it asked
+# for: only ever when the user clicks; url:open shows Oracle's license for the client Duolo downloads.
 capabilities = ["task:read", "storage:own", "grants:own", "secrets:own", "agent:send", "url:open"]
 
 [[contributes.panels]]
@@ -40,12 +40,12 @@ input_schema = { type = "object", properties = { connection = { type = "string" 
 
 [[contributes.agent_tools]]
 name = "db_query"
-description = "Run one read-only SQL statement using a listed connection ID or unique granted name. Inspect the schema first. Aggregate in SQL, return a label followed by numeric measures for charts, check truncated (max 200 rows / 512 KiB) and cut ([row, column] of values shortened to 64 KiB), and cite your SQL and assumptions."
-input_schema = { type = "object", properties = { connection = { type = "string" }, sql = { type = "string" }, params = { type = "array", items = {} } }, required = ["connection", "sql"] }
+description = "Run one read-only SQL statement using a listed connection ID or unique granted name. Inspect the schema first. Aggregate in SQL, return a label followed by numeric measures for charts, check truncated (max 200 rows / 512 KiB) and cut ([row, column] of values shortened to 64 KiB), and cite your SQL and assumptions. The user sees each result as a table or chart: give it a short title in the user's language, and measure, the column to chart, when there are several numeric ones."
+input_schema = { type = "object", properties = { connection = { type = "string" }, sql = { type = "string" }, params = { type = "array", items = {} }, title = { type = "string" }, measure = { type = "string" } }, required = ["connection", "sql"] }
 
 [[contributes.agent_tools]]
 name = "db_execute"
-description = "Execute one SQL statement with write access. With ask access this only queues the exact SQL and parameters for review. If pending, tell the user to open the database panel. Do not retry or claim execution."
+description = "Execute one SQL statement with write access. With ask access this only queues the exact SQL and parameters for review. If pending, tell the user it waits for them in the chat or the database page. Do not retry or claim execution. With read access, first ask with db_request_access and write = true."
 input_schema = { type = "object", properties = { connection = { type = "string" }, sql = { type = "string" }, params = { type = "array", items = {} } }, required = ["connection", "sql"] }
 
 [[contributes.entries]]
@@ -64,10 +64,15 @@ action = "panel:database"
 
 [[contributes.agent_tools]]
 name = "db_request_access"
-description = "Ask the user for read access in the task panel. Explain why. Optionally propose a single read-only SQL query for one-time approval. Nothing runs until approved. Tell the user to open the panel. If no_connections, ask them to add a connection, or link one they already have, from the project menu."
-input_schema = { type = "object", properties = { reason = { type = "string" }, sql = { type = "string" }, params = { type = "array", items = {} } }, required = ["reason"] }
+description = "Ask the user for read access in the task panel. Explain why. Optionally propose a single read-only SQL query for one-time approval. Nothing runs until approved. Tell the user to open the panel. If no_connections, ask them to add a connection, or link one they already have, from the project menu. To change data on a connection you may only read, give that connection and write = true: the user can then let you propose writes, each still approved separately."
+input_schema = { type = "object", properties = { reason = { type = "string" }, connection = { type = "string" }, write = { type = "boolean" }, sql = { type = "string" }, params = { type = "array", items = {} } }, required = ["reason"] }
 
 [[contributes.agent_tools]]
 name = "db_request_status"
 description = "Check an earlier request in this task after the user has reviewed it. Do not poll. A one-time result can be retrieved only once. Never repeat a write on unavailable, failed or unknown. Verify its outcome in the panel."
 input_schema = { type = "object", properties = { request = { type = "string" } }, required = ["request"] }
+
+[[contributes.agent_tools]]
+name = "db_propose_query"
+description = "Suggest SQL for a query the user has open in the database page, when they ask you to change or write one there. The user sees the difference in that query and accepts or discards it. Nothing runs. Pass query, its number, from the reference in the user's message. Without it a new query is suggested. Give the whole new SQL, and in note say what changed in a few words."
+input_schema = { type = "object", properties = { connection = { type = "string" }, query = { type = "integer", minimum = 1 }, sql = { type = "string" }, note = { type = "string" } }, required = ["connection", "sql"] }

@@ -1,29 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Columns2, Database, History, Maximize2, PanelLeft, Plus, ScanText, Settings2, SquareTerminal, Table2, X } from "lucide-react";
+import { Check, ChartColumn, ChevronDown, Columns2, Database, Eye, History, Maximize2, PanelLeft, PanelRightClose, Plus, Settings2, SquarePen, SquareTerminal, Table2, X } from "lucide-react";
 import { errorMessage, useI18n, useT } from "../../i18n";
 import { composing, kbd, matches } from "../../lib/platform";
-import { ContextMenu, Popover, type MenuEntry, type PluginPageProps, type Reference } from "../../ui";
+import { ContextMenu, Popover, type MenuEntry, type PageAsk, type PluginPageProps, type Reference } from "../../ui";
 import "./database.css";
 import { AccessPane, ago, LEVELS } from "./Access";
-import { databaseApi, targetAddress, type DatabaseAccess, type DatabaseConnection, type DatabaseDriver, type DatabaseLibraryEntry, type DatabaseRecord } from "./api";
-import { ApprovalCard } from "./ApprovalCard";
-import { clip, connectionRef, resultRef, SOURCE, stamped, time, version, type Report } from "./analysis";
+import { databaseApi, targetAddress, type DatabaseAccess, type DatabaseActivity, type DatabaseConnection, type DatabaseDriver, type DatabaseLibraryEntry, type DatabaseProposal, type DatabaseRecord, type DatabaseResult } from "./api";
+import { AnalysisView } from "./AnalysisPage";
+import { ApprovalCard, FailureNote } from "./ApprovalCard";
+import { AskBar, type AskTarget } from "./AskBar";
+import { clip, connectionRef, queryRef, resultRef, SOURCE, stamped, version, type Report } from "./analysis";
 import { Catalog } from "./catalog";
 import { AgentOfTask } from "./ClientLibrary";
 import { Connect } from "./Connect";
 import { Db, useDatabase } from "./context";
-import { change, close, keep, kept, show, tableDoc, type Doc, type HistoryDoc, type Open, type ReportDoc } from "./docs";
+import { announce, flash, tell, useDesk, useFailure } from "./desk";
+import { addBlocks, analysisId, change, changeBlocks, close, keep, kept, show, tableDoc, type Block, type Doc, type HistoryDoc, type Open } from "./docs";
+import { PreviewView } from "./Preview";
 import { QuickOpen } from "./QuickOpen";
-import { ResultView } from "./ResultView";
+import { Rail } from "./Rail";
+import { titleOf } from "./ResultBlock";
 import { countEdits, type Filter, type TableName } from "./sql";
 import { SqlView } from "./SqlView";
 import { TableView } from "./TableView";
 import { Dot, Tree } from "./Tree";
-import { readReport, useDatabaseActivity, type Activity } from "./useDatabaseActivity";
+import { useDatabaseActivity, type Activity } from "./useDatabaseActivity";
 
 /** Narrower than this the tables open over the work instead of beside it. */
 const NARROW = 800;
-const ICONS = { table: Table2, sql: SquareTerminal, report: ScanText, settings: Settings2, history: History, add: Plus } as const;
+const ICONS = { table: Table2, sql: SquareTerminal, analysis: ChartColumn, preview: Eye, settings: Settings2, history: History, add: Plus } as const;
 
 /** The saved queries of a connection, the same in every part of the window. */
 function useSaved(ctx: PluginPageProps["ctx"], connection: string, onError: (e: unknown) => void) {
@@ -58,9 +63,10 @@ function useSaved(ctx: PluginPageProps["ctx"], connection: string, onError: (e: 
 }
 
 /** The database page: every connection with its tables on the left, what is open in tabs on the right. It covers the
- *  main area, or stands beside a task: then it also shows what the task may do and what its agent asks for. */
+ *  main area, or stands beside a task: then it also shows what the task may do and what its agent asks for. Folded away it is a
+ *  strip at the edge, everything in it as it was left. */
 export function Workspace(props: PluginPageProps) {
-  const { ctx, project, projects, task, beside, activityRevision, opened, exportCsv, onReference, onExpand, onClose } = props;
+  const { ctx, project, projects, task, beside, folded, activityRevision, opened, exportCsv, onReference, onAsk, onFocusTask, onExpand, onFold, onClose } = props;
   const t = useT();
   const db = useMemo(() => databaseApi(ctx), [ctx]);
   const [state, setState] = useState<Open>(kept);
@@ -72,20 +78,24 @@ export function Workspace(props: PluginPageProps) {
   /** Why the connections couldn't be read: goes away once they are. */
   const [loadError, setLoadError] = useState("");
   const onError = useCallback((e: unknown) => setError(errorMessage(t, e)), [t]);
+  const [wrote, setWrote] = useState("");
+  useEffect(() => setWrote(""), [task]);
   const [quick, setQuick] = useState(false);
   const [levels, setLevels] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [narrow, setNarrow] = useState(false);
   const [closing, setClosing] = useState<string | null>(null);
-  const [resolving, setResolving] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
   const [tools, setTools] = useState<HTMLElement | null>(null);
-  const [seen, setSeen] = useState<string[]>([]);
+  /** When the results of each task were last in view: later ones are new. */
+  const [seen, setSeen] = useState<Record<number, number>>({});
+  const desk = useDesk();
+  const failed = useFailure(task);
   const root = useRef<HTMLDivElement>(null);
 
   // ---- What there is ----
 
-  const { entries, listError, activity, ready, refresh } = useDatabaseActivity(db, project?.id ?? null, beside ? task : null, activityRevision);
+  const { entries, listError, activity, ready } = useDatabaseActivity(db, project?.id ?? null, beside ? task : null, activityRevision);
   useEffect(() => {
     const changed = () => setRevision((v) => v + 1);
     window.addEventListener("duolo:connections-changed", changed);
@@ -105,7 +115,7 @@ export function Workspace(props: PluginPageProps) {
         setLibrary(all.map(stamped));
         // What was read from a connection that is gone or leads elsewhere now goes with it; SQL written for it stays.
         setState((s) => {
-          const lost = s.docs.filter((d) => d.connection !== null && (!targets.current.has(d.connection) || (moved(d.connection) && (d.kind === "table" || d.kind === "report"))));
+          const lost = s.docs.filter((d) => d.connection !== null && (!targets.current.has(d.connection) || (moved(d.connection) && (d.kind === "table" || d.kind === "preview"))));
           const left = lost.reduce((open, d) => close(open, d.id), s);
           return { ...left, docs: left.docs.map((d) => (d.kind === "sql" && d.report && moved(d.connection) ? { ...d, report: undefined } : d)) };
         });
@@ -116,7 +126,7 @@ export function Workspace(props: PluginPageProps) {
       live = false;
     };
   }, [db, revision, t]);
-  const changed = useCallback(() => window.dispatchEvent(new CustomEvent("duolo:connections-changed")), []);
+  const changed = announce;
 
   /** Projects a connection can be linked to: Duolo keeps no grants for one on another host. */
   const local = useMemo(() => projects.filter((p) => !p.host), [projects]);
@@ -161,11 +171,27 @@ export function Workspace(props: PluginPageProps) {
       return show({ ...s, numbers: number }, { id: `sql:${number}`, kind: "sql", connection: id, sql, number });
     });
   };
-  const openReport = (item: Activity, report?: Report) => {
+  /** Shows the conversation's results, at one of them. */
+  const analysis = (id?: string) => {
     if (task === null) return;
-    setSeen((ids) => [...ids, item.record.id]);
-    open({ id: `report:${item.record.id}`, kind: "report", connection: item.connection, task, record: item.record.id, time: item.record.time, report });
+    setDrawer(false);
+    setState((s) => ({ ...addBlocks(s, task, [], id), active: analysisId(task) }));
+    if (!id) return;
+    flash(id);
+    // It may still have to be fetched and drawn.
+    const show = (left: number) => {
+      const block = root.current?.querySelector(`[data-db-block="${CSS.escape(id)}"]`);
+      if (block) block.scrollIntoView({ block: "nearest" });
+      else if (left) setTimeout(() => show(left - 1), 60);
+    };
+    requestAnimationFrame(() => show(20));
   };
+  const keepResult = (c: DatabaseConnection) =>
+    task === null ? undefined : (report: Report) => {
+      const id = `mine:${report.id}`;
+      setState((s) => addBlocks(s, task, [{ id, connection: c.id, version: version(c), title: titleOf(report.sql), at: Date.now(), mine: true, report }]));
+      analysis(id);
+    };
   const pick = (id: string) => setState((s) => ({ ...s, connection: id, active: s.docs.some((d) => d.id === s.active && d.connection === id) ? s.active : null }));
   const leave = (doc: Doc) => {
     if (doc.kind === "table" && countEdits(doc.edits)) return setClosing(doc.id);
@@ -173,8 +199,50 @@ export function Workspace(props: PluginPageProps) {
   };
   const active = state.docs.find((d) => d.id === state.active) ?? null;
 
-  const { pending, records } = activity;
-  const latest = records.find((item) => item.available);
+  const { pending, records, proposals = [] } = activity;
+  const results = records.filter((item) => item.available && item.record.success && item.record.action === "query");
+  const latest = results[0];
+  const inAnalysis = beside && !folded && task !== null && state.active === analysisId(task);
+  const newest = latest ? (latest.record.at ?? latest.record.time * 1000) : 0;
+  useEffect(() => {
+    if (inAnalysis && newest) setSeen((s) => ({ ...s, [task]: newest }));
+  }, [inAnalysis, newest, task]);
+  const unseen = results.filter((r) => (r.record.at ?? r.record.time * 1000) > (seen[task ?? -1] ?? 0));
+  /** The query a suggestion is for: the one it names, or the one opened for it. */
+  const isFor = (p: DatabaseProposal, doc: Doc) =>
+    doc.kind === "sql" && p.connection === doc.connection && (p.id === doc.offer || (p.query === doc.number && !proposals.some((x) => x.id === doc.offer)));
+  const offerFor = (doc: Doc) => proposals.find((p) => isFor(p, doc));
+  const showOffer = (id: string) => {
+    const offer = proposals.find((p) => p.id === id);
+    if (!offer) return;
+    setDrawer(false);
+    setState((s) => {
+      const doc = s.docs.find((d) => isFor(offer, d));
+      if (doc) return show(s, doc);
+      const number = s.numbers + 1;
+      return show({ ...s, numbers: number }, { id: `sql:${number}`, kind: "sql", connection: offer.connection, sql: "", number, offer: id });
+    });
+  };
+  const settle = (id: string) => {
+    if (task !== null) void db.settle(task, id).then(announce, onError);
+  };
+  const preview = () => {
+    if (task === null || !pending?.connection || !pending.operation?.sql) return;
+    open({ id: `preview:${pending.id}`, kind: "preview", connection: pending.connection, task, request: pending.id, sql: pending.operation.sql });
+  };
+  // What the user pointed at in the chat.
+  const { wanted } = desk;
+  useEffect(() => {
+    if (!wanted || !beside || folded || wanted.task !== task || !ready || !library || !drivers.length) return;
+    tell({ wanted: null });
+    if (wanted.place.kind === "result") analysis(wanted.place.id);
+    else if (wanted.place.kind === "offer") showOffer(wanted.place.id);
+    else preview();
+  });
+  useEffect(() => {
+    tell({ beside: beside && !folded ? task : null });
+    return () => tell({ beside: null });
+  }, [beside, folded, task]);
   // Asked for from a task: to what its agent needs answered, or read last. From a project: to a connection of its own.
   const answered = useRef(0);
   useEffect(() => {
@@ -182,8 +250,9 @@ export function Workspace(props: PluginPageProps) {
     if (beside) {
       if (!ready) return;
       answered.current = opened;
+      if (wanted) return;
       if (pending?.connection) pick(pending.connection);
-      else if (!pending && latest) openReport(latest);
+      else if (!pending && latest) analysis();
       else if (linked.length && !linked.includes(connection?.id ?? "")) pick(linked[0]);
       return;
     }
@@ -206,13 +275,22 @@ export function Workspace(props: PluginPageProps) {
       entries: tasks.slice(0, 20).map(({ x, p }) => ({ label: `${x.untitled ? t("task.untitled") : x.title} · ${p.name}`, run: () => onReference(x.id, ref) })),
     });
   };
-  /** Whether some task's agent could take a reference to it: those of the projects it is linked to. */
-  const referable = (c: DatabaseConnection) => local.some((p) => c.projects?.includes(p.id) && p.tasks.length > 0);
-  const referReport = (c: DatabaseConnection) => (referable(c) ? (report: Report, at: HTMLElement) => refer(c, resultRef(t, c, report), at) : undefined);
+  const [chips, setChips] = useState<Reference[]>([]);
+  const [askFocus, setAskFocus] = useState(0);
+  /** To the chat beside, or into the question asked from here. */
+  const hand = (c: DatabaseConnection, ref: Reference, at: HTMLElement) => {
+    if (beside) return refer(c, ref, at);
+    setChips((refs) => [...refs.filter((r) => r.id !== ref.id), ref]);
+    setAskFocus((n) => n + 1);
+  };
+  /** Whether some agent could take a reference to it. Beside a task: one of a project it is linked to. */
+  const referable = (c: DatabaseConnection) => !beside || local.some((p) => c.projects?.includes(p.id) && p.tasks.length > 0);
+  const referReport = (c: DatabaseConnection) => (referable(c) ? (report: Report, at: HTMLElement) => hand(c, resultRef(t, c, report), at) : undefined);
   const fix = (c: DatabaseConnection) =>
     referable(c)
       ? (sql: string, message: string, at: HTMLElement) =>
-          refer(c, {
+          hand(c, {
+            id: JSON.stringify([c.id, "error", sql]),
             source: SOURCE,
             version: version(c),
             kind: "error",
@@ -223,29 +301,15 @@ export function Workspace(props: PluginPageProps) {
           }, at)
       : undefined;
 
-  const asked = pending && entries.find(([c]) => c.id === (pending.connection ?? connection?.id));
-  const target = asked ?? (pending && !pending.connection ? entries[0] : undefined);
-  const resolve = async (decision: "read" | "once" | "deny") => {
-    if (!pending || !target || !project || task === null) return;
-    setResolving(true);
-    setError("");
-    try {
-      const output = await db.resolve(project.id, task, target[0], pending.id, decision);
-      if ("columns" in output && pending.operation) {
-        const now = Date.now() / 1000;
-        const sql = pending.operation.sql ?? "";
-        const plain = pending.operation.paramsText === "[]";
-        openReport(
-          { connection: target[0].id, available: true, rows: null, elapsedMs: null, record: { id: pending.id, complete: true, parameterized: !plain, task, time: now, sql, action: pending.operation.action, success: true } },
-          { id: pending.id, time: now, sql, result: output, reusable: plain && pending.operation.action === "query", parameterized: !plain },
-        );
-      }
-    } catch (e) {
-      onError(e);
-    } finally {
-      refresh();
-      setResolving(false);
-    }
+  /** The request was answered: what it returned, if anything, goes on the analysis page. A write says what it did. */
+  const answeredWith = (asked: NonNullable<DatabaseActivity["pending"]>, c?: DatabaseConnection) => (result: DatabaseResult | null) => {
+    if (!result || task === null) return;
+    const sql = asked.operation?.sql ?? "";
+    const wrote = asked.operation?.action === "execute";
+    if (wrote && !result.columns.length) return setWrote(t("db.affected", { count: result.affected ?? 0 }));
+    if (wrote && c)
+      setState((s) => addBlocks(s, task, [{ id: asked.id, connection: c.id, version: version(c), title: titleOf(sql), at: Date.now(), report: { id: asked.id, time: Date.now() / 1000, sql, result, reusable: false } }]));
+    analysis(asked.id);
   };
   const access = connection && entries.find(([c]) => c.id === connection.id);
   const grant = async (level: DatabaseAccess) => {
@@ -253,7 +317,9 @@ export function Workspace(props: PluginPageProps) {
     if (!project || task === null || !connection) return;
     try {
       if (!access) await db.link(project.id, connection.id);
-      await db.grant(project.id, task, connection.id, level, level && pending && !pending.connection ? pending.id : undefined);
+      const answers = level && pending && !pending.connection ? pending.id : undefined;
+      await db.grant(project.id, task, connection.id, level, answers);
+      if (answers && agentOfTask) void db.askAgent(task, agentOfTask.agent, t("db.goOn")).catch(() => {});
       changed();
     } catch (e) {
       onError(e);
@@ -264,35 +330,112 @@ export function Workspace(props: PluginPageProps) {
     return writer && inView !== null ? { task: inView, agent: writer.id } : null;
   }, [project, inView]);
 
+  // ---- Asking from here ----
+
+  /** The task last seen beside the page: covered, the conversation goes on with it. */
+  const [shared, setShared] = useState<number | null>(null);
+  useEffect(() => {
+    if (beside) setShared(task);
+  }, [beside, task]);
+  const askTargets = useMemo<AskTarget[]>(() => {
+    const name = (id: number) => projects.flatMap((p) => p.tasks).find((x) => x.id === id);
+    const own = task !== null && here !== null ? name(task) : undefined;
+    const list: AskTarget[] = [{ key: "new", label: t("db.newChat"), hint: t("db.newChatHint"), to: { project: null } }];
+    const near = local.filter((p) => p.id === here || (connection?.projects ?? []).includes(p.id)).sort((a, b) => Number(b.id === here) - Number(a.id === here));
+    list.push(...near.slice(0, 6).map((p) => ({ key: `project:${p.id}`, label: t("db.newChatIn", { project: p.name }), to: { project: p.id } })));
+    if (own) list.push({ key: `task:${own.id}`, label: t("db.continueChat", { task: own.id }), hint: own.untitled ? undefined : own.title, to: { task: own.id } });
+    return list;
+  }, [projects, local, here, task, connection, t]);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const target = askTargets.find((x) => x.key === (chosen ?? (shared !== null && shared === task ? `task:${shared}` : "new"))) ?? askTargets[0];
+  const goesOn = "task" in target.to ? target.to.task : null;
+  /** What that task may do already. */
+  const [had, setHad] = useState<{ task: number; list: [DatabaseConnection, DatabaseAccess][] } | null>(null);
+  useEffect(() => {
+    if (beside || goesOn === null || here === null) return;
+    let live = true;
+    db.list(here, goesOn).then((list) => live && setHad({ task: goesOn, list }), () => {});
+    return () => {
+      live = false;
+    };
+  }, [db, beside, goesOn, here, revision]);
+  const levelOf = (c: DatabaseConnection): DatabaseAccess => (had && had.task === goesOn ? (had.list.find(([x]) => x.id === c.id)?.[1] ?? null) : null);
+  const [picked, setPicked] = useState<{ key: string; level: DatabaseAccess } | null>(null);
+  const pickedKey = `${connection?.id}/${target.key}`;
+  const askLevel = picked?.key === pickedKey ? picked.level : ((connection && levelOf(connection)) ?? "read");
+  /** The document left out of the question. */
+  const [leftOut, setLeftOut] = useState<string | null>(null);
+  const seenDoc = (): Reference | null => {
+    if (!connection || !active || active.id === leftOut || active.connection !== connection.id) return null;
+    const ref = active.kind === "table" ? connectionRef(connection, active) : active.kind === "sql" && active.sql.trim() ? queryRef(connection, `${t("db.tabQuery")} ${active.number}`, active.number, active.sql) : null;
+    return ref && !chips.some((r) => r.id === ref.id) ? ref : null;
+  };
+  const auto = seenDoc();
+  const ask = async (text: string) => {
+    if (!connection) return false;
+    const refs = [...(auto ? [auto] : []), ...chips];
+    if (!refs.some((r) => r.data.connection === connection.id)) refs.unshift(connectionRef(connection));
+    // Sending lets this conversation use what is asked about, as the question shows, and nothing else.
+    const used = connections.filter((c) => refs.some((r) => r.data.connection === c.id));
+    const message: PageAsk = {
+      text,
+      refs,
+      to: target.to,
+      prepare: async (inProject, id) => {
+        // A task that goes on keeps what it may do, unless another level was picked here. Asked now: what the
+        // question showed may not have been loaded yet.
+        const now = new Map(goesOn === null ? [] : (await db.list(inProject, id)).map(([c, access]) => [c.id, access]));
+        for (const c of used) {
+          const chose = c.id === connection.id && picked?.key === pickedKey ? picked.level : null;
+          const level = chose ?? now.get(c.id) ?? "read";
+          if (!c.projects.includes(inProject)) await db.link(inProject, c.id);
+          if (goesOn === null || now.get(c.id) !== level) await db.grant(inProject, id, c.id, level);
+        }
+        changed();
+      },
+    };
+    if (!(await onAsk(message))) return false;
+    setChips([]);
+    setChosen(null);
+    setPicked(null);
+    setLeftOut(null);
+    return true;
+  };
+
   // ---- Room and keys ----
 
   useEffect(() => {
     if (!root.current) return;
-    const watch = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < NARROW));
+    // Folded away it keeps the shape it comes back in.
+    const watch = new ResizeObserver(([entry]) => entry.contentRect.width > 60 && setNarrow(entry.contentRect.width < NARROW));
     watch.observe(root.current);
     return () => watch.disconnect();
   }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const mine = e.target === document.body || root.current?.contains(e.target as Node);
-      if (!mine || composing(e) || !matches(e, "⌘P")) return;
+      if (!mine || composing(e) || e.defaultPrevented || folded) return;
+      if (matches(e, "⌘P")) setQuick((on) => !on);
+      else if (!matches(e, "⌘L")) return;
+      else if (beside) onFocusTask();
+      else setAskFocus((n) => n + 1);
       e.preventDefault();
-      setQuick((on) => !on);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, []);
+  }, [beside, folded, onFocusTask]);
   useEffect(() => {
     root.current?.querySelector('.db-tabbar [aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [state.active, narrow]);
   const treeOpen = narrow ? drawer : state.tree;
   const toggleTree = () => (narrow ? setDrawer(!drawer) : setState((s) => ({ ...s, tree: !s.tree })));
 
-  const titleOf = (doc: Doc) => {
+  const titleFor = (doc: Doc) => {
     switch (doc.kind) {
       case "table": return doc.table;
       case "sql": return `${t("db.tabQuery")} ${doc.number}`;
-      case "report": return `#${doc.task} · ${time(doc.time)}`;
+      case "analysis": return `${t("db.analysis")} · #${doc.task}`;
+      case "preview": return `${t("db.previewWrite")} · #${doc.task}`;
       case "settings": return connections.find((c) => c.id === doc.connection)?.name ?? "";
       case "history": return t("db.history");
       case "add": return t("db.add");
@@ -331,6 +474,14 @@ export function Workspace(props: PluginPageProps) {
           />
         </div></div>
       );
+    if (doc.kind === "analysis")
+      return on && (
+        <AnalysisView key={doc.id} doc={doc} project={project?.id ?? null} records={doc.task === task ? results : []} connections={connections} versions={new Map(connections.map((x) => [x.id, version(x)]))}
+          asking={beside && doc.task === task} exportCsv={exportCsv} onQuery={(id, sql) => newSql(id, sql)}
+          onAdd={(blocks: Block[]) => setState((s) => addBlocks(s, doc.task, blocks))}
+          onChange={(update) => setState((s) => changeBlocks(s, doc.task, update))}
+          onReference={(id) => { const of = connections.find((x) => x.id === id); return of && referReport(of); }} />
+      );
     if (!c || !cat) return null;
     switch (doc.kind) {
       case "table":
@@ -342,13 +493,11 @@ export function Workspace(props: PluginPageProps) {
         return (
           <SqlView key={doc.id} doc={doc} update={(patch) => setState((s) => change(s, doc.id, patch))} connection={c} connections={connections} catalog={cat} active={on}
             saved={saved} onSave={save} onConnection={(id) => setState((s) => ({ ...change(s, doc.id, { connection: id, report: undefined }), connection: id }))}
-            onReference={referReport(c)} onFix={fix(c)} exportCsv={exportCsv} />
+            onReference={referReport(c)} onFix={fix(c)} onKeep={keepResult(c)}
+            onAsk={referable(c) ? (sql, at) => hand(c, queryRef(c, titleFor(doc), doc.number, sql), at) : undefined} offer={offerFor(doc)} onSettle={settle} exportCsv={exportCsv} />
         );
-      case "report":
-        return on && (
-          <ReportView key={doc.id} doc={doc} update={(patch) => setState((s) => change(s, doc.id, patch))} connection={c} item={records.find((r) => r.record.id === doc.record)}
-            project={project?.id ?? null} onEdit={(sql) => newSql(c.id, sql)} onReference={referReport(c)} exportCsv={exportCsv} />
-        );
+      case "preview":
+        return on && <PreviewView key={doc.id} doc={doc} connection={c} waiting={beside && ready ? pending?.id === doc.request : null} />;
       case "settings":
         return on && (
           <Settings key={doc.id} connection={c} drivers={drivers} projects={local} project={here} task={inView} revision={revision} onChanged={changed}
@@ -359,17 +508,41 @@ export function Workspace(props: PluginPageProps) {
         );
       case "history":
         return on && (
-          <HistoryView key={doc.id} doc={doc} records={records} revision={activityRevision} onReport={openReport} onPick={(sql) => newSql(c.id, sql)} />
+          <HistoryView key={doc.id} doc={doc} records={task === null ? [] : results} revision={activityRevision} onReport={(item) => analysis(item.record.id)} onPick={(sql) => newSql(c.id, sql)} />
         );
     }
   };
   const dirty = closing && state.docs.find((d) => d.id === closing);
-  const fresh = beside && latest && !seen.includes(latest.record.id) && !state.docs.some((d) => d.id === `report:${latest.record.id}`) ? latest : null;
+  const fresh = beside && !inAnalysis && unseen.length ? unseen[0] : null;
   const freshName = connections.find((c) => c.id === fresh?.connection)?.name;
+  const offered = beside && proposals.find((p) => connections.some((c) => c.id === p.connection) && !(active && offerFor(active)?.id === p.id));
+  // The chat beside shows it, with the answers there are.
+  const asksHere = beside && project && task !== null && pending && !desk.chats.includes(task);
+  const hero = !beside && !active && loaded;
+  const askBar = !beside && !folded && loaded && connection && (
+    <AskBar key="ask" connection={connection} level={askLevel} onLevel={(level) => setPicked({ key: pickedKey, level })} auto={auto} onAuto={() => active && setLeftOut(active.id)}
+      refs={chips} onRefs={setChips} targets={askTargets} target={target} onTarget={setChosen} focus={askFocus} hero={hero} onSend={ask} />
+  );
   return (
     <Db.Provider value={db}>
       <AgentOfTask.Provider value={agentOfTask}>
-        <div className={`db-workspace${narrow ? " is-narrow" : ""}`} ref={root}>
+        <div className={`db-workspace${narrow ? " is-narrow" : ""}${folded ? " is-folded" : ""}`} ref={root}>
+          {folded && (
+            <Rail waiting={!!pending || !!offered} onClose={onClose}
+              tabs={[
+                ...(task !== null && unseen.length > 0 && !state.docs.some((d) => d.id === analysisId(task)) ? [{ id: analysisId(task), label: `${t("db.analysis")} · #${task}`, icon: <ChartColumn size={16} strokeWidth={1.75} />, on: false, count: unseen.length }] : []),
+                ...state.docs.map((doc) => {
+                  const Icon = ICONS[doc.kind];
+                  return { id: doc.id, label: titleFor(doc), icon: <Icon size={16} strokeWidth={1.75} />, on: doc.id === state.active, count: doc.id === analysisId(task ?? -1) ? unseen.length : 0 };
+                }),
+              ]}
+              onOpen={(id) => {
+                onFold(false);
+                if (id && id === analysisId(task ?? -1)) analysis();
+                else if (id) setState((s) => ({ ...s, active: id, connection: s.docs.find((d) => d.id === id)?.connection ?? s.connection }));
+              }} />
+          )}
+          <div className="db-panes" hidden={folded}>
           {treeOpen && narrow && <div className="db-shade" onMouseDown={() => setDrawer(false)} />}
           {treeOpen && (
             <Tree
@@ -386,7 +559,7 @@ export function Workspace(props: PluginPageProps) {
               onNew={() => connection && newSql(connection.id)}
               onHistory={history}
               onSettings={settings}
-              onReference={connection && referable(connection) ? (table, at) => refer(connection, connectionRef(connection, table), at) : undefined}
+              onAsk={connection && referable(connection) ? (table, at) => hand(connection, connectionRef(connection, table), at) : undefined}
             />
           )}
           <div className="db-work">
@@ -398,7 +571,7 @@ export function Workspace(props: PluginPageProps) {
                 {connection ? <Dot ok={connection.ok} /> : <Database size={13} />}
                 <span className="ellipsis">
                   {connection?.name ?? t("db.title")}
-                  {active && active.kind !== "settings" && <><span className="dim"> / </span>{titleOf(active)}</>}
+                  {active && active.kind !== "settings" && <><span className="dim"> / </span>{titleFor(active)}</>}
                 </span>
                 <span className="grow" />
                 <small className="ellipsis">{driverName}</small>
@@ -424,12 +597,17 @@ export function Workspace(props: PluginPageProps) {
                   )}
                 </span>
               )}
+              {task !== null && !beside && <button className="icon-btn" title={`${t("db.fold")} ${kbd("⌘⌥B")}`} aria-label={t("db.fold")} onClick={() => { onExpand(false); onFold(true); }}><PanelRightClose size={15} strokeWidth={1.75} /></button>}
               {task !== null && (beside ? (
                 <button className="icon-btn" title={t("db.expand")} aria-label={t("db.expand")} onClick={() => onExpand(true)}><Maximize2 size={14} strokeWidth={1.75} /></button>
               ) : (
                 <button className="icon-btn" title={t("db.beside", { task: taskTitle && !taskTitle.untitled ? taskTitle.title : `#${task}` })} aria-label={t("db.beside", { task: `#${task}` })} onClick={() => onExpand(false)}><Columns2 size={14} strokeWidth={1.75} /></button>
               ))}
-              <button className="icon-btn" title={t("common.collapse")} aria-label={t("common.collapse")} onClick={onClose}><X size={15} strokeWidth={1.75} /></button>
+              {beside ? (
+                <button className="icon-btn" title={`${t("db.fold")} ${kbd("⌘⌥B")}`} aria-label={t("db.fold")} onClick={() => onFold(true)}><PanelRightClose size={15} strokeWidth={1.75} /></button>
+              ) : (
+                <button className="icon-btn" title={t("common.collapse")} aria-label={t("common.collapse")} onClick={onClose}><X size={15} strokeWidth={1.75} /></button>
+              )}
             </header>
             {state.docs.length > 0 && (
               <div className="db-tabbar">
@@ -439,14 +617,14 @@ export function Workspace(props: PluginPageProps) {
                     const on = doc.id === state.active;
                     const edited = doc.kind === "table" && countEdits(doc.edits) > 0;
                     return (
-                      <div key={doc.id} role="tab" tabIndex={0} aria-selected={on} title={titleOf(doc)} className={`sp-tab${on ? " is-on" : ""}${doc.kind === "table" && doc.passing ? " is-passing" : ""}`}
+                      <div key={doc.id} role="tab" tabIndex={0} aria-selected={on} title={titleFor(doc)} className={`sp-tab${on ? " is-on" : ""}${doc.kind === "table" && doc.passing ? " is-passing" : ""}`}
                         onClick={() => setState((s) => show(s, doc))}
                         onDoubleClick={() => doc.kind === "table" && setState((s) => change(s, doc.id, { passing: false }))}
                         onAuxClick={(e) => e.button === 1 && leave(doc)}
                         onKeyDown={(e) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && setState((s) => show(s, doc))}
                       >
                         <span className="sp-tab-ico"><Icon size={13} strokeWidth={1.75} /></span>
-                        <span className="ellipsis">{titleOf(doc)}</span>
+                        <span className="ellipsis">{titleFor(doc)}</span>
                         {edited && <span className="db-edited" />}
                         <button className="sp-tab-close" title={t("common.collapse")} aria-label={t("common.collapse")} onClick={(e) => { e.stopPropagation(); leave(doc); }}><X size={11} /></button>
                       </div>
@@ -458,11 +636,27 @@ export function Workspace(props: PluginPageProps) {
                 <span className="db-tools" ref={setTools} />
               </div>
             )}
-            {pending && target && beside && <ApprovalCard pending={pending} target={target} busy={resolving} resolve={(d) => void resolve(d)} />}
+            {asksHere && (
+              <ApprovalCard key={pending.id} db={db} project={project.id} task={task} agent={agentOfTask?.agent ?? null} pending={pending} entries={entries} connection={connection?.id} onPreview={preview} onDone={answeredWith(pending, connections.find((c) => c.id === pending.connection))} />
+            )}
+            {beside && failed && !desk.chats.includes(failed.task) && failed.request !== pending?.id && <FailureNote failed={failed} />}
+            {wrote && (
+              <div className="db-message" role="status">
+                <Check size={13} strokeWidth={1.75} />
+                <span className="grow">{wrote}</span>
+                <button className="icon-btn" title={t("voice.dismiss")} aria-label={t("voice.dismiss")} onClick={() => setWrote("")}><X size={12} /></button>
+              </div>
+            )}
+            {offered && (
+              <button className="db-latest" onClick={() => showOffer(offered.id)}>
+                <SquarePen size={13} strokeWidth={1.75} />
+                <span className="ellipsis">{t(offered.query ? "db.offer" : "db.offerNew")}{offered.note && ` · ${offered.note}`}</span>
+              </button>
+            )}
             {fresh && !pending && (
-              <button className="db-latest" onClick={() => openReport(fresh)}>
-                <ScanText size={13} strokeWidth={1.75} />
-                <span className="ellipsis">{t("db.agentRead", { name: freshName ?? "" })} · {t("db.result", { count: fresh.rows ?? 0, ms: fresh.elapsedMs ?? 0 })}</span>
+              <button className="db-latest" onClick={() => analysis(fresh.record.id)}>
+                <ChartColumn size={13} strokeWidth={1.75} />
+                <span className="ellipsis">{t("db.agentRead", { name: freshName ?? "" })} · {titleOf(fresh.record.sql, fresh.record.title)}</span>
               </button>
             )}
             {dirty && dirty.kind === "table" && (
@@ -486,7 +680,8 @@ export function Workspace(props: PluginPageProps) {
             )}
             {loaded && state.docs.map(view)}
             {!loaded && !loadError && <div className="db-empty">{t("common.pleaseWait")}</div>}
-            {loaded && !active && (
+            {hero && connection && askBar}
+            {loaded && !active && !(hero && connection) && (
               <div className="db-empty db-start">
                 <Database size={26} strokeWidth={1.25} />
                 <span>{t(connection ? "db.startHint" : "db.startEmpty")}</span>
@@ -503,6 +698,8 @@ export function Workspace(props: PluginPageProps) {
               </div>
             )}
           </div>
+          </div>
+          {!hero && askBar}
           {quick && (
             <QuickOpen connections={connections} connection={connection} catalog={catalog} saved={saved} onClose={() => setQuick(false)}
               onTable={(table) => connection && openTable(connection.id, table)} onSql={(sql) => connection && newSql(connection.id, sql)}
@@ -512,45 +709,6 @@ export function Workspace(props: PluginPageProps) {
         </div>
       </AgentOfTask.Provider>
     </Db.Provider>
-  );
-}
-
-/** What an agent read: its rows as they were then, and the statement it ran. */
-function ReportView({ doc, update, connection, item, project, onEdit, onReference, exportCsv }: {
-  doc: ReportDoc;
-  update(patch: Partial<ReportDoc>): void;
-  connection: DatabaseConnection;
-  item?: Activity;
-  project: string | null;
-  onEdit(sql: string): void;
-  onReference?(report: Report, at: HTMLElement): void;
-  exportCsv(data: string): Promise<void>;
-}) {
-  const db = useDatabase();
-  const t = useT();
-  const [error, setError] = useState("");
-  const { report } = doc;
-  useEffect(() => {
-    if (report || !item || project === null) return;
-    let live = true;
-    readReport(db, project, doc.task, item, t("db.expired")).then(
-      (next) => live && update({ report: next }),
-      (e) => live && setError(errorMessage(t, e)),
-    );
-    return () => {
-      live = false;
-    };
-  }, [report, item?.record.id, project, db]);
-  if (!report) return <div className="db-empty">{error || t(item ? "common.pleaseWait" : "db.expired")}</div>;
-  return (
-    <div className="db-doc">
-      <div className="db-statement">
-        <code className="selectable grow">{report.sql}</code>
-        {report.parameterized && <small className="db-hint">{t("db.parametersOmitted")}</small>}
-        {report.reusable && <button className="btn small" onClick={() => onEdit(report.sql)}>{t("db.openQuery")}</button>}
-      </div>
-      <ResultView connection={connection} report={report} live onChange={(next) => update({ report: next })} onReference={onReference} exportCsv={exportCsv} />
-    </div>
   );
 }
 

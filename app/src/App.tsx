@@ -70,7 +70,9 @@ import { setDropHandler, type DropZone } from "./lib/paneDrag";
 import { requestShell } from "./lib/shellPanel";
 import { forgetSidePanelState, requestSidePanel } from "./lib/sidePanel";
 import { isMac, kbd, matches } from "./lib/platform";
-import { QUICK } from "./lib/quick";
+import { QUICK, projectFor } from "./lib/quick";
+import type { PageAsk } from "./ui";
+import { referenceBytes, withReferences } from "./components/TaskContext";
 import { requestNotes } from "./lib/notes";
 import { useLaterInput } from "./lib/useLaterInput";
 import { dropAllUnsaved, unsavedIn } from "./lib/unsaved";
@@ -256,6 +258,7 @@ export function App() {
   }, []);
 
   const current = view.kind === "task" ? findTask(snap, view.task) : null;
+  const page = usePluginPage(view, current?.task.id ?? null);
   const blankTask = useRef<number | null>(null);
   useEffect(() => {
     const task = current?.task;
@@ -404,7 +407,7 @@ export function App() {
 
   /** Reuse a blank task only when there is no request or launch override to apply. */
   const createTask = useCallback(
-    async (project: string, prompt: string, opts: NewTaskOptions = {}): Promise<boolean> => {
+    async (project: string, prompt: string, opts: NewTaskOptions = {}, prepare?: (task: number) => Promise<void>): Promise<boolean> => {
       const p = snapRef.current?.projects.find((x) => x.id === project);
       // Whether new tasks get a git worktree of their own, asked each time: Settings may have changed it since.
       const worktree = opts.repo && !prompt ? await api.worktreeForNewTasks().catch(() => null) : null;
@@ -426,6 +429,8 @@ export function App() {
         const on = taskOn(id);
         if (on) await syncHost(on.host).catch(() => {});
         await refresh();
+        // Before the task is in view: that starts its agent. Failing, the agent still gets the message and asks.
+        await prepare?.(id).catch(fail);
         setView({ kind: "task", task: id });
       } catch (err) {
         fail(err);
@@ -436,6 +441,37 @@ export function App() {
       return created;
     },
     [openTask, refresh, fail],
+  );
+
+  /** A message from a plugin's page: to a task there is, or as the request of a new one. */
+  const askFromPage = useCallback(
+    async ({ text, refs, to, prepare }: PageAsk): Promise<boolean> => {
+      try {
+        if (!("task" in to)) {
+          const project = await projectFor(to.project ?? QUICK);
+          const defaults = await api.agentDefaults();
+          // What a plugin shows in the conversation needs the chat.
+          const surface = pluginOf(defaults.writer)?.chat === true ? "chat" : undefined;
+          return await createTask(project, withReferences(text, refs, t("context.heading")), { surface }, prepare && ((task) => prepare(project, task)));
+        }
+        const found = findTask(snapRef.current, to.task);
+        const writer = found && writerOf(found.task);
+        if (!found || !writer) return false;
+        await prepare?.(found.project.id, to.task);
+        if (writer.surface === "chat" && isLive(writer.status) && !found.task.host && referenceBytes(refs) > 2048) {
+          await api.sendChatContext({ task: to.task, agent: writer.id }, text, refs, []);
+        } else {
+          const sent = await api.execute({ type: "send_message", task: to.task, text: withReferences(text, refs, t("context.heading")) });
+          if (!sent.ok) throw { code: sent.error ?? "internal" };
+        }
+        openTask(to.task);
+        return true;
+      } catch (err) {
+        fail(err);
+        return false;
+      }
+    },
+    [createTask, openTask, fail, t],
   );
 
   /** ⌘N：打开新建任务面板。 */
@@ -1004,7 +1040,9 @@ export function App() {
   handlers.current["toggle-sidebar"] = toggleSidebar;
   handlers.current["toggle-right-panel"] = () => {
     const v = viewRef.current;
-    if (v.kind === "task") requestSidePanel(v.task, { type: "toggle-panel" });
+    // A plugin's page on the right is what the key folds away and brings back.
+    if (page.shown && !page.shown.full) page.fold(!page.shown.folded);
+    else if (v.kind === "task") requestSidePanel(v.task, { type: "toggle-panel" });
   };
   handlers.current["changes"] = () => {
     const v = viewRef.current;
@@ -1207,7 +1245,6 @@ export function App() {
   const waitingCount = userProjects(snap)
     .flatMap((p) => p.tasks)
     .filter((task) => writerOf(task)?.status === "needs_input").length;
-  const page = usePluginPage(view, current?.task.id ?? null);
   const sidebarToggleLabel = t(sidebarCollapsed ? "sidebar.show" : "sidebar.hide");
   const addDialogProjects = addingProject?.known ?? (adder.wslOffer ? knownProjects() : null);
   return (
@@ -1384,8 +1421,8 @@ export function App() {
             onProjectAdded={(id) => projectAdded(id, [])}
           />
         )}</div>}
-        {page.shown && !page.shown.full && (
-          <PaneDivider vertical onDrag={page.drag} onEven={page.even} />
+        {page.shown && !page.shown.full && !page.shown.folded && (
+          <PaneDivider vertical onStart={page.grab} onDrag={page.drag} onEven={page.even} />
         )}
         {page.shown && (
           <PluginPage
@@ -1393,6 +1430,7 @@ export function App() {
             projects={userProjects(snap)}
             current={current && current.task.id !== snap?.bot ? { task: current.task, project: current.project.id } : null}
             onOpenTask={openTask}
+            onAsk={askFromPage}
           />
         )}
         </div>
