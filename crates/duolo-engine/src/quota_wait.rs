@@ -238,6 +238,7 @@ impl Engine {
     /// waited for is kept: the button, and going on by itself. Neither waiting nor failed to start: the user switched
     /// accounts with enough usage left.
     pub(crate) fn restart_now(&mut self, key: AgentKey) -> Result<()> {
+        self.ready_folder(key)?;
         let from = self.accounts.used.get(&key).map(Account::id).unwrap_or_default();
         let wait = self.accounts.waits.waiting.remove(&key);
         let failed = self.accounts.waits.failed.remove(&key);

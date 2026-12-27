@@ -2708,6 +2708,17 @@ impl Engine {
         self.changes.raise();
     }
 
+    /// Like [`Engine::queue_message`], but never given to the process running now, which is about to be replaced.
+    pub(crate) fn queue_for_restart(&mut self, key: AgentKey, message: impl Into<Outgoing>) {
+        let mut message = message.into();
+        self.note_turn(key);
+        if self.surface_of(key) == duolo_core::Surface::Chat {
+            message.delivery.get_or_insert_with(|| self.new_delivery());
+        }
+        self.live.pending.entry(key).or_default().push(message);
+        self.changes.raise();
+    }
+
     /// Like [`Engine::queue_message`], but ahead of messages already waiting (a new session's prompt or resume note).
     /// Duolo's own: not shown to the user as waiting, nor cancelled with theirs.
     pub(crate) fn queue_first(&mut self, key: AgentKey, message: impl Into<Outgoing>) {

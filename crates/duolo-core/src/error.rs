@@ -199,6 +199,9 @@ pub enum UserError {
     InvalidCloneUrl { url: String },
     #[error("{path} is not a folder")]
     NotAFolder { path: String },
+    /// What was to run in this folder can't: it was moved or deleted, or its drive isn't connected.
+    #[error("the folder {path} is gone")]
+    FolderGone { path: String },
     /// The folder new tasks and projects go to (see [`crate::storage`]) can't be made or written to.
     #[error("cannot create files in {path}, where new tasks and projects are stored")]
     StorageUnavailable { path: String },
@@ -561,6 +564,7 @@ impl UserError {
             Self::ProjectAccessDenied { .. } => "projectAccessDenied",
             Self::ProjectTooBroad { .. } => "projectTooBroad",
             Self::NotAFolder { .. } => "notAFolder",
+            Self::FolderGone { .. } => "folderGone",
             Self::StorageUnavailable { .. } => "storageUnavailable",
             Self::NoRepository => "noRepository",
             Self::NeedsGit => "needsGit",
@@ -783,6 +787,7 @@ impl UserError {
                 params.insert("url", url.clone());
             }
             Self::NotAFolder { path }
+            | Self::FolderGone { path }
             | Self::StorageUnavailable { path }
             | Self::CannotOpenFile { path }
             | Self::FileChanged { path }
@@ -1050,6 +1055,7 @@ mod tests {
             UserError::PathExists { path: "/x".into() },
             UserError::InvalidCloneUrl { url: "u".into() },
             UserError::NotAFolder { path: "/x".into() },
+            UserError::FolderGone { path: "/x".into() },
             UserError::StorageUnavailable { path: "/x".into() },
             UserError::CannotOpenFile { path: "/x".into() },
             UserError::FileChanged { path: "/x".into() },

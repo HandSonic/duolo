@@ -98,6 +98,36 @@ impl Engine {
                     || (named(parent) == SCRATCH_FOLDER && named(&task.worktree).starts_with(&format!("{}-", task.id)))
             })
     }
+
+    /// Makes the task's folder again when it is gone and is one Duolo made to run in: Duolo Bot's or a quick task's.
+    /// Those are often empty, so they are easily deleted as useless, and the task could never start again. Another
+    /// task's isn't: an empty folder in place of the user's code would only hide that it is gone. Whether it did.
+    pub(crate) fn make_own_folder(&self, id: duolo_core::TaskId) -> Result<bool> {
+        let task = self.state.task(id).ok_or(UserError::TaskNotFound)?;
+        let folder = task.folder();
+        if folder.is_dir() || !(self.is_bot(id) || self.owns_folder(task)) {
+            return Ok(false);
+        }
+        // Its drive isn't connected, say: another storage folder, as the error suggests, would not help this task.
+        duolo_core::storage::make_dir(folder)
+            .map_err(|_| UserError::FolderGone { path: folder.display().to_string() })?;
+        eprintln!("task {id}: its folder was gone, made again: {}", folder.display());
+        Ok(true)
+    }
+
+    /// Before `key` is started, and before what runs is stopped to start it again: its folder is there, made again if
+    /// it is Duolo's own ([`Engine::make_own_folder`]). There may have been files in a quick task's: its agent, picking
+    /// up where it was, is told that they are gone, and so is the user, who sees the message.
+    pub(crate) fn ready_folder(&mut self, key: duolo_core::AgentKey) -> Result<()> {
+        let made = self.make_own_folder(key.task)?;
+        let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
+        duolo_core::paths::check_run_dir(task.folder())?;
+        let worked = task.agent(key.agent).is_some_and(|a| a.launched && !a.kind.is_shell());
+        if made && worked && !self.is_bot(key.task) {
+            self.queue_for_restart(key, duolo_core::t("task.folderMadeAgain"));
+        }
+        Ok(())
+    }
 }
 
 /// The folder chosen for a quick task to run in: an existing folder that is not the home folder or a drive's top
@@ -174,6 +204,66 @@ mod tests {
         ] {
             assert!(matches!(err.downcast_ref(), Some(UserError::StorageUnavailable { .. })), "{err:#}");
         }
+    }
+
+    /// Even with the folder all of them are in gone; a folder the user chose is theirs, and isn't made again.
+    #[test]
+    fn a_quick_tasks_own_folder_is_made_again_when_it_is_gone() {
+        let (dir, mut engine, _) = engine_with_repo();
+        let parent = dir.path().join("DuoloProjects");
+        let project = engine.scratch_project_in(&parent).unwrap();
+        let chosen = dir.path().join("chosen");
+        std::fs::create_dir_all(&chosen).unwrap();
+        let own = engine.create_task(&project, "Sum the invoices").unwrap();
+        let opts = TaskOptions { dir: Some(chosen.clone()), ..Default::default() };
+        let theirs = engine.create_task_with(&project, "Sort the photos", &opts).unwrap();
+        let key = |engine: &Engine, id| engine.state().task(id).unwrap().key(0);
+        std::fs::remove_dir_all(&parent).unwrap();
+        std::fs::remove_dir_all(&chosen).unwrap();
+
+        engine.start_agent(key(&engine, own)).unwrap();
+        assert!(engine.state().task(own).unwrap().worktree.is_dir());
+        let told = |engine: &Engine| {
+            let said = duolo_core::t("task.folderMadeAgain");
+            engine.live.pending.get(&key(engine, own)).into_iter().flatten().any(|m| m.text == said)
+        };
+        assert!(!told(&engine), "nothing was lost before its first start");
+        let err = engine.start_agent(key(&engine, theirs)).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::FolderGone { .. })), "{err:#}");
+        assert!(!chosen.exists());
+        engine.shutdown();
+    }
+
+    /// Its agent worked there before: it is told, so that it doesn't look for its files or do the work again.
+    #[test]
+    fn an_agent_is_told_when_its_folder_was_made_again() {
+        let (dir, mut engine, _) = engine_with_repo();
+        let project = engine.scratch_project_in(&dir.path().join("DuoloProjects")).unwrap();
+        let id = engine.create_task(&project, "Sum the invoices").unwrap();
+        let key = engine.state().task(id).unwrap().key(0);
+        let launched = |state: &mut duolo_core::State| {
+            state.task_mut(id).and_then(|t| t.agent_mut(key.agent)).unwrap().launched = true;
+            Ok(())
+        };
+        engine.update(launched).unwrap();
+        let told = |engine: &Engine| {
+            let said = duolo_core::t("task.folderMadeAgain");
+            engine.live.pending.get(&key).into_iter().flatten().filter(|m| m.text == said).count()
+        };
+        engine.ready_folder(key).unwrap();
+        assert_eq!(told(&engine), 0);
+        let folder = engine.state().task(id).unwrap().worktree.clone();
+        std::fs::remove_dir_all(&folder).unwrap();
+        engine.ready_folder(key).unwrap();
+        engine.ready_folder(key).unwrap();
+        assert!(folder.is_dir());
+        assert_eq!(told(&engine), 1);
+
+        // Where it can't be made (its drive isn't connected), the folder is named, not where new tasks go.
+        std::fs::remove_dir_all(dir.path().join("DuoloProjects")).unwrap();
+        std::fs::write(dir.path().join("DuoloProjects"), "").unwrap();
+        let err = engine.ready_folder(key).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::FolderGone { .. })), "{err:#}");
     }
 
     #[test]
