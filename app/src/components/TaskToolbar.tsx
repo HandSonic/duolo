@@ -27,7 +27,7 @@ import {
 import { errorMessage, useT } from "../i18n";
 import { api, type Agent, type Task, type TaskAction } from "../lib/api";
 import { elapsed } from "../lib/format";
-import { folderEntry } from "../lib/folderMenu";
+import { desktopOnly, folderEntry } from "../lib/folderMenu";
 import { composing, kbd, matches } from "../lib/platform";
 import { pluginShortcutAllowed } from "../lib/shortcuts";
 import { requestShell } from "../lib/shellPanel";
@@ -277,9 +277,9 @@ export function TaskToolbar(props: Props) {
               </div>
             ))}
             items={[
-              { ...folderEntry(t, task.worktree, task.host, onError), kbd: "⌘⇧F" },
+              ...desktopOnly({ ...folderEntry(t, task.worktree, task.host, onError), kbd: "⌘⇧F" }),
               ...(entries.some((e) => e.id === "shell") ? [{ label: t("shell.openHere"), kbd: "⌃`", run: () => requestShell(task.id, "new") }] : []),
-              { label: t("task.openTerminal"), run: () => void api.openTerminal(task.worktree, task.host) },
+              ...desktopOnly({ label: t("task.openTerminal"), run: () => void api.openTerminal(task.worktree, task.host) }),
               { label: t("task.copyPath"), run: () => void navigator.clipboard.writeText(task.worktree) },
               ...(pluginItems.length ? [{ sep: true as const }, ...pluginItems] : []),
               { sep: true },

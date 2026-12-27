@@ -62,7 +62,7 @@ pub use duolo_agent::custom::{CustomAgent, NewAgent};
 pub use duolo_agent::{tokens, Account, AccountSource, Extra, InstructionsVia, Plugin, Registry, UsageWindow};
 pub use duolo_chat::{BackgroundTask, CommandInfo, ContextUse, Draft, Login, LoginCommand, ToolDetail, Waiting};
 pub use duolo_git::DiffStat;
-pub use duolo_pty::{OutputSink, Session, Size};
+pub use duolo_pty::{terminal_directory, OutputSink, Session, Shown, Size, Watcher};
 pub use engine::{project_repos, repo_name, repos_in, Closed, Closing, Engine, NewTask, OutsideStamp, TaskOptions};
 pub use env::{check_environment, check_location, Check, CheckKind};
 pub use handoff::{LOG_LIMIT, LOG_MESSAGE_CHARS};

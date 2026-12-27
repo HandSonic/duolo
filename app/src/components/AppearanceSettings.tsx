@@ -211,7 +211,7 @@ export function AppearanceSettings({ onError }: { onError(err: unknown): void })
               );
             })}
           </div>
-          <p className="settings-hint">{t("appearance.more", { dir: appearance.pluginsDir })}</p>
+          {!__WEB__ && <p className="settings-hint">{t("appearance.more", { dir: appearance.pluginsDir })}</p>}
         </>
       )}
 

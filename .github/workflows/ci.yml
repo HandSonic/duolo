@@ -56,6 +56,14 @@ jobs:
       # clippy 没过也跑测试，一次看全。
       - run: cargo test --workspace --no-fail-fast
         if: ${{ !cancelled() }}
+      # Only the standalone Linux command serves browsers (docs/design/web-client.md): the builds above are without it.
+      - name: Duolo in a browser
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          (cd app && pnpm build:web)
+          web=(-p duolo-host -p duolo-cli --no-default-features --features duolo-cli/web)
+          cargo clippy "${web[@]}" --all-targets -- -D warnings
+          cargo test "${web[@]}"
 
       - name: 在真实数据库上运行驱动回归测试
         if: runner.os == 'Linux'

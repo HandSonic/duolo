@@ -60,7 +60,7 @@ import { PaneDragGhost } from "./components/PaneDragGhost";
 import { SetupDialog } from "./components/SetupDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Dock } from "./components/Dock";
-import { onSetupRequest, type SetupRequest } from "./lib/setup";
+import { onSetupReady, onSetupRequest, type SetupRequest } from "./lib/setup";
 import { endAgentUpdate, useAgentUpdates } from "./lib/agentUpdates";
 import { onAskBot, requestBotHome, takeBotDraft } from "./lib/botHome";
 import { showBotPanel, toggleBotPanel } from "./lib/botPanel";
@@ -107,6 +107,9 @@ const EXTRA_SHORTCUTS: [string, string][] = [
   ["bot-panel", "⌘⇧Y"],
   ["notes", "⌘⇧M"],
 ];
+
+/** What these do is only in the desktop app. */
+const NOT_IN_BROWSER = new Set(["quit", "reveal", "bot-panel", "bot-home", "notes", "new-note", "open-file"]);
 
 /**
  * While the keyboard is in the text editor these are its own: select the next match, move a line, find. On Windows and
@@ -507,6 +510,8 @@ export function App() {
       setSnap(mergeHosts(local));
     });
     const offConnected = onHostConnected(reattachHost);
+    const caughtUp = () => void refresh().catch(() => {});
+    if (__WEB__) window.addEventListener("duolo:reconnected", caughtUp);
     // The network is back, or the user is: servers waiting to be connected again don't wait on.
     const tryNow = () => hosts().some((h) => h.status.state === "failed") && void api.hostsTryNow().catch(() => {});
     window.addEventListener("online", tryNow);
@@ -517,6 +522,7 @@ export function App() {
       void unlisten.then((f) => f());
       void unfollow.then((f) => f());
       offConnected();
+      if (__WEB__) window.removeEventListener("duolo:reconnected", caughtUp);
       window.removeEventListener("online", tryNow);
       window.removeEventListener("focus", tryNow);
     };
@@ -532,7 +538,9 @@ export function App() {
   /** 正在一键安装或登录的 Agent（和账号）。 */
   const [setup, setSetup] = useState<SetupRequest | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  useEffect(() => onSetupRequest(setSetup), []);
+  // A browser can't run an agent's installer or sign-in: the page says what to do instead (web/Layer.tsx).
+  useEffect(() => (__WEB__ ? undefined : onSetupRequest(setSetup)), []);
+  useEffect(() => (__WEB__ ? onSetupReady(refreshEnv) : undefined), [refreshEnv]);
   /** Commands of the plugins that are on, for ⌘K; read again after Settings closes (plugins may change there)
    *  and whenever the plugins change (`plugins-changed`, e.g. from `duolo plugin enable`). */
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
@@ -648,7 +656,7 @@ export function App() {
       const s = await refresh();
       const requested = await api.takeOpenRequest();
       // New users see permissions inside onboarding, just before choosing a folder.
-      if (!hasSeenAccess("intro") && (requested || userProjects(s).length || allTasks(s).length)) setAccess("intro");
+      if (!__WEB__ && !hasSeenAccess("intro") && (requested || userProjects(s).length || allTasks(s).length)) setAccess("intro");
       if (requested) return addProject(requested);
       // The task and panes last looked at; the latest task when that one is gone.
       const last = saved.current;
@@ -1122,8 +1130,9 @@ export function App() {
 
   useEffect(() => {
     const unlistenMenu = listen<string>("menu", (e) => handlers.current[e.payload]?.());
-    // macOS 上菜单里的快捷键由原生菜单处理；Windows / Linux 没有原生菜单，全部在这里处理。
-    const shortcuts = isMac ? EXTRA_SHORTCUTS : [...MENU_SHORTCUTS, ...EXTRA_SHORTCUTS];
+    // On macOS the native menu handles its own shortcuts; Windows, Linux and a browser have no native menu.
+    const all = isMac && !__WEB__ ? EXTRA_SHORTCUTS : [...MENU_SHORTCUTS, ...EXTRA_SHORTCUTS];
+    const shortcuts = __WEB__ ? all.filter(([id]) => !NOT_IN_BROWSER.has(id)) : all;
     const onKey = (e: KeyboardEvent) => {
       // ⌃`：开关当前任务下方的终端（各个系统都是 Ctrl，和 VS Code 一样）。
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Backquote") {
@@ -1143,7 +1152,7 @@ export function App() {
         }
         return;
       }
-      if (isMac && MENU_SHORTCUTS.some(([, keys]) => matches(e, keys))) return;
+      if (isMac && !__WEB__ && MENU_SHORTCUTS.some(([, keys]) => matches(e, keys))) return;
       // Let the active toolbar claim its shortcuts before the terminal handles the key.
       window.dispatchEvent(new CustomEvent("duolo:task-shortcut", { detail: e }));
       if (e.defaultPrevented) e.stopPropagation();
@@ -1254,7 +1263,7 @@ export function App() {
         onCloseTask={requestClose}
         onAddProject={openAddProject}
         onJumpToWaiting={jumpToWaiting}
-        commands={searchCommands}
+        commands={__WEB__ ? searchCommands.filter(({ id }) => !NOT_IN_BROWSER.has(id)) : searchCommands}
         onError={fail}
       />
       <main className="main">

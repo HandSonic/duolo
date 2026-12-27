@@ -10,6 +10,7 @@ mod plugin;
 mod status;
 mod theme;
 mod tool;
+mod web;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -196,22 +197,32 @@ enum Cmd {
     Plugin(plugin::PluginCmd),
     #[command(subcommand, disable_help_subcommand = true, disable_help_flag = true)]
     Theme(theme::ThemeCmd),
-    /// Runs this computer as a host for a Duolo desktop on another system: a WSL distro over standard input and
-    /// output, a server over SSH as a daemon with `--attach` connecting to it. Started by the desktop app, not by
-    /// people, so it isn't listed in the help.
-    #[command(hide = true)]
-    #[command(group(clap::ArgGroup::new("how").required(true).args(["stdio", "daemon", "attach"])))]
+    /// Runs this computer as a host: with `--web` for the user's browser, else for a Duolo desktop on another system (a
+    /// WSL distro over standard input and output, a server over SSH as a daemon with `--attach` connecting to it). The
+    /// desktop app starts the latter by itself, so those options aren't in the help.
+    #[command(override_usage = "duolo serve --web [OPTIONS]")]
+    #[command(group(clap::ArgGroup::new("how").required(true).args(["stdio", "daemon", "attach", "web"])))]
     Serve {
-        #[arg(long)]
+        #[arg(long, hide = true)]
         stdio: bool,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         daemon: bool,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         attach: bool,
         /// Replaces a daemon of an older build though agents run in it.
-        #[arg(long, requires = "attach")]
+        #[arg(long, requires = "attach", hide = true)]
         replace: bool,
+        #[arg(long)]
+        web: bool,
+        #[arg(long, requires = "web")]
+        bind: Option<std::net::IpAddr>,
+        #[arg(long, requires = "web")]
+        port: Option<u16>,
+        #[arg(long = "origin", requires = "web")]
+        origins: Vec<String>,
     },
+    #[command(subcommand, disable_help_subcommand = true, disable_help_flag = true)]
+    Web(web::WebCmd),
 }
 
 /// `duolo plan`：调度 bot 提方案，等用户在 Duolo 里批准。
@@ -516,6 +527,22 @@ fn localized_command() -> clap::Command {
                 .mut_arg("clear", |a| a.help(t("cli.help.setupClear")))
         })
         .mut_subcommand("ls", |c| c.about(t("cli.help.ls")))
+        .mut_subcommand("serve", |c| {
+            c.about(t("cli.help.serve"))
+                .mut_arg("web", |a| a.help(t("cli.help.serveWeb")))
+                .mut_arg("bind", |a| a.help(t("cli.help.serveBind")))
+                .mut_arg("port", |a| a.help(t("cli.help.servePort")))
+                .mut_arg("origins", |a| a.help(t("cli.help.serveOrigin")))
+        })
+        .mut_subcommand("web", |c| {
+            c.about(t("cli.help.web"))
+                .mut_subcommand("link", |c| c.about(t("cli.help.webLink")))
+                .mut_subcommand("status", |c| c.about(t("cli.help.webStatus")))
+                .mut_subcommand("revoke", |c| {
+                    c.about(t("cli.help.webRevoke")).mut_arg("id", |a| a.help(t("cli.help.webRevokeId")))
+                })
+                .mut_subcommand("off", |c| c.about(t("cli.help.webOff")))
+        })
         .mut_subcommand("status", |c| c.about(t("cli.help.status")).mut_arg("json", |a| a.help(t("cli.help.json"))))
         .mut_subcommand("answer", |c| {
             c.about(t("cli.help.answer"))
@@ -870,6 +897,7 @@ fn host_state(paths: Paths) -> Result<std::sync::Arc<duolo_host::HostState>> {
         engine.set_cli_dir(dir);
     }
     let host = std::sync::Arc::new(duolo_host::HostState::new(engine));
+    let _ = host.builtins.set(builtins());
     // Images of tasks closed since, as the desktop does for its own.
     let sweeping = host.clone();
     std::thread::spawn(move || duolo_engine::ops::sweep_attachments(&sweeping.engine));
@@ -1027,6 +1055,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         #[cfg(unix)]
         Some(Cmd::Serve { attach: true, replace, .. }) => Ok(duolo_host::daemon::attach(&paths, replace)?),
+        Some(Cmd::Serve { web: true, bind, port, origins, .. }) => web::serve(paths, bind, port, &origins),
+        Some(Cmd::Web(cmd)) => web::run(&paths, cmd),
         #[cfg(not(unix))]
         Some(Cmd::Serve { stdio: false, .. }) => bail!("{}", t("cli.serveUnsupported")),
         Some(Cmd::Serve { .. }) => {

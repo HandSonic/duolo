@@ -10,7 +10,13 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The browser client's entry (`duolo serve --web`, docs/design/web-client.md): only the standalone Linux command has it.
+web = ["dep:tungstenite", "dep:flate2", "dep:signal-hook"]
+
 [dependencies]
+tungstenite = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 anyhow.workspace = true
 httparse.workspace = true
 base64.workspace = true
@@ -28,6 +34,9 @@ duolo-plugin-api.workspace = true
 duolo-plugin-host.workspace = true
 duolo-pty.workspace = true
 duolo-ssh.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry"] }

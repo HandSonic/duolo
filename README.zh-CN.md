@@ -22,7 +22,7 @@
   <img src="server/site/shots/phone-tasks.webp" height="420" alt="iPhone 上的 Duolo：所有项目的任务，其中两个在等你">
 </p>
 
-Duolo 是一个并行运行编程 Agent 的桌面应用。每个任务有自己的 git 分支和 worktree，里面跑的是 Agent 原生的 CLI。写完由另一个模型审阅，这些事也可以全交给一个 Bot 去安排。一切都在你自己的电脑上、用你自己的账号运行。支持 macOS、Windows、Linux，还有 [iPhone](https://apps.apple.com/cn/app/duolo/id6839929556) 和 [Android](https://play.google.com/store/apps/details?id=io.duolo.app) 应用。
+Duolo 是一个并行运行编程 Agent 的桌面应用。每个任务有自己的 git 分支和 worktree，里面跑的是 Agent 原生的 CLI。写完由另一个模型审阅，这些事也可以全交给一个 Bot 去安排。一切都在你自己的电脑或服务器上、用你自己的账号运行。支持 macOS、Windows、Linux，还有 [iPhone](https://apps.apple.com/cn/app/duolo/id6839929556) 和 [Android](https://play.google.com/store/apps/details?id=io.duolo.app) 应用。
 
 ## 设计理念
 
@@ -41,7 +41,7 @@ Duolo 是一个并行运行编程 Agent 的桌面应用。每个任务有自己�
 - **接着上次的做。** 在 Duolo 之外开的会话，不管是哪个已安装的 Agent、在哪个文件夹，都能导入进来，原地接着它自己的历史继续。
 - **一行就知道谁在等你。** 状态由 Agent 自己报告，Duolo 不用去认屏幕上的字。每个任务一行，写着在跑、在等你、做完了还是出错了，`⌥↓` 跳到下一个要你处理的。Agent 启动时也不会卡在"信任这个文件夹吗""要更新吗"的提示上。
 - **一个任务里换着用。** Claude 写，Codex 审，做到一半交给 Gemini 接手；也可以把任务分叉出去，让两个 Agent 同时试。换回来时，每个 Agent 都接着自己原来的对话。
-- **在哪儿都能指挥。** 电脑前、手机上、动动嘴，或者用 `duolo` 命令行、通过 SSH 用终端界面，操作的都是同一批任务。
+- **在哪儿都能指挥。** 电脑前、手机上、浏览器里、动动嘴，或者用 `duolo` 命令行、通过 SSH 用终端界面，操作的都是同一批任务。
 
 ### 一个写，一个审
 
@@ -51,15 +51,22 @@ Duolo 是一个并行运行编程 Agent 的桌面应用。每个任务有自己�
 
 Duolo Bot 置顶在侧边栏最上面，是你开始干活的地方。告诉它要做什么，可以跨所有项目。它把活拆成任务（前后有依赖的放在同一个任务里），挑好 Agent 派出去，用一句话告诉你谁接了什么。之后它会跟进：给自己设提醒，任务停下来时去看一眼，只有需要你拍板时才来找你。大方案等你批准；合并、推送、提 PR、装插件永远先问你，这条规矩写在代码里，不靠 Bot 自觉。它跑在你挑的任意一个 Agent 上，把你的工作习惯记在一份你能改的 `memory.md` 里，手机上打开第一屏就是它。
 
+### 放在自己的服务器上，用浏览器打开
+
+Agent 不一定要跑在你的笔记本上。添加一台能用 SSH 登录的 Linux 服务器，它上面的项目、Agent 和终端就和本机的一起显示在桌面应用里，合上笔记本它们照样干活。也可以在服务器上运行 `duolo serve --web`（直接装，或者用 [Docker Compose](docker/compose.yml)），用任何浏览器打开 Duolo，手边的电脑什么都不用装：建任务、和 Agent 对话、审阅、合并、提 PR 都行。桌面应用和浏览器里看到的是同一批任务。它是你自己部署、只给你一个人用的；在你通过 SSH、Tailscale 或 HTTPS 开通访问之前，只有服务器本机能连上。
+
 ### 轻到可以一直开着
 
 Duolo 是 Rust 写的内核加 Tauri 外壳，用系统自带的 WebView；手机端是原生的 Swift 和 Kotlin。所以它的体积只是 Electron、React Native 做的同类工具的零头：安装包 Mac 上 33 MB、Windows 上 12 MB，iPhone 版 10.5 MB、Android 版 4.5 MB。开着 10 个 Claude Code 任务时，内存 160–370 MB，是同样的任务下 Orca 的三分之一到六分之一，CPU 约为它的一半。闲着的任务几乎不花资源：窗口收起来后，动画、定时刷新和画面更新都会停下；任务的改动只在可能有变化时才重新统计。CPU 和 GPU 留给 Agent。后台的检查（比如找出构建产物占磁盘的任务目录）用的是固定代码，不花 token。
 
 ### 还有
 
+- **GitHub 和 GitLab，从 issue 一路到合并。** 从 issue 或者还没合并的 PR / MR 开始一个任务，在任务旁边看检查结果和评论，把失败的检查和意见交给 Agent，好了就合并。自建的 GitLab 也支持。
+- **做到一半也能改主意。** 聊天视图里，Agent 干活时你可以接着写，Claude Code 和 Codex 会马上读到。用这两个 Agent 时，还能回到之前的某条消息，文件也可以一起退回去。
 - **听得懂代码的语音输入。** 按 `⌥Space` 说话。识别时认得任务里的文件名和代码里的名字，拆开说的名字会拼回去（"use state" → `useState`）。手机上也一样。
 - **指给 Agent 看的，就是你想说的那个。** 在 Chat 里打 `@`，或在终端里按 `⌘⇧U`，就能附上文件、任务的改动、分支、数据表，或者查询结果里你选中的那几行。Agent 收到的就是你选的内容，当作数据而不是指令；你不发送，什么都不会发出去。
-- **Agent 能查你的数据库。** 给项目添加 SQLite、PostgreSQL、MySQL、SQL Server、Oracle、Db2、达梦、ClickHouse 或 DuckDB 连接，再按任务决定权限：只读、每次写入都要你确认、或者可读可写。Agent 权限不够时会来问你；任务旁边能看到它跑过的每条查询，结果可以看表格也可以看图表。密码存在系统的凭据库里。
+- **Agent 能查你的数据库。** 给项目添加数据库连接，支持 20 种（SQLite、PostgreSQL、MySQL、SQL Server、Oracle、Db2、ClickHouse、DuckDB、TiDB、达梦等），需要时可以经过 SSH 跳板机，再按任务决定权限：只读、每次写入都要你确认、或者可读可写。Agent 权限不够时会来问你；任务旁边能看到它跑过的每条查询，结果可以看表格也可以看图表。密码存在系统的凭据库里。
+- **文件和笔记就在任务旁边。** 打开、编辑、搜索文件，有语法高亮，Markdown 和 HTML 能预览；还可以记笔记，直接交给 Agent。
 - **插件。** 从插件目录里装，或者让 Duolo Bot 给你做一个。要运行代码的插件，你同意它能做什么之前一直是关着的。
 - **额度用完不停工。** 可以登录多个 Claude 或 ChatGPT 账号，一个用完，任务换到下一个，接着原来的对话做。
 - **token 花在哪儿一目了然。** 一个页面列出 Agent 最近一天、一周、最多 90 天用了多少 token，按 Agent 和模型分开，在 Duolo 之外跑的会话也算进去。
@@ -103,6 +110,7 @@ Electron 应用自带一份 Chromium 和 Node.js；Duolo 的窗口用的是系�
 | 认得代码名字的语音输入 | ✓ 自动 | 听写，词表要自己维护 |
 | 通过 SSH 用的终端界面 | ✓ | – |
 | 在远程机器上跑 Agent | ✓ SSH 服务器 | ✓ SSH 主机、远程服务器、云虚拟机 |
+| 在浏览器里用，跑在自己的服务器上 | ✓ 直接装或用 Docker Compose | ✓ `orca serve` |
 | Slack、GitHub、Linear 里的机器人 | – | ✓ |
 
 在 Apple 芯片 Mac 上用 [scripts/measure-resources.py](scripts/measure-resources.py) 测量：Duolo 0.2.34 对 Orca 1.4.301，各开 10 个 Claude Code 任务，统计应用自身的进程和它启动的 git，不含 Agent。安装包是 Duolo 0.2.30 和 Orca 1.4.309；手机是 App Store 显示的大小和通用 APK。Orca 的功能依据它 2026 年 12 月的 README 和官网，"–"表示我们在那里没有找到。
@@ -131,11 +139,21 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 **手机**：扫电脑上 设置 → 手机 里的下载二维码，或者从 [App Store](https://apps.apple.com/cn/app/duolo/id6839929556)、[Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) 安装（也可以用最新发布里的 `.apk`）。然后扫同一处的配对二维码，在电脑上同意这台手机接入。
 
+**装在 Linux 服务器上，用浏览器打开：**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # 一直运行，直到你停掉它
+duolo web link      # 另开一个终端：打印让浏览器登录的链接
+```
+
+它在服务器的 `127.0.0.1:7420` 上监听。怎么从别处访问、怎么用 systemd 和 Docker，见[使用指南](docs/guide.zh-CN.md#在浏览器里用-duolo)。
+
 还需要 git，以及至少一个 Agent CLI。Duolo 可以替你装好 Claude Code 和 Codex，并用你的 Claude 或 ChatGPT 账号登录。安装选项、各个安装包、服务器上只装命令行、从源码构建，见[使用指南](docs/guide.zh-CN.md#安装)。
 
 ## 快速上手
 
-1. **添加项目**（`⌘O`）：打开文件夹、从 GitHub 克隆一个或几个仓库，或选一个 Duolo 在你电脑上找到的仓库。不想建项目的临时活，按 `⌘⌥N` 开快速任务。
+1. **添加项目**（`⌘O`）：打开文件夹、从 GitHub 或 GitLab 克隆一个或几个仓库，或选一个 Duolo 在你电脑上找到的仓库。不想建项目的临时活，按 `⌘⌥N` 开快速任务。
 2. **描述任务**（`⌘N`）：打字或说出你要做什么，按回车。Duolo 建好分支和 worktree，启动 Agent。也可以直接告诉 Duolo Bot，它替你把任务派出去。
 3. **审阅**（`⌘⇧R`）：另一个 Agent 审阅改动，你把问题交回去。然后打开「改动」合并分支或提 PR。
 
@@ -145,13 +163,14 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 cd ~/code/shop
 duolo                                              # 打开 Duolo，当前仓库自动加入项目
 duolo new "订单导出 CSV，支持按日期筛选"           # 不打开界面直接建任务
-duolo new --issue 123                              # 从 GitHub issue #123 建任务
+duolo new --issue 123                              # 从 GitHub 或 GitLab issue #123 建任务
 duolo new --repo api --repo web "把 userId 改名"   # 一个任务同时改两个仓库
 duolo new --no-project "把这些 CSV 转成 JSON"      # 快速任务，不要项目也不要 git
 duolo review 3 -r codex                            # 让 Codex 审阅 3 号任务
 duolo handoff 3 --to gemini --fork                 # Gemini 在新任务里试一版，3 号任务照旧
 duolo pr 3                                         # 推送 3 号任务的分支，提 PR
 duolo tui                                          # 在终端里打开（适合 SSH 远程）
+duolo serve --web                                  # 在浏览器里用 Duolo，跑在自己的服务器上
 ```
 
 ## 社区

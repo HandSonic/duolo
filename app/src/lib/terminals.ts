@@ -703,23 +703,28 @@ export async function attach(ref: AgentRef, session: number) {
   } catch (err) {
     if (entry.attachment !== attachment) return;
     entry.attachment = null;
+    // The page says so itself, and asks for its terminals again (below).
+    if (__WEB__ && (err as { code?: string } | null)?.code === "webOffline") return;
     throw err;
   }
 }
 
 /** A server was connected again: its terminals went on meanwhile, and are watched again from their screens now. */
 export function reattachHost(host: string) {
-  if (!isSsh(host)) return;
+  if (isSsh(host)) reattach((task) => taskOn(task)?.host === host);
+}
+
+function reattach(on: (task: number) => boolean) {
   for (const [key, entry] of pool) {
     const [task, agent] = key.split(":").map(Number);
     const session = entry.wanted;
-    if (session === null || taskOn(task)?.host !== host) continue;
+    if (session === null || !on(task)) continue;
     entry.attachment = null;
     // Another computer may have had it at another size, and one set here meanwhile didn't get there. Those off screen
     // give theirs when they are shown.
-    if (entry.opened && entry.el.isConnected) {
-      void api.resize({ task, agent }, entry.term.rows, entry.term.cols).catch(() => {});
-    }
+    // (In a browser the terminal has the server's size; what fits here is what `fit` says.)
+    const size = __WEB__ ? fit({ task, agent }) : entry.opened && entry.el.isConnected ? entry.term : null;
+    if (size) void api.resize({ task, agent }, size.rows, size.cols).catch(() => {});
     // One that ended meanwhile: the snapshot says so.
     void attach({ task, agent }, session).catch(() => {});
   }
@@ -730,6 +735,9 @@ export function fit(ref: AgentRef): { rows: number; cols: number } | null {
   const entry = pool.get(agentKey(ref));
   if (!entry || isClosedShell(ref) || !entry.opened || !entry.el.isConnected) return null;
   const dims = entry.fit.proposeDimensions();
+  // In a browser this is what the server is asked for; the terminal takes the size it answers with, which is another
+  // window's when that one is in use (below).
+  if (__WEB__) return dims ? { rows: dims.rows, cols: dims.cols } : null;
   if (!dims || (dims.cols === entry.term.cols && dims.rows === entry.term.rows)) {
     return { rows: entry.term.rows, cols: entry.term.cols };
   }
@@ -743,6 +751,22 @@ export function fit(ref: AgentRef): { rows: number; cols: number } | null {
   if (cell !== null) placeCursor(entry.term, cell);
   if (follow) entry.term.scrollToBottom();
   return { rows: entry.term.rows, cols: entry.term.cols };
+}
+
+if (__WEB__) {
+  window.addEventListener("duolo:reconnected", () => reattach(() => true));
+  // The size the server's terminal has now: what it writes next is laid out for it.
+  window.addEventListener("duolo:terminal-size", (e) => {
+    const { task, agent, rows, cols } = (e as CustomEvent<AgentRef & { rows: number; cols: number }>).detail;
+    const entry = terminalFor({ task, agent });
+    // After what was written before it, which xterm parses later; another size may be waiting there too.
+    entry?.term.write("", () => {
+      if (entry.term.rows === rows && entry.term.cols === cols) return;
+      const follow = atBottom(entry.term);
+      entry.term.resize(cols, rows);
+      if (follow) entry.term.scrollToBottom();
+    });
+  });
 }
 
 /** The row the cursor's line starts on: the cursor's row, or the first of the rows it wraps over. */

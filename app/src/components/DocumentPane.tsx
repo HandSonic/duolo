@@ -197,13 +197,15 @@ export function DocumentPane({
       ) : !file.text ? (
         <div className="files-empty">
           <div className="files-empty-hint">{t("files.noViewer")}</div>
-          <button type="button" className="btn" onClick={() => onOpenOutside(file.path)}>
-            {t("files.openDefault")}
-          </button>
+          {!__WEB__ && (
+            <button type="button" className="btn" onClick={() => onOpenOutside(file.path)}>
+              {t("files.openDefault")}
+            </button>
+          )}
         </div>
       ) : (
         <>
-          <p className="files-note">{t("editor.readOnly")}</p>
+          <p className="files-note">{t(__WEB__ ? "web.readOnly" : "editor.readOnly")}</p>
           <div
             className={["files-code", "selectable", !prefs.wordWrap && "is-nowrap", prefs.scrollPastEnd && "is-scroll-past-end"]
               .filter(Boolean)

@@ -147,26 +147,28 @@ export function AgentSettings({
           </div>
         )}
       </div>
-      <div className="settings-card">
-        <label className="settings-row">
-          <span className="grow">
-            {t("update.agentCheck")}
-            <span className="settings-hint">{t("update.agentCheckHint")}</span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={checkUpdates ?? false}
-            disabled={checkUpdates === null}
-            onChange={(e) => {
-              const on = e.target.checked;
-              setCheckUpdates(on);
-              setReleases((r) => r && { ...r, enabled: on });
-              api.setCheckAgentUpdates(on).catch(onError);
-            }}
-          />
-        </label>
-      </div>
+      {!__WEB__ && (
+        <div className="settings-card">
+          <label className="settings-row">
+            <span className="grow">
+              {t("update.agentCheck")}
+              <span className="settings-hint">{t("update.agentCheckHint")}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={checkUpdates ?? false}
+              disabled={checkUpdates === null}
+              onChange={(e) => {
+                const on = e.target.checked;
+                setCheckUpdates(on);
+                setReleases((r) => r && { ...r, enabled: on });
+                api.setCheckAgentUpdates(on).catch(onError);
+              }}
+            />
+          </label>
+        </div>
+      )}
       {connected.length > 0 && (
         <>
           <div className="settings-card">
@@ -503,7 +505,7 @@ function AgentLaunch({
   // Not installed at all (one too old is installed, only behind).
   const missing = !!option && !option.installed && !option.tooOld;
   // One the user added says itself what it runs.
-  const locatable = missing && !custom ? option : undefined;
+  const locatable = missing && !custom && !__WEB__ ? option : undefined;
   const forgetLocation = () => api.setAgentLocation(agent, null).then(onRefreshEnv, onError);
   const version = option?.installed ? (check?.version ?? "") : "";
   const newer = !!version && !!newest && isOlder(version, newest);

@@ -880,9 +880,15 @@ function useTimeline(task: number, kindOf: (agent: number) => string | undefined
       loaded = false;
       void load();
     });
+    const caughtUp = () => {
+      loaded = false;
+      void load();
+    };
+    if (__WEB__) window.addEventListener("duolo:reconnected", caughtUp);
     return () => {
       alive = false;
       offConnected();
+      if (__WEB__) window.removeEventListener("duolo:reconnected", caughtUp);
       void unlisten.then((stop) => stop());
     };
   }, [task]);

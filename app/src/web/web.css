@@ -1,0 +1,109 @@
+/* Only in the browser build (docs/design/web-client.md). */
+.web-sign-in {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(520px, calc(100vw - 48px));
+  margin: 18vh auto 0;
+  color: var(--text);
+}
+.web-sign-in h1 {
+  margin: 0;
+  font-size: 22px;
+}
+.web-sign-in p {
+  margin: 0;
+  line-height: 1.5;
+}
+.web-sign-in pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--code-block);
+  user-select: text;
+}
+.web-sign-in .error,
+.web-picker .error {
+  color: var(--danger);
+}
+.web-offline {
+  position: fixed;
+  z-index: 1000;
+  top: 10px;
+  left: 50%;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  max-width: calc(100vw - 48px);
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--text);
+  transform: translateX(-50%);
+}
+.web-picker-scrim {
+  z-index: 900;
+}
+.dialog.web-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(620px, calc(100vw - 48px));
+}
+.web-picker-path {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.web-picker-path .add-box {
+  flex: 1;
+  min-width: 0;
+}
+.web-picker-list {
+  overflow-y: auto;
+  height: min(360px, 50vh);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.web-picker-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.web-picker-row:hover {
+  background: var(--hover);
+}
+.web-picker-row[aria-pressed="true"] {
+  background: var(--selection);
+}
+.web-picker-hidden {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-right: auto;
+}
+/* A terminal at another window's size, wider than this one. */
+.web .terminal-host {
+  overflow-x: auto;
+}
+/* A shortcut the browser keeps for itself: `kbd` in lib/platform.ts. */
+.web kbd:empty {
+  display: none;
+}
+.web-command {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--hover);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

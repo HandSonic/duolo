@@ -164,6 +164,9 @@ export function SettingsDialog({
       ],
     },
   ];
+  if (__WEB__) {
+    for (const group of groups) group.items = group.items.filter((x) => !["voice", "phone", "hosts", "plugins"].includes(x.id));
+  }
   const tabs = groups.flatMap((g) => g.items);
   const [tab, setTab] = useState<Tab>(() => {
     const saved = readTab();
@@ -399,21 +402,23 @@ function General({ env, onError, accessPath }: { env: Check[] | null; onError(er
             </button>
           </span>
         </div>
-        <label className="settings-row">
-          <span className="grow">
-            {t("settings.openFilesAside")}
-            <span className="settings-hint">{t("settings.openFilesAsideHint")}</span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={openAside}
-            onChange={(e) => {
-              setOpenAside(e.target.checked);
-              setFilesOpenAside(e.target.checked);
-            }}
-          />
-        </label>
+        {!__WEB__ && (
+          <label className="settings-row">
+            <span className="grow">
+              {t("settings.openFilesAside")}
+              <span className="settings-hint">{t("settings.openFilesAsideHint")}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={openAside}
+              onChange={(e) => {
+                setOpenAside(e.target.checked);
+                setFilesOpenAside(e.target.checked);
+              }}
+            />
+          </label>
+        )}
         <label className="settings-row">
           <span className="grow">{t("settings.projectOrder")}</span>
           <select
@@ -502,30 +507,36 @@ function General({ env, onError, accessPath }: { env: Check[] | null; onError(er
             }}
           />
         </label>
-        <StorageLocation onError={onError} />
-        <label className="settings-row">
-          <span className="grow">
-            {t("settings.dispatch")}
-            <span className="settings-hint">{t("settings.dispatchHint")}</span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={dispatch ?? true}
-            disabled={dispatch === null}
-            onChange={(e) => {
-              const on = e.target.checked;
-              setDispatch(on);
-              api.setDispatchEnabled(on).catch(onError);
-            }}
-          />
-        </label>
+        {!__WEB__ && <StorageLocation onError={onError} />}
+        {!__WEB__ && (
+          <label className="settings-row">
+            <span className="grow">
+              {t("settings.dispatch")}
+              <span className="settings-hint">{t("settings.dispatchHint")}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={dispatch ?? true}
+              disabled={dispatch === null}
+              onChange={(e) => {
+                const on = e.target.checked;
+                setDispatch(on);
+                api.setDispatchEnabled(on).catch(onError);
+              }}
+            />
+          </label>
+        )}
       </div>
       {dispatch && <BotSettings env={env} onError={onError} />}
       {/* Duolo's notification channels; plugins only decide when to remind (`notify/task`). */}
-      <Notifications onError={onError} accessPath={accessPath} />
-      <BackgroundSettings onError={onError} />
-      <PrivacySettings onError={onError} />
+      {!__WEB__ && (
+        <>
+          <Notifications onError={onError} accessPath={accessPath} />
+          <BackgroundSettings onError={onError} />
+          <PrivacySettings onError={onError} />
+        </>
+      )}
     </>
   );
 }
@@ -794,6 +805,20 @@ function About({
   // 打开这一页就查一次。
   useEffect(check, [check]);
 
+  // The server updates the page along with itself, and its folders can't be opened from here.
+  if (__WEB__) {
+    return (
+      <div className="settings-card">
+        <div className="settings-row"><span className="grow">Duolo {info?.version ?? ""}</span></div>
+        <div className="settings-row">
+          <span className="grow">
+            {t("settings.dataDir")}
+            <span className="settings-hint">{info?.dataDir}</span>
+          </span>
+        </div>
+      </div>
+    );
+  }
   const reveal = t(isMac ? "task.reveal" : "task.openFolder");
   return (
     <>

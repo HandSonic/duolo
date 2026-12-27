@@ -124,7 +124,7 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
 
 - **守护进程 `duolod`**：把 `Engine` 搬进常驻进程，桌面应用和 TUI 通过 Unix socket 调用同样的方法；`duolo-pty` 无需改动。
   拆分后退出应用不会结束 Agent，手机端也能连接。`duolo-host/src/view.rs` 的快照格式就是以后的协议基础。
-- **网页端**：`app/` 的界面只依赖 `lib/api.ts` 这一层，换成 WebSocket 实现即可复用。
+- **网页端**：用浏览器连自己的 Linux 服务器，复用 `duolo serve` 和 `app/` 的界面，见 [design/web-client.md](design/web-client.md)。
 - **手机端**：iOS 和 Android 各用原生语言写，在 `mobile/`，见 [mobile.md](mobile.md)。
 - **对话和工具调用**：`duolo-agent` 的 `Watch` 在后台线程跟着 Agent 自己写的会话记录，引擎只取结果；
   画面识别保留为兜底。以后可以再加 Claude hooks 这样的结构化来源。

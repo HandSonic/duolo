@@ -566,6 +566,9 @@ pub struct AgentView {
     /// That phone shows the terminal at its own size (narrower here until typing here). Left out when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_fitted: bool,
+    /// A browser (`duolo serve --web`) shows the terminal at its own size, in the same way. Left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub browser_fitted: bool,
 }
 
 /// A message in chat mode the agent has not read yet.
@@ -1451,7 +1454,8 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
             waiting: engine.waiting_messages(task.key(agent.id)).into_iter().filter_map(waiting_message_view).collect(),
             input_held: engine.input_held(task.key(agent.id)),
             phone_watching: engine.terminal_watched(task.key(agent.id)),
-            phone_fitted: engine.phone_fitted(task.key(agent.id)),
+            phone_fitted: engine.phone_fitted(task.key(agent.id)) && !engine.browser_fitted(task.key(agent.id)),
+            browser_fitted: engine.browser_fitted(task.key(agent.id)),
         })
         .collect();
     let state = {

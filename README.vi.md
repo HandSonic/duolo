@@ -22,7 +22,7 @@
   <img src="server/site/shots/phone-tasks.webp" height="420" alt="Duolo trên iPhone: tác vụ của mọi dự án, hai trong số đó đang chờ bạn">
 </p>
 
-Duolo là ứng dụng máy tính để chạy song song các agent lập trình. Mỗi tác vụ có nhánh git và worktree riêng, bên trong là CLI thật của agent. Một mô hình thứ hai review công việc, và một bot duy nhất có thể điều phối tất cả thay bạn. Mọi thứ chạy trên máy tính của bạn, bằng tài khoản của chính bạn. Hỗ trợ macOS, Windows và Linux, cùng ứng dụng cho [iPhone](https://apps.apple.com/vn/app/duolo/id6839929556) và [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
+Duolo là ứng dụng máy tính để chạy song song các agent lập trình. Mỗi tác vụ có nhánh git và worktree riêng, bên trong là CLI thật của agent. Một mô hình thứ hai review công việc, và một bot duy nhất có thể điều phối tất cả thay bạn. Mọi thứ chạy trên máy tính hoặc máy chủ của chính bạn, bằng tài khoản của chính bạn. Hỗ trợ macOS, Windows và Linux, cùng ứng dụng cho [iPhone](https://apps.apple.com/vn/app/duolo/id6839929556) và [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
 
 ## Nguyên tắc thiết kế
 
@@ -41,7 +41,7 @@ Duolo là ứng dụng máy tính để chạy song song các agent lập trình
 - **Tiếp tục từ chỗ đã dừng.** Nhập một phiên bạn bắt đầu bên ngoài Duolo, từ bất kỳ agent đã cài và bất kỳ thư mục nào, và nó tiếp tục ngay tại chỗ, với lịch sử của chính nó.
 - **Một dòng cho biết ai đang cần bạn.** Agent tự báo trạng thái, nên Duolo không phải đoán từ màn hình. Dòng của mỗi tác vụ cho biết đang chạy, đang chờ bạn, đã xong hay thất bại, và `⌥↓` nhảy tới tác vụ tiếp theo cần bạn. Agent khởi động mà không dừng lại ở các câu hỏi tin cậy hay cập nhật.
 - **Nhiều agent trong một tác vụ.** Claude viết, Codex review, và Gemini tiếp quản giữa chừng. Bạn cũng có thể tách nhánh một tác vụ để hai agent thử song song. Chuyển lại, mỗi agent tiếp tục cuộc trò chuyện của riêng mình.
-- **Điều khiển từ bất cứ đâu.** Từ bàn làm việc, từ điện thoại, bằng giọng nói, từ dòng lệnh `duolo`, hoặc từ giao diện terminal qua SSH. Tất cả đều làm việc với cùng các tác vụ.
+- **Điều khiển từ bất cứ đâu.** Từ bàn làm việc, từ điện thoại, từ trình duyệt, bằng giọng nói, từ dòng lệnh `duolo`, hoặc từ giao diện terminal qua SSH. Tất cả đều làm việc với cùng các tác vụ.
 
 ### Một agent viết, một agent khác review
 
@@ -51,15 +51,22 @@ Bạn không cần tự đọc từng diff. Bất kỳ agent nào cũng có th�
 
 Được ghim ở đầu thanh bên, Duolo Bot là nơi bạn bắt đầu. Hãy nói với nó điều bạn muốn, trên tất cả các dự án. Nó chia công việc thành các tác vụ, giữ các bước phụ thuộc nhau trong cùng một tác vụ, chọn agent, khởi động chúng và báo cho bạn trong một dòng ai nhận việc gì. Sau đó nó theo dõi: tự đặt lời nhắc, kiểm tra các tác vụ khi chúng dừng, và chỉ quay lại với bạn khi cần một quyết định. Kế hoạch lớn chờ bạn phê duyệt. Merge, push, pull request và cài plugin luôn chờ, và quy tắc này được thực thi bằng mã, không phó mặc cho bot. Nó chạy trên agent bạn chọn, ghi nhớ cách bạn thích làm việc trong một tệp `memory.md` bạn có thể sửa, và trên điện thoại, đó là màn hình đầu tiên bạn thấy.
 
+### Trên máy chủ của bạn, từ bất kỳ trình duyệt nào
+
+Agent không nhất thiết phải chạy trên laptop của bạn. Thêm một máy chủ Linux mà bạn truy cập qua SSH, và các dự án, agent, terminal của nó hiện trong ứng dụng máy tính bên cạnh những cái ở máy bạn. Đóng laptop lại, chúng vẫn làm việc. Hoặc chạy `duolo serve --web` trên máy chủ, cài trực tiếp hoặc dùng [Docker Compose](docker/compose.yml), rồi mở Duolo trong bất kỳ trình duyệt nào mà không cần cài gì ở nơi bạn đang ngồi: tạo tác vụ, trò chuyện với agent, review, merge và mở pull request. Ứng dụng máy tính và trình duyệt hiển thị cùng các tác vụ. Đây là bản của riêng bạn, chỉ dành cho bạn, và chỉ truy cập được từ chính máy chủ cho đến khi bạn mở lối vào qua SSH, Tailscale hoặc HTTPS.
+
 ### Đủ nhẹ để luôn bật
 
 Duolo là lõi Rust trong vỏ Tauri dùng WebView sẵn có của hệ thống, còn ứng dụng điện thoại là Swift và Kotlin gốc. Nhờ đó kích thước chỉ bằng một phần nhỏ các công cụ xây dựng trên Electron và React Native: tải về 33 MB trên Mac và 12 MB trên Windows, 10,5 MB trên iPhone và 4,5 MB trên Android. Với mười tác vụ Claude Code đang mở, nó dùng 160–370 MB bộ nhớ, bằng một phần ba đến một phần sáu so với Orca cho cùng các tác vụ, và khoảng một nửa CPU. Tác vụ nhàn rỗi gần như không tốn gì. Khi cửa sổ bị ẩn, hoạt ảnh, bộ hẹn giờ và cập nhật màn hình đều dừng, và thay đổi của một tác vụ chỉ được đếm lại khi có thứ gì đó có thể đã thay đổi chúng, nên CPU và GPU dành cho agent của bạn. Các kiểm tra nền, như tìm thư mục tác vụ có kết quả build chiếm ổ đĩa, là mã thông thường và không tốn token.
 
 ### Và hơn thế nữa
 
+- **GitHub và GitLab, từ issue đến merge.** Bắt đầu tác vụ từ một issue, hoặc từ một pull request hay merge request đang mở. Theo dõi kiểm tra và bình luận ngay bên cạnh tác vụ, gửi kiểm tra bị lỗi và góp ý cho agent, rồi merge khi đã sẵn sàng. GitLab tự lưu trữ cũng dùng được.
+- **Đổi hướng giữa chừng.** Trong chế độ chat, bạn có thể viết tiếp khi agent đang làm việc; Claude Code và Codex đọc ngay. Với hai agent này, bạn còn có thể quay lại một tin nhắn trước đó và đưa cả các tệp trở lại cùng lúc.
 - **Nhập giọng nói hiểu mã của bạn.** Nhấn `⌥Space` và nói. Bộ nhận dạng biết tên tệp và tên trong mã của tác vụ, và ghép lại những tên được nói rời từng phần ("use state" → `useState`). Dùng được cả trên điện thoại.
 - **Chỉ cho agent đúng thứ bạn muốn nói.** Gõ `@` trong cuộc trò chuyện, hoặc nhấn `⌘⇧U` trong terminal, để đính kèm một tệp, các thay đổi của tác vụ, một nhánh, một bảng hoặc các dòng bạn chọn từ một truy vấn. Agent nhận được thứ bạn chọn dưới dạng dữ liệu, và không gì được gửi đi cho đến khi bạn gửi.
-- **Agent đọc được cơ sở dữ liệu của bạn.** Thêm kết nối SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse hoặc DuckDB vào một dự án, rồi quyết định cho từng tác vụ: chỉ đọc, xác nhận mỗi lần ghi, hoặc đọc và ghi. Agent sẽ hỏi khi cần thêm quyền, và bên cạnh tác vụ bạn thấy mọi truy vấn nó đã chạy, với kết quả dạng bảng hoặc biểu đồ. Mật khẩu được lưu trong kho thông tin xác thực của hệ thống.
+- **Agent đọc được cơ sở dữ liệu của bạn.** Thêm vào dự án kết nối đến bất kỳ loại nào trong 20 cơ sở dữ liệu được hỗ trợ (SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, ClickHouse, DuckDB, TiDB, Dameng và nhiều loại khác), qua máy chủ trung gian SSH nếu cần, rồi quyết định cho từng tác vụ: chỉ đọc, xác nhận mỗi lần ghi, hoặc đọc và ghi. Agent sẽ hỏi khi cần thêm quyền, và bên cạnh tác vụ bạn thấy mọi truy vấn nó đã chạy, với kết quả dạng bảng hoặc biểu đồ. Mật khẩu được lưu trong kho thông tin xác thực của hệ thống.
+- **Tệp và ghi chú bên cạnh tác vụ.** Mở, sửa và tìm trong tệp với tô màu cú pháp, xem trước Markdown và HTML, và giữ ghi chú để chuyển cho agent.
 - **Plugin.** Cài từ danh mục, hoặc nhờ Duolo Bot làm một cái cho bạn. Plugin chạy mã sẽ tắt cho đến khi bạn đồng ý với những gì nó được phép làm.
 - **Không dừng ở giới hạn sử dụng.** Đăng nhập nhiều tài khoản Claude hoặc ChatGPT. Khi một tài khoản hết hạn mức, tác vụ chuyển sang tài khoản tiếp theo và tiếp tục cùng cuộc trò chuyện.
 - **Biết token đi đâu.** Một trang cho thấy số token agent của bạn đã dùng trong một ngày, một tuần hoặc tối đa 90 ngày, theo từng agent và mô hình, tính cả các phiên chạy bên ngoài Duolo.
@@ -103,6 +110,7 @@ Một ứng dụng Electron mang theo Chromium và Node.js riêng; cửa sổ c�
 | Nhập giọng nói biết tên trong mã của tác vụ | ✓ tự động | Đọc chính tả với bộ từ vựng bạn tự duy trì |
 | Giao diện terminal qua SSH | ✓ | – |
 | Agent trên máy từ xa | ✓ máy chủ SSH | ✓ máy SSH, máy chủ từ xa, máy ảo đám mây |
+| Trong trình duyệt, từ máy chủ của bạn | ✓ cài trực tiếp hoặc dùng Docker Compose | ✓ `orca serve` |
 | Bot trong Slack, GitHub và Linear | – | ✓ |
 
 Đo trên máy Mac Apple silicon bằng [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 so với Orca 1.4.301, mỗi bên mười tác vụ Claude Code, tính các tiến trình riêng của ứng dụng và các lệnh git nó chạy, không tính agent. Kích thước tải về là của Duolo 0.2.30 và Orca 1.4.309; kích thước điện thoại là kích thước trên App Store và APK đa năng. Tính năng của Orca được lấy từ README và trang web của nó vào tháng 12 năm 2026; "–" nghĩa là chúng tôi không tìm thấy ở đó.
@@ -131,11 +139,21 @@ Script chọn bản phù hợp với hệ thống của bạn, kiểm tra nó, c
 
 **Điện thoại:** quét mã QR tải về trong Cài đặt → Điện thoại trên máy tính, hoặc tải Duolo từ [App Store](https://apps.apple.com/vn/app/duolo/id6839929556) hay [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (hoặc tệp `.apk` trong bản phát hành mới nhất). Sau đó ghép đôi bằng mã QR ở cùng chỗ và chấp thuận điện thoại trên máy tính.
 
+**Trên máy chủ Linux, để dùng từ trình duyệt:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # chạy cho đến khi bạn dừng
+duolo web link      # ở một terminal khác: in ra liên kết để đăng nhập trình duyệt
+```
+
+Nó lắng nghe ở `127.0.0.1:7420` của máy chủ. Cách truy cập từ nơi khác, systemd và Docker có trong [Hướng dẫn](docs/guide.md#duolo-in-a-browser) (tiếng Anh).
+
 Bạn cũng cần git và ít nhất một CLI agent. Duolo có thể cài Claude Code và Codex cho bạn và đăng nhập bằng tài khoản Claude hoặc ChatGPT. Các tùy chọn cài đặt, mọi gói, cài chỉ dòng lệnh cho máy chủ và build từ mã nguồn có trong [Hướng dẫn](docs/guide.md#install) (tiếng Anh).
 
 ## Bắt đầu nhanh
 
-1. **Thêm dự án** (`⌘O`): mở một thư mục, clone một hoặc nhiều kho từ GitHub, hoặc chọn một kho mà Duolo tìm thấy trên máy tính của bạn. Với việc làm một lần không cần dự án, nhấn `⌘⌥N` để tạo tác vụ nhanh.
+1. **Thêm dự án** (`⌘O`): mở một thư mục, clone một hoặc nhiều kho từ GitHub hoặc GitLab, hoặc chọn một kho mà Duolo tìm thấy trên máy tính của bạn. Với việc làm một lần không cần dự án, nhấn `⌘⌥N` để tạo tác vụ nhanh.
 2. **Mô tả tác vụ** (`⌘N`): gõ hoặc nói điều bạn muốn rồi nhấn Enter. Duolo tạo nhánh và worktree rồi khởi động agent. Hoặc nói với Duolo Bot, nó sẽ khởi động các tác vụ thay bạn.
 3. **Review** (`⌘⇧R`): một agent thứ hai review thay đổi và bạn gửi lại các phát hiện. Sau đó mở Thay đổi để merge nhánh hoặc tạo pull request.
 
@@ -145,13 +163,14 @@ Từ dòng lệnh:
 cd ~/code/shop
 duolo                                                  # mở Duolo với kho này
 duolo new "Xuất đơn hàng ra CSV, lọc theo ngày"        # tạo tác vụ mà không mở ứng dụng
-duolo new --issue 123                                  # tạo tác vụ từ GitHub issue #123
+duolo new --issue 123                                  # tạo tác vụ từ issue #123 trên GitHub hoặc GitLab
 duolo new --repo api --repo web "Đổi tên userId"       # một tác vụ trên hai kho
 duolo new --no-project "Chuyển các tệp CSV này sang JSON"   # tác vụ nhanh, không dự án, không git
 duolo review 3 -r codex                                # nhờ Codex review tác vụ 3
 duolo handoff 3 --to gemini --fork                     # Gemini thử trong một tác vụ mới; tác vụ 3 vẫn tiếp tục
 duolo pr 3                                             # push nhánh của tác vụ 3 và mở pull request
 duolo tui                                              # giao diện terminal, tiện khi dùng SSH
+duolo serve --web                                      # dùng Duolo trong trình duyệt, từ máy chủ của bạn
 ```
 
 ## Cộng đồng

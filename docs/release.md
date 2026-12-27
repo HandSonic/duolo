@@ -22,6 +22,20 @@
 失败了在 Actions 里重跑那个任务，或者用 `workflow_dispatch` 填标签重跑整个工作流：两个脚本都能从中断的地方接着做。
 本地也能跑：设好同样的环境变量，`node scripts/ci/app-store.mjs 0.2.45`、`node scripts/ci/google-play.mjs Duolo-0.2.45.aab 0.2.45`。
 
+## Docker 镜像
+
+草稿正式发布后，**Release published** 的 `docker` 任务发布 `ghcr.io/ottermind/duolo`（x86_64 和 ARM64），给在浏览器里用 Duolo 的人
+（[guide.md](guide.md) 的"Duolo in a browser"）。它不重新编译，用 Release 里的 `duolo-<版本>-linux-<x86_64|aarch64>.tar.gz` 和
+`duolo-web-<版本>.tar.gz`，核对 `.sha256` 后按 `docker/Dockerfile` 拼成镜像：
+
+- **标签**：每个版本一个（`v1.2.3` → `1.2.3`）；最新的正式版另外更新 `latest`。预览版只有自己的版本号。
+- **先试再推**：推送前先把 x86_64 的镜像跑起来，网页打得开、能发登录链接才推送；ARM64 的只构建，不试跑。
+- **不用另设密钥**：用工作流自带的 `GITHUB_TOKEN`。
+- **第一次发布后要手动做一次**：在 GitHub 组织的 Packages → `duolo` → Package settings 里把可见性改成 Public，否则别人拉不下来。
+- **失败了**：在 Actions 里重跑 `docker` 这个任务。不影响其他渠道。
+
+用户运行 `docker compose pull && docker compose up -d` 更新。
+
 ## 修好了哪些 issue
 
 正式版发布后，**Release published** 的 `fixed-issues` 任务（`scripts/ci/fixed-issues.mjs`）找出上一个正式版以来合并的 PR
