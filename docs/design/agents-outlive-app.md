@@ -40,6 +40,8 @@ macOS、Linux、Windows 都已实现。
   （`UserError::AgentOutOfReach`），后台一直重试（`pick_up_rest`），接上或者确认不在了再放开。
 - **启动不等保管进程**：`Session::spawn_held` 马上返回，连接在读线程里做，引擎的锁不用等另一个进程。没启动成的由
   `Engine::start_not_held` 改在本进程启动。
+  窗口打开就会启动当前任务的 Agent，往往早于保管进程就绪（升级后第一次启动还要先复制程序）：`kept::expect_holder` 先占位，
+  这时启动的 Agent 在自己的读线程里等保管进程，等不到再改在本进程启动。
 - **停止要等全部结束**：主程序退出不算完，`Session::stop` 等保管进程确认它启动的东西也都结束了（`Ask::End`）。
 - **socket 只有当前用户能连**：目录 0700，不跟随链接，和命令行用的 `daemon` 同一套检查（`duolo_core::private_dir`）。
   Windows 上放在 `%LOCALAPPDATA%\duolo-hold`（本来就只有当前用户能进，也一定在本机磁盘上），文件名以数据目录的哈希开头。

@@ -114,9 +114,13 @@ impl CatchUp {
 }
 
 impl Engine {
-    /// From now on the terminals started here are held by `holder`.
-    pub fn set_holder(&mut self, holder: Holder) {
-        self.holder = Some(holder);
+    /// From now on the terminals started here are held by `holder`, and those that waited for it ([`expect_holder`]).
+    /// Without one they are this process's own.
+    fn set_holder(&mut self, holder: Option<Holder>) {
+        if let (Some(expected), Some(holder)) = (&self.holder, &holder) {
+            expected.arrived(holder);
+        }
+        self.holder = holder;
     }
 
     /// Terminals started now go on when Duolo quits.
@@ -249,6 +253,13 @@ impl Engine {
     }
 }
 
+/// Before anything starts an agent, when [`open_holder`] follows on another thread: agents started until that is done
+/// wait for the holder, without the engine's lock. The window starts the agent on screen by itself, and would be
+/// there first: that one would end with Duolo.
+pub fn expect_holder(engine: &Mutex<Engine>) {
+    lock(engine).set_holder(Some(Holder::expected()));
+}
+
 /// Has terminals started from now on held by a process that outlives this one: `program` is Duolo's own, `build` its
 /// version. Takes a moment, once at startup.
 pub fn open_holder(engine: &Mutex<Engine>, program: &Path, build: &str) {
@@ -256,10 +267,11 @@ pub fn open_holder(engine: &Mutex<Engine>, program: &Path, build: &str) {
         let engine = lock(engine);
         (engine.paths().root().to_path_buf(), engine.paths().logs().join("hold.log"))
     };
-    match Holder::open(&root, program, build, &log) {
-        Ok(holder) => lock(engine).set_holder(holder),
-        Err(err) => eprintln!("agents end with Duolo: {err:#}"),
+    let holder = Holder::open(&root, program, build, &log);
+    if let Err(err) = &holder {
+        eprintln!("agents end with Duolo: {err:#}");
     }
+    lock(engine).set_holder(holder.ok());
 }
 
 /// Picks up the agents an earlier Duolo left running; how many. Those another one is connected to only when it is
@@ -487,6 +499,52 @@ mod tests {
         drop(listener);
         assert!(pick_up_rest(&engine, true, Some(Duration::from_secs(10))));
         assert_eq!(crate::ops::resume_after_restart(&engine), [ran]);
+        lock(&engine).shutdown();
+    }
+
+    #[test]
+    fn an_agent_started_before_the_holder_is_there_is_held_too() {
+        let (_dir, mut engine, project) = engine("exec sleep 300");
+        let tasks = [(); 2].map(|()| engine.create_task(&project, "Export orders").unwrap());
+        let [early, later] = tasks.map(|task| engine.writer_key(task).unwrap());
+        let root = engine.paths().root().to_path_buf();
+        let engine = Mutex::new(engine);
+        expect_holder(&engine);
+        let slow = crate::held::slow_calls();
+        let asked = Instant::now();
+        lock(&engine).start_agent(early).unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5), "nothing waits for the holder under the lock");
+        assert_eq!(crate::held::slow_calls(), slow);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(lock(&engine).sessions[&early].pid().is_none(), "it waits");
+
+        run_holder(&root);
+        open_holder(&engine, Path::new("/nonexistent"), "test");
+        pid(&engine, early);
+        lock(&engine).start_agent(later).unwrap();
+        pid(&engine, later);
+        assert_eq!(lock(&engine).kept_agent_count(), 2);
+        assert_eq!(Kept::all(&root).len(), 2);
+        lock(&engine).shutdown();
+    }
+
+    #[test]
+    fn an_agent_that_waited_for_a_holder_that_cannot_start_runs_without() {
+        let (_dir, mut engine, project) = engine("exec sleep 300");
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let key = engine.writer_key(task).unwrap();
+        let engine = Mutex::new(engine);
+        expect_holder(&engine);
+        lock(&engine).start_agent(key).unwrap();
+        open_holder(&engine, Path::new("/nonexistent"), "test");
+        assert!(!lock(&engine).keeps_agents());
+        wait_until("it runs here", || {
+            let mut engine = lock(&engine);
+            engine.poll_events();
+            engine.start_not_held();
+            engine.sessions.get(&key).is_some_and(|session| session.pid().is_some())
+        });
+        assert_eq!(lock(&engine).kept_agent_count(), 0);
         lock(&engine).shutdown();
     }
 

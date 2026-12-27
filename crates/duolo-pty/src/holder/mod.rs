@@ -223,6 +223,23 @@ mod tests {
         here.stop();
     }
 
+    #[test]
+    fn one_stopped_while_its_holder_is_awaited_does_not_go_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = Holder::expected();
+        let session = Session::spawn_held(spec("sleep 300"), &expected, json!(1)).unwrap();
+        assert!(!expected.is_gone() && session.is_held() && session.pid().is_none());
+        let stopping = std::thread::spawn(move || {
+            let mut session = session;
+            session.stop();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let holder = holder(dir.path(), "one");
+        expected.arrived(&holder);
+        stopping.join().unwrap();
+        wait_until("it ends", || Kept::all(dir.path()).iter().all(|kept| !kept.is_running()));
+    }
+
     /// Windows' pseudo console doesn't pass these on.
     #[cfg(unix)]
     #[test]

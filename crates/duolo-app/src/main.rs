@@ -266,6 +266,7 @@ fn main() {
             if picked_up > 0 {
                 eprintln!("picked up {picked_up} agents that went on without Duolo");
             }
+            duolo_engine::kept::expect_holder(&app.state::<AppState>().engine);
             first_launch_size(app);
             themed_background(app);
             // The window starts hidden (tauri.conf.json): started at login it stays in the background.
@@ -299,11 +300,10 @@ fn main() {
             // Agents that were running when Duolo restarted to update pick up where they were.
             let handle = app.handle().clone();
             thread::spawn(move || {
-                if let Ok(exe) = std::env::current_exe() {
-                    let program = platform::cli_program(exe);
-                    let engine = &handle.state::<AppState>().engine;
-                    duolo_engine::kept::open_holder(engine, &program, duolo_core::build());
-                }
+                // Also without its path: agents already started wait to hear that there is no holder.
+                let program = std::env::current_exe().map(platform::cli_program).unwrap_or_default();
+                let engine = &handle.state::<AppState>().engine;
+                duolo_engine::kept::open_holder(engine, &program, duolo_core::build());
                 // With the user's variables, read from the login shell in the meantime, even when it is slow.
                 duolo_core::process::await_shell_env_to_resume();
                 let engine = &handle.state::<AppState>().engine;

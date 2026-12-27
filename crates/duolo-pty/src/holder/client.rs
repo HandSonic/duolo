@@ -24,14 +24,48 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(2);
 const END_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a new holder has until it listens.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a terminal waits for a holder that is still being opened ([`Holder::expected`]): that has
+/// [`START_TIMEOUT`], and on Windows its program is copied first.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The holder this version of Duolo has new terminals held by.
 #[derive(Debug)]
 pub struct Holder {
-    socket: PathBuf,
-    /// Keeps it there while this app runs.
-    in_use: UnixStream,
+    socket: Arc<Socket>,
+    /// Keeps it there while this app runs. None while it is only expected.
+    in_use: Option<UnixStream>,
     gone: Arc<AtomicBool>,
+}
+
+/// Where a holder listens, once that is known.
+#[derive(Debug, Default)]
+struct Socket {
+    /// None while the holder is being opened, `Some(None)` when there won't be one.
+    path: Mutex<Option<Option<PathBuf>>>,
+    settled: Condvar,
+}
+
+impl Socket {
+    fn at(path: PathBuf) -> Arc<Self> {
+        Arc::new(Self { path: Mutex::new(Some(Some(path))), settled: Condvar::new() })
+    }
+
+    fn path(&self) -> MutexGuard<'_, Option<Option<PathBuf>>> {
+        self.path.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// What is known already stays.
+    fn settle(&self, path: Option<PathBuf>) {
+        self.path().get_or_insert(path);
+        self.settled.notify_all();
+    }
+
+    /// Waits until it is known, [`OPEN_TIMEOUT`] at most: not under a lock.
+    fn wait(&self) -> Option<PathBuf> {
+        let opening = |path: &mut Option<Option<PathBuf>>| path.is_none();
+        let waited = self.settled.wait_timeout_while(self.path(), OPEN_TIMEOUT, opening);
+        waited.unwrap_or_else(|p| p.into_inner()).0.clone().flatten()
+    }
 }
 
 /// A terminal a holder has, of this or an earlier run of Duolo.
@@ -100,6 +134,18 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 impl Holder {
+    /// One that is about to be opened: terminals started meanwhile wait for it, each on its own thread, until
+    /// [`Holder::arrived`]. Dropped before that, there won't be one, and they start without.
+    pub fn expected() -> Self {
+        Self { socket: Arc::default(), in_use: None, gone: Arc::default() }
+    }
+
+    /// This expected one is `holder`.
+    pub fn arrived(&self, holder: &Self) {
+        let path = holder.socket.path().clone().flatten();
+        self.socket.settle(path);
+    }
+
     /// The holder of this build for data folder `root`, started when there is none: `program` is Duolo, which is one
     /// when its first argument is [`HOLD_ARG`]. What it has to say goes to `log`. Takes a moment.
     pub fn open(root: &Path, program: &Path, build: &str, log: &Path) -> Result<Self> {
@@ -148,7 +194,7 @@ impl Holder {
             while wire::receive(&mut listening).is_ok() {}
             told.store(true, Ordering::Relaxed);
         })?;
-        Ok(Self { socket, in_use, gone })
+        Ok(Self { socket: Socket::at(socket), in_use: Some(in_use), gone })
     }
 
     /// It is gone (it crashed, or was killed), and its terminals with it.
@@ -160,7 +206,7 @@ impl Holder {
     #[cfg(test)]
     pub(super) fn at(socket: PathBuf) -> Self {
         let in_use = UnixStream::connect(&socket).unwrap();
-        Self { socket, in_use, gone: Arc::default() }
+        Self { socket: Socket::at(socket), in_use: Some(in_use), gone: Arc::default() }
     }
 
     /// The connection a terminal started there will have ([`Link::start`]).
@@ -171,7 +217,10 @@ impl Holder {
 
 impl Drop for Holder {
     fn drop(&mut self) {
-        let _ = self.in_use.shutdown(std::net::Shutdown::Both);
+        self.socket.settle(None);
+        if let Some(in_use) = &self.in_use {
+            let _ = in_use.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -212,7 +261,7 @@ impl Kept {
     pub(crate) fn connect(&self) -> Result<(UnixStream, Opened, Link)> {
         let mut stream = UnixStream::connect(&self.socket)?;
         let opened: Opened = ask(&mut stream, &Ask::Attach { id: self.terminal.id, take: true }, LIST_TIMEOUT)?;
-        let link = Link::new(self.socket.clone(), Place::At(opened.id));
+        let link = Link::new(Socket::at(self.socket.clone()), Place::At(opened.id));
         Ok((stream, opened, link))
     }
 
@@ -251,14 +300,14 @@ enum Place {
 /// A session's connection to its holder. Shared with the threads that start it and read from it.
 #[derive(Debug, Clone)]
 pub(crate) struct Link {
-    socket: PathBuf,
+    socket: Arc<Socket>,
     place: Arc<(Mutex<Place>, Condvar)>,
     /// How it ended, once it did; see `Session`'s reader.
     exit: Arc<Mutex<Option<crate::Exit>>>,
 }
 
 impl Link {
-    fn new(socket: PathBuf, place: Place) -> Self {
+    fn new(socket: Arc<Socket>, place: Place) -> Self {
         Self { socket, place: Arc::new((Mutex::new(place), Condvar::new())), exit: Arc::default() }
     }
 
@@ -271,10 +320,11 @@ impl Link {
         self.place.1.notify_all();
     }
 
-    /// Has the holder run `launch`. Waits for its answer: not under a lock. [`Link::give_up`] follows an error.
+    /// Has the holder run `launch`. Waits for it to be there and for its answer: not under a lock. [`Link::give_up`]
+    /// follows an error.
     pub fn start(&self, launch: Launch) -> Result<(UnixStream, UnixStream, Opened)> {
         use io::Write;
-        let mut stream = UnixStream::connect(&self.socket)?;
+        let mut stream = UnixStream::connect(self.socket.wait().context("there is no holder")?)?;
         let opened: Opened = ask(&mut stream, &Ask::Start(launch), ANSWER_TIMEOUT)?;
         let reading = stream.try_clone()?;
         // Without this word it ends the program again.
@@ -295,6 +345,7 @@ impl Link {
 
     /// Waits until the holder has it, or won't.
     pub fn wait_started(&self) {
+        self.socket.wait();
         let starting = |place: &mut Place| *place == Place::Starting;
         let within = ANSWER_TIMEOUT + Duration::from_secs(1);
         drop(self.place.1.wait_timeout_while(self.place(), within, starting));
@@ -329,13 +380,14 @@ impl Link {
         self.wait_started();
         let place = *self.place();
         match place {
-            Place::At(id) => match end(&self.socket, vec![id]) {
-                Ok(()) => true,
-                Err(err) => {
-                    eprintln!("holder {}: {err:#}", self.socket.display());
-                    false
+            Place::At(id) => {
+                let Some(socket) = self.socket.wait() else { return false };
+                let ended = end(&socket, vec![id]);
+                if let Err(err) = &ended {
+                    eprintln!("holder {}: {err:#}", socket.display());
                 }
-            },
+                ended.is_ok()
+            }
             // Nothing runs, or it is another app's.
             Place::NotStarted | Place::Lost => true,
             Place::Starting => false,
