@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { EditorView } from "@codemirror/view";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Project } from "../../lib/api";
+import { isMac } from "../../lib/platform";
 import type { PanelContext, PluginPageProps } from "../../ui";
 import type { DatabaseLibraryEntry, DatabaseOperation, DatabaseRecord } from "./api";
 import { forget } from "./docs";
@@ -315,12 +316,14 @@ it("runs a statement that changes data only after it is confirmed", async () => 
 });
 
 /** Opens the table `items` with two rows and returns helpers for its cells. */
-async function table(affected: (sql: string) => number) {
+async function table(affected: (sql: string) => number, now: (string | null)[][] = [["1", "one"], ["2", null]]) {
   const w = await open({
     library: [entry("a", "A", { target: postgres })],
     run: (op) => {
       if (op.action === "execute") return answer([], [], { affected: affected(op.sql!) });
-      return op.action === "query" && op.sql!.includes("items") ? answer(["id", "body"], [["1", "one"], ["2", null]]) : null;
+      if (op.action !== "query" || !op.sql!.includes("items")) return null;
+      // Read again by key before saving: as the rows are by then.
+      return answer(["id", "body"], / WHERE \(/.test(op.sql!) ? now.filter(([id]) => new RegExp(`= '?${id}'?\\)`).test(op.sql!)) : [["1", "one"], ["2", null]]);
     },
   });
   await w.click(w.all(".db-item.is-table button")[0]);
@@ -345,6 +348,50 @@ it("keeps changes to a table in the grid until they are saved, by key", async ()
     const [saved, ...others] = w.ran().filter((op) => op.action === "execute");
     expect(others).toEqual([]);
     expect(saved.sql).toMatch(/^UPDATE .*items.* SET .*body.* = 'it''s' WHERE .*id.* = '?1'?$/);
+    expect(w.box.querySelector(".db-pending")).toBeNull();
+  } finally {
+    await w.close();
+  }
+});
+
+it("doesn't write over what somebody else changed meanwhile, and saves the rest", async () => {
+  const { w, edit } = await table(() => 1, [["1", "theirs"], ["2", null]]);
+  try {
+    await edit(0, 1, "mine");
+    await edit(1, 1, "also mine");
+    await w.click(w.box.querySelector<HTMLElement>(".db-foot .primary")!);
+    const saved = w.ran().filter((op) => op.action === "execute").map((op) => op.sql);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toContain("'also mine'");
+    expect(w.box.querySelector(".db-strip")!.textContent).toContain("changed or deleted elsewhere");
+    expect(w.box.querySelector(".db-pending")!.textContent).toBe("1 unsaved change");
+  } finally {
+    await w.close();
+  }
+});
+
+it("saves what is still being typed, in a cell and in the row's details", async () => {
+  const { w, cell } = await table(() => 1);
+  const save = async (el: HTMLElement) => {
+    const e = new KeyboardEvent("keydown", { key: "s", code: "KeyS", bubbles: true, cancelable: true, ...(isMac ? { metaKey: true } : { ctrlKey: true }) });
+    await act(async () => void el.dispatchEvent(e));
+    await w.settle();
+    return e.defaultPrevented;
+  };
+  const saved = () => w.ran().filter((op) => op.action === "execute").map((op) => op.sql).slice(-1)[0];
+  try {
+    await act(async () => cell(0, 1).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    const box = w.box.querySelector<HTMLInputElement>(".db-cell-box")!;
+    await act(async () => type(box, "in the cell"));
+    expect(await save(box)).toBe(true);
+    expect(saved()).toContain("'in the cell'");
+    await act(async () => cell(0, 1).dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await w.press("Row details");
+    const field = w.all<HTMLInputElement>(".db-inspector input")[1];
+    field.focus();
+    await act(async () => type(field, "in the details"));
+    expect(await save(field)).toBe(true);
+    expect(saved()).toContain("'in the details'");
     expect(w.box.querySelector(".db-pending")).toBeNull();
   } finally {
     await w.close();

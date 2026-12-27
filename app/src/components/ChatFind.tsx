@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 
 import { useT } from "../i18n";
-import { composing, matches } from "../lib/platform";
+import { composing, isMac, matches } from "../lib/platform";
 
 /** Every place `word` is in the text under `root`, whatever its case; not across blocks. */
 export function findText(root: Node, word: string): Range[] {
@@ -72,6 +72,8 @@ export function ChatFind({ chat, column, version, onJump }: {
       const e = (event as CustomEvent<globalThis.KeyboardEvent>).detail;
       const pane = chat.current?.closest(".pane");
       if (pane?.closest(".panes.is-split") && !pane.classList.contains("is-active")) return;
+      // On Windows and Linux that is Ctrl+F, which programs in a terminal use themselves.
+      if (!isMac && e.target instanceof Element && e.target.closest(".xterm")) return;
       if (e.defaultPrevented || !matches(e, "⌘F") || document.querySelector('[aria-modal="true"], .scrim, .context-menu')) return;
       e.preventDefault();
       setOpen(true);

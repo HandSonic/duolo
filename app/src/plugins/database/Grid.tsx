@@ -307,6 +307,8 @@ function CellBox({ start, label, finish }: { start: string; label: string; finis
       autoComplete="off"
       onBlur={(e) => end(e.currentTarget.value)}
       onKeyDown={(e) => {
+        // The table's: it saves what is in the box too.
+        if (matches(e.nativeEvent, "⌘S")) return;
         e.stopPropagation();
         if (composing(e.nativeEvent)) return;
         if (e.key === "Escape") end(null);

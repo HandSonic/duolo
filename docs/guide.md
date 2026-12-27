@@ -201,7 +201,7 @@ Speech is recognized by the Duolo server (which passes it to Doubao streaming sp
 
 ## Shortcuts
 
-These are the macOS keys. On Windows and Linux `⌘` is `Ctrl` and `⌥` is `Alt`, and `⌘` plus a letter also takes `Shift` (`⌘N` is `Ctrl+Shift+N`), because `Ctrl` plus a letter belongs to the agent in the terminal. `Ctrl+C` copies when text is selected, and `Ctrl+V` pastes.
+These are the macOS keys. On Windows and Linux `⌘` is `Ctrl` and `⌥` is `Alt`, and `⌘` plus a letter also takes `Shift` (`⌘N` is `Ctrl+Shift+N`), because `Ctrl` plus a letter belongs to the agent in the terminal. Keys that work on what is shown don't: `Ctrl+S` saves, `Ctrl+F` finds, and in a table `Ctrl+C`, `Ctrl+A` and `Ctrl+R` copy, select all and refresh. `Ctrl+C` copies when text is selected, and `Ctrl+V` pastes.
 
 | Key | Action |
 |---|---|
