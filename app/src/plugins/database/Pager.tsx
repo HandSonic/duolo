@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Copy, X } from "lucide-react";
 import { errorMessage, useT } from "../../i18n";
 import type { DatabaseResult } from "./api";
-import { useDatabase } from "./DatabaseDialog";
+import { useDatabase } from "./context";
 
 /** The pages of a query's rows. Only the one shown is kept; turning to another runs the query again. A page holds as
  *  many rows as fit, so where each one began is remembered (`starts`), to go back. */

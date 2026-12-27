@@ -1,5 +1,5 @@
-// The database plugin's commands, for its dialog: everything goes to the plugin through the context Duolo
-// hands the dialog (`command/run`), as for a third-party plugin's panel (docs/plugin-database.md).
+// The database plugin's commands, for its page: everything goes to the plugin through the context Duolo
+// hands the page (`command/run`), as for a third-party plugin's panel (docs/plugin-database.md).
 import type { PanelContext } from "../../ui";
 
 /** An SSH server (jump host) on the way; what is left out comes from the user's `~/.ssh/config`. */

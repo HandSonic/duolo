@@ -17,6 +17,7 @@ import { errorMessage, useT } from "../i18n";
 import { api, type Image, type Task } from "../lib/api";
 import { draftOf, resetDrafts, setDraft } from "../lib/drafts";
 import { composing, kbd, matches } from "../lib/platform";
+import { onReferences, takeReferences } from "../lib/taskReferences";
 import { TaskNumber } from "../lib/taskNumber";
 import type { ContextChoice, Reference, TaskSource } from "../ui";
 
@@ -215,6 +216,13 @@ function useWorkspace(task: Task) {
     },
     [t],
   );
+  // Ready once their provider published anything: one it no longer has is dropped with the notice, not kept waiting.
+  const published = Object.values(sources).map((s) => s.source).join("\n");
+  useEffect(() => {
+    const take = () => takeReferences(task.id, (ref) => !ref.version || published.split("\n").includes(ref.source ?? "")).forEach(attach);
+    take();
+    return onReferences(task.id, take);
+  }, [task.id, published, attach]);
   const appendText = useCallback((snippet: string) => {
     setText((prev) => {
       const glue = prev && !/\s$/.test(prev) ? " " : "";

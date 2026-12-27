@@ -55,6 +55,8 @@ import { SessionHistoryDialog } from "./components/SessionHistoryDialog";
 import { openTaskPanel, reusableTask, selectAddedProject, type TaskPanelState } from "./lib/newTaskDraft";
 import { NewTaskPanel } from "./components/NewTaskPanel";
 import { PaneGrid } from "./components/PaneGrid";
+import { PaneDivider } from "./components/PaneDivider";
+import { PluginPage, usePluginPage } from "./components/PluginPage";
 import { HostQuestions } from "./components/HostQuestion";
 import { PaneDragGhost } from "./components/PaneDragGhost";
 import { SetupDialog } from "./components/SetupDialog";
@@ -113,6 +115,9 @@ const EXTRA_SHORTCUTS: [string, string][] = [
  * Linux the app's ⌘D and ⌘F take Shift too, so they don't clash.
  */
 const EDITOR_KEYS = isMac ? ["⌘D", "⌥↓", "⌘F"] : ["⌥↓"];
+/** In a plugin's page these are the page's: run a statement that writes, move between rows. */
+const PAGE_KEYS = ["⌘⇧↵", "⌥↓"];
+const inPage = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".plugin-page");
 const inEditor = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".cm-editor");
 
 export type View =
@@ -1133,6 +1138,7 @@ export function App() {
         if (v.kind === "task") requestShell(v.task, "toggle");
         return;
       }
+      if (inPage(e) && PAGE_KEYS.some((keys) => matches(e, keys))) return;
       if (inEditor(e) && EDITOR_KEYS.some((keys) => matches(e, keys))) return;
       const hit = shortcuts.find(([, keys]) => matches(e, keys));
       if (hit) {
@@ -1202,6 +1208,7 @@ export function App() {
   const waitingCount = userProjects(snap)
     .flatMap((p) => p.tasks)
     .filter((task) => writerOf(task)?.status === "needs_input").length;
+  const page = usePluginPage(view, current?.task.id ?? null);
   const sidebarToggleLabel = t(sidebarCollapsed ? "sidebar.show" : "sidebar.hide");
   const addDialogProjects = addingProject?.known ?? (adder.wslOffer ? knownProjects() : null);
   return (
@@ -1242,6 +1249,8 @@ export function App() {
         onAutomations={openAutomations}
         onTokens={() => setView({ kind: "tokens" })}
         onNotes={() => setView({ kind: "notes" })}
+        page={page.shown?.full && !page.shown.project ? page.shown.view : null}
+        onPage={page.open}
         onClosePane={closePane}
         onOpenShell={(task) => {
           openTask(task);
@@ -1271,7 +1280,8 @@ export function App() {
             {waitingCount > 0 && <span className="sidebar-toggle-dot" aria-hidden="true" />}
           </button>
         )}
-        {view.kind === "task" && current ? (
+        <div className={`main-split${page.shown ? " has-page" : ""}`}>
+        {!page.shown?.full && <div className="main-view">{view.kind === "task" && current ? (
           <PaneGrid
             tasks={panes.map((p) => p.task.id)}
             active={current.task.id}
@@ -1374,7 +1384,19 @@ export function App() {
             onNewTask={() => newTask()}
             onProjectAdded={(id) => projectAdded(id, [])}
           />
+        )}</div>}
+        {page.shown && !page.shown.full && (
+          <PaneDivider vertical onDrag={page.drag} onEven={page.even} />
         )}
+        {page.shown && (
+          <PluginPage
+            page={page}
+            projects={userProjects(snap)}
+            current={current && current.task.id !== snap?.bot ? { task: current.task, project: current.project.id } : null}
+            onOpenTask={openTask}
+          />
+        )}
+        </div>
       </main>
       <Dock />
       {settingsOpen && (

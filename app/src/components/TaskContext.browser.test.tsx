@@ -1,17 +1,21 @@
 import { emit } from "@tauri-apps/api/event";
-import { act, useEffect } from "react";
+import { act, useEffect, useMemo, useState } from "react";
+import { EditorView } from "@codemirror/view";
 import { createRoot, type Root } from "react-dom/client";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type Agent, type Task, type TaskAction, type TaskEvent } from "../lib/api";
+import type { View } from "../App";
+import { api, type Agent, type Project, type Task, type TaskAction, type TaskEvent } from "../lib/api";
+import { loadBundledPlugins } from "../lib/bundledPlugins";
 import { onSetupRequest, type SetupRequest } from "../lib/setup";
 import { remoteTask } from "../lib/hosts";
 import { loadPlugins } from "../lib/plugins";
 import { isMac } from "../lib/platform";
-import { toggleTaskPanel } from "../lib/taskPanels";
+import { onTaskPanel, toggleTaskPanel } from "../lib/taskPanels";
 import type { Voice } from "../lib/voice";
 import { ChatView } from "./ChatView";
 import { loadPluginWindows } from "./PluginGuard";
+import { PluginPage, usePluginPage } from "./PluginPage";
 import { PluginTaskPanel } from "./PluginTaskPanel";
 import { TaskFooter } from "./TaskFooter";
 import { forgetDrafts, TaskContext, useTaskContext, mentionAt, UserMessage, withReferences } from "./TaskContext";
@@ -46,7 +50,7 @@ const result = {
 const onError = vi.fn();
 
 beforeAll(loadPluginWindows);
-beforeEach(() => {
+beforeEach(async () => {
   pending = null;
   configured = true;
   listFailed = false;
@@ -54,7 +58,9 @@ beforeEach(() => {
   duplicates = false;
   path = "/sensitive";
   grant.mockClear();
-  schema.mockReset().mockReturnValue({ rows: [["main", "device"]] });
+  schema.mockReset().mockImplementation(({ table }) => ({
+    rows: table ? [["day", "TEXT", "0", "1"], ["devices", "INTEGER", "0", "0"]] : [["main", "device"]],
+  }));
   records = [];
   snapshot.mockClear();
   resolve.mockClear();
@@ -69,19 +75,25 @@ beforeEach(() => {
     } as unknown as TaskAction,
   ]);
   vi.spyOn(api, "taskEvents").mockResolvedValue([]);
+  vi.spyOn(api, "plugins").mockResolvedValue({
+    plugins: [], widgets: [], entries: [], natives: [], views: [{ view: "database", plugin: "sample" }],
+  } as unknown as Awaited<ReturnType<typeof api.plugins>>);
+  await loadBundledPlugins();
   vi.spyOn(api, "pluginCall").mockImplementation(async (_, method, params) => {
     if (method === "storage/get") return { value: null };
     const { command, args } = params as { command: string; args: string[] };
     const arg = JSON.parse(args[0]);
-    if (command === "list" && listFailed) throw new Error("Unavailable");
-    if (command === "list" && !configured) return [];
-    if (command === "list" && duplicates) {
-      return ["staging", "prod"].map((host) => [
-        { id: host, name: "Shop", target: { kind: "postgres", host, port: 5432, database: "shop", user: "reader", tls: true } },
-        null,
-      ]);
-    }
-    if (command === "list") return [[{ id: connectionId, name: "Shop", target: { kind: "sqlite", path } }, null]];
+    if ((command === "list" || command === "library") && listFailed) throw new Error("Unavailable");
+    const connections = !configured
+      ? []
+      : duplicates
+        ? ["staging", "prod"].map((host) => ({ id: host, name: "Shop", target: { kind: "postgres", host, port: 5432, database: "shop", user: "reader", tls: true } }))
+        : [{ id: connectionId, name: "Shop", target: { kind: "sqlite", path } }];
+    if (command === "list") return connections.map((c) => [c, null]);
+    if (command === "library") return connections.map((c) => ({ ...c, projects: ["shop"], defaults: { shop: null } }));
+    if (command === "drivers") return ["sqlite", "postgres"].map((kind) => ({ kind, name: kind, defaultPort: null, quote: ['"', '"'], extensions: [], schemes: [kind], client: null }));
+    if (command === "history") return records.map((r) => r.record);
+    if (command === "grants" || command === "detect") return [];
     if (command === "activity" && arg.record) {
       snapshot(arg);
       return result;
@@ -104,6 +116,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // What is open in a page outlives it.
+  for (let tab; (tab = document.querySelector<HTMLElement>(".plugin-page .sp-tab-close")); ) await act(async () => tab!.click());
   await act(async () => root.unmount());
   forgetDrafts();
   clearMocks();
@@ -127,34 +141,83 @@ function Footer({ task: on, agent: shown }: { task: Task; agent: Agent }) {
   );
 }
 
-async function render(chat: boolean, status: Agent["status"] = "idle", shown: Agent = agent, on: Task = task) {
-  await act(async () =>
-    root.render(
-      <TaskContext task={on}>
-        <div className="task-body" style={{ height: 680, width: 1080 }}>
-          <div className="task-main">
-            {chat ? (
-              <ChatView task={on} agent={shown} voice={voice} setVoiceTarget={() => {}} onError={onError} />
-            ) : (
-              <>
-                <div className="terminal-wrap" />
-                <Footer task={on} agent={{ ...agent, status, session: 8, surface: "terminal" }} />
-              </>
-            )}
-          </div>
-          <PluginTaskPanel
-            project="shop"
-            task={7}
-            enabled
-            onNative={() => {
-              throw new Error("Unexpected modal");
-            }}
-          />
+const projects = [{ id: "shop", name: "Shop app", root: "/shop", tasks: [task, { ...task, id: 8, title: "Other" }] }] as unknown as Project[];
+/** The page as the app shows it, once rendered. */
+let page: ReturnType<typeof usePluginPage>;
+
+/** A task with the plugin's page beside it or over it, put together as in App. */
+function Desk({ chat, shown, status, on }: { chat: boolean; shown: Agent; status: Agent["status"]; on: Task }) {
+  const [current, setCurrent] = useState(on);
+  useEffect(() => setCurrent(on), [on]);
+  const view = useMemo<View>(() => ({ kind: "task", task: current.id }), [current.id]);
+  page = usePluginPage(view, current.id);
+  const open = page.open;
+  return (
+    <div className={`main-split${page.shown ? " has-page" : ""}`} style={{ height: 680, width: 1080 }}>
+      {!page.shown?.full && (
+        <div className="main-view">
+          <TaskContext key={current.id} task={current}>
+            <div className="task-body">
+              <div className="task-main">
+                {chat ? (
+                  <ChatView task={current} agent={shown} voice={voice} setVoiceTarget={() => {}} onError={onError} />
+                ) : (
+                  <>
+                    <div className="terminal-wrap" />
+                    <Footer task={current} agent={{ ...agent, status, session: 8, surface: "terminal" }} />
+                  </>
+                )}
+              </div>
+              <PluginTaskPanel project="shop" task={current.id} enabled onNative={(name, keep) => open(name, "shop", current.id, keep)} />
+            </div>
+          </TaskContext>
         </div>
-      </TaskContext>,
-    ),
+      )}
+      {page.shown && (
+        <PluginPage page={page} projects={projects} current={{ task: current, project: "shop" }} onOpenTask={(id) => setCurrent(projects[0].tasks.find((x) => x.id === id)!)} />
+      )}
+    </div>
   );
 }
+async function render(chat: boolean, status: Agent["status"] = "idle", shown: Agent = agent, on: Task = task) {
+  await act(async () => root.render(<Desk chat={chat} shown={shown} status={status} on={on} />));
+}
+const settle = (ms = 30) => act(async () => new Promise((done) => setTimeout(done, ms)));
+/** Opens the page beside the task, as its button does. */
+const openPage = async () => {
+  await act(async () => toggleTaskPanel(7, "panel"));
+  await settle();
+};
+/** Shows the tables: beside a task the page is narrow, and they come over the work until something is opened. */
+const tables = async () => {
+  if (!document.querySelector(".db-tree")) await press("Show or hide tables");
+  await settle();
+};
+const button = (label: string, within = ".plugin-page") =>
+  [...document.querySelectorAll<HTMLButtonElement>(`${within} button`)].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === label)!;
+const press = (label: string, within?: string) => act(async () => button(label, within).click());
+/** Puts the statement in the editor of the query in view. */
+const write = async (sql: string) => {
+  await vi.waitFor(() => expect(document.querySelector(".db-doc:not([hidden]) .cm-editor")).not.toBeNull(), 5000);
+  await act(async () => {
+    const editor = EditorView.findFromDOM(one(".db-doc:not([hidden]) .cm-editor"))!;
+    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: sql } });
+  });
+};
+const written = () => EditorView.findFromDOM(one(".db-doc:not([hidden]) .cm-editor"))!.state.doc.toString();
+const showReport = async (chosen = 1) => {
+  await render(true);
+  await openPage();
+  await press("New query");
+  await write("SELECT day, devices FROM report");
+  await click(".db-runbar .primary");
+  await row(chosen);
+};
+/** Picks a row of the grid in view (the first is 0). */
+const row = (i: number) =>
+  act(async () => {
+    one(`.db-doc:not([hidden]) tr[data-row="${i}"] td:nth-child(2)`).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  });
 const one = (selector: string) => document.querySelector<HTMLElement>(selector)!;
 const click = async (selector: string) => act(async () => one(selector).click());
 const type = async (value: string, selector = ".chat-input textarea") =>
@@ -416,16 +479,13 @@ it("keeps each task's unsent chat text when another task is opened and back", as
   expect(input()).toBe("");
 });
 
-it("runs the read-only editor and attaches just the selected row to chat, restoring on failure", async () => {
+it("runs a query and attaches just the selected row to chat, restoring on failure", async () => {
   const send = vi.spyOn(api, "execute").mockRejectedValueOnce(new Error("offline"));
-  await render(true);
-  await act(async () => toggleTaskPanel(7, "panel"));
-  await click(".db-tabs button:nth-child(3)");
-  await type("SELECT day, devices FROM report", ".db-sql-input");
-  await click(".db-editor .primary");
+  await showReport();
+  await press("Chart");
   expect(one(".db-plot").getBoundingClientRect().width).toBeGreaterThan(220);
-  await click(".db-pane tbody tr:nth-child(2)");
-  await click(".db-pane .db-actions .btn");
+  await press("Table");
+  await press("Add 1 row to message");
   expect(send).not.toHaveBeenCalled();
   await click(".chat-input .ctx-chip-label");
   expect(one(".ctx-preview tbody").textContent).toContain("Tuesday");
@@ -597,12 +657,14 @@ it("shows the exact query and target before approving a one-time read", async ()
   };
   await render(true);
   await click(".ctx-activity.is-pending");
+  await settle();
   expect(document.querySelectorAll(".db-approval")).toHaveLength(1);
   expect(one(".db-approval").textContent).toContain("SELECT ?1");
   expect(one(".db-approval").textContent).toContain("[29]");
   expect(one(".db-approval").textContent).toContain("/sensitive");
   expect(resolve).not.toHaveBeenCalled();
   await click(".db-approval .btn");
+  await settle();
   expect(resolve).toHaveBeenCalledWith({
     project: "shop",
     task: 7,
@@ -611,7 +673,7 @@ it("shows the exact query and target before approving a one-time read", async ()
     request: "request",
     decision: "once",
   });
-  expect(one(".db-pane").textContent).toContain("Tuesday");
+  expect(one(".db-grid").textContent).toContain("Tuesday");
   expect(document.querySelector(".db-approval")).toBeNull();
 });
 
@@ -657,23 +719,28 @@ it("opens a task snapshot on demand without re-running SQL", async () => {
   expect(one(".ctx-activity").textContent).toContain("Shop");
   expect(snapshot).not.toHaveBeenCalled();
   await click(".ctx-activity");
+  await settle();
   expect(snapshot).toHaveBeenCalledWith({ project: "shop", task: 7, record: "record" });
-  expect(one(".db-pane").textContent).toContain("Tuesday");
-  expect(one(".db-record code").textContent).toContain("SELECT day, devices");
-  expect(vi.mocked(api.pluginCall).mock.calls.some(([, , params]) => (params as { command?: string }).command === "run")).toBe(
-    false,
-  );
+  expect(one(".db-grid").textContent).toContain("Tuesday");
+  expect(one(".db-statement").textContent).toContain("SELECT day, devices");
+  const statements = vi.mocked(api.pluginCall).mock.calls.filter(([, , params]) => {
+    const { command, args } = params as { command?: string; args: string[] };
+    return command === "run" && JSON.parse(args[0]).operation.action !== "schema";
+  });
+  expect(statements).toEqual([]);
 });
 
 function ActivityFixture() {
-  const { publish, attach, active } = useTaskContext();
+  const { publish, attach } = useTaskContext();
+  const [opened, setOpened] = useState("");
+  useEffect(() => onTaskPanel(7, setOpened), []);
   useEffect(() => {
     publish("build", { title: "Build", activity: "Compiling" });
     publish("review", { title: "Review", activity: "Approval required", attention: true });
     publish("logs", { title: "Logs", activity: "Output ".repeat(20) });
     for (let i = 0; i < 5; i++) attach({ label: "long-file-name".repeat(5) + i, data: { file: i } });
   }, [publish, attach]);
-  return <output>{active}</output>;
+  return <output>{opened}</output>;
 }
 
 it("aligns the task footer with the sidebar, including below a shell in a narrow pane", async () => {
@@ -733,41 +800,33 @@ it("aligns the task footer with the sidebar, including below a shell in a narrow
   await click(".activity-list button");
   expect(one("output").textContent).toBe("build");
   expect(document.querySelector(".activity-list")).toBeNull();
-  expect(one(".activity-more").textContent).toBe("+1");
 });
 
-const showReport = async () => {
-  await render(true);
-  await act(async () => toggleTaskPanel(7, "panel"));
-  await click(".db-tabs button:nth-child(3)");
-  await type("SELECT day, devices FROM report", ".db-sql-input");
-  await click(".db-editor .primary");
-  await click(".db-pane tbody tr:nth-child(2)");
+const reload = async () => {
+  await act(async () => void window.dispatchEvent(new Event("duolo:connections-changed")));
+  await settle();
 };
-const reload = async () =>
-  act(async () => {
-    window.dispatchEvent(new Event("duolo:connections-changed"));
-  });
 
 it("captures the contents of a result picked via @ with an active selection", async () => {
   const send = vi.spyOn(api, "execute").mockResolvedValue({ ok: true } as Awaited<ReturnType<typeof api.execute>>);
   await showReport();
-  expect(one(".is-chosen").textContent).toContain("Tuesday");
+  expect(one(".is-picked").textContent).toContain("Tuesday");
   await type("Explain @");
   await click(".ctx-menu button:last-child");
-  await click(".ctx-menu button:last-child");
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".ctx-menu button")].find((b) => b.textContent!.includes("1 of 1"))!.click());
   await click(".chat-send");
   const payload = JSON.stringify(send.mock.calls);
   expect(payload).toContain("Tuesday");
   expect(payload).not.toContain("Monday");
 });
-it("visits SQL and returns to results", async () => {
+it("keeps the rows picked in a query while a table is looked at", async () => {
   await showReport();
-  expect(one(".is-chosen").textContent).toContain("Tuesday");
-  await click(".db-tabs button:nth-child(3)");
-  await click(".db-tabs button:first-child");
-  expect(one(".is-chosen").textContent).toContain("Tuesday");
-  await click(".db-pane .db-actions .btn");
+  await tables();
+  await click(".db-item.is-table button");
+  await settle();
+  await click(".db-tabbar [role=tab]");
+  expect(one(".db-doc:not([hidden]) .is-picked").textContent).toContain("Tuesday");
+  await press("Add 1 row to message", ".db-doc:not([hidden])");
   await click(".ctx-chip-label");
   expect(one(".ctx-preview").textContent).not.toContain("Monday");
 });
@@ -777,49 +836,52 @@ it("checks an approval parameter received over JSON", async () => {
   );
   await render(true);
   await click(".ctx-activity");
+  await settle();
   const sql = one(".db-approval pre").textContent;
   expect(sql).toContain("9007199254740993");
 });
 it.each(["new", "c"])("retires old samples and keeps draft text after changing target (id %s)", async (newId) => {
   await showReport();
-  await click(".db-pane .db-actions .btn");
+  await press("Add 1 row to message");
   await type("Compare ");
   path = "/another";
   connectionId = newId;
   await reload();
-  expect(document.querySelector(".db-plot,.ctx-chip-label")).toBeNull();
+  expect(document.querySelector(".db-grid,.ctx-chip-label")).toBeNull();
   expect((one(".chat-input textarea") as HTMLTextAreaElement).value).toBe("Compare ");
   expect(one(".ctx-bar [role=alert]")).toBeTruthy();
+  // What the picker offers was read from the new target: the old rows are not among it.
   await type("Compare @");
-  expect(one(".ctx-menu").textContent).not.toContain("Shop");
+  await click(".ctx-menu button:last-child");
+  expect(one(".ctx-menu").textContent).toContain("Shop");
+  expect(one(".ctx-menu").textContent).not.toContain("1 of 1");
 });
 
 it("links an unbound request to an explicit permission change", async () => {
   pending = { id: "r", reason: "example", connection: null, operation: null };
   await render(true);
   await click(".ctx-activity");
-  const field = one(".db-head select:nth-of-type(2)") as HTMLSelectElement;
-  await act(async () => {
-    field.value = "read";
-    field.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await settle();
+  await click(".db-pill");
+  await act(async () => document.querySelectorAll<HTMLButtonElement>(".db-level")[1].click());
+  await settle();
   expect(grant).toHaveBeenCalledWith({ project: "shop", task: 7, id: "c", access: "read", request: "r" });
   expect(document.querySelector(".db-approval")).toBeNull();
 });
 
 it("allows loading additional tables from both the panel and the reference picker", async () => {
-  schema.mockImplementation(({ offset }) => ({ rows: [["main", offset ? "last_table" : "first_table"]], truncated: !offset }));
+  schema.mockImplementation(({ offset }: { offset: number }) => ({ rows: [["main", offset ? "last_table" : "first_table"]], truncated: !offset }));
   await render(true);
-  await act(async () => toggleTaskPanel(7, "panel"));
-  await click(".db-tabs button:nth-child(2)");
+  await openPage();
   const tick = () =>
     act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
   await tick();
-  await click(".db-table-list > button");
+  await tables();
+  await click(".db-more");
   await tick();
-  expect(one(".db-table-list").textContent).toContain("last_table");
+  expect(one(".db-list").textContent).toContain("last_table");
   await type("Explain @sho");
   await click(".ctx-menu button:last-child");
   await tick();
@@ -834,11 +896,11 @@ it("sends large local references through session storage and restores them on fa
   const send = vi.spyOn(api, "sendChatContext").mockRejectedValue(new Error("expired"));
   const inline = vi.spyOn(api, "execute");
   await render(true);
-  await act(async () => toggleTaskPanel(7, "panel"));
-  await click(".db-tabs button:nth-child(3)");
-  await type("SELECT " + "a".repeat(2000), ".db-sql-input");
-  await click(".db-editor .primary");
-  await click(".db-pane .db-actions .btn");
+  await openPage();
+  await press("New query");
+  await write("SELECT " + "a".repeat(2000));
+  await click(".db-runbar .primary");
+  await press("Add 2 rows to message");
   await type("Explain");
   await click(".chat-send");
   expect(send).toHaveBeenCalledWith({ task: 7, agent: 1 }, "Explain", [expect.objectContaining({ kind: "result" })], []);
@@ -866,11 +928,18 @@ it("retains independent selections for available snapshots of one connection", a
   }));
   await render(true);
   await click(".ctx-activity");
-  await click(".db-pane tbody tr:nth-child(2)");
+  await settle();
+  await row(1);
+  await tables();
+  // The other one, from what ran on the connection.
+  await press("Recent executions", ".db-tree");
+  await settle();
   await click(".db-record:last-child");
-  expect(document.querySelector(".is-chosen")).toBeNull();
-  await click(".db-latest");
-  expect(one(".is-chosen").textContent).toContain("Tuesday");
+  await settle();
+  expect(document.querySelector(".is-picked")).toBeNull();
+  await click(".db-tabbar [role=tab]");
+  expect(one(".is-picked").textContent).toContain("Tuesday");
+  await press("Chart");
   expect(one(".db-stats").textContent).toContain("Avg 17");
 });
 
@@ -899,50 +968,133 @@ it("refreshes only the matching plugin and task, coalescing activity without ope
 it("keeps SQL, selection and references across a failed list refresh, then allows retry", async () => {
   const send = vi.spyOn(api, "execute");
   await showReport();
-  await click(".db-pane .db-actions .btn");
-  await click(".db-tabs button:nth-child(3)");
-  await type("SELECT unsaved", ".db-sql-input");
+  await press("Add 1 row to message");
+  await write("SELECT unsaved");
   listFailed = true;
-  await click(".db-head .icon-btn:last-child");
+  await reload();
   expect(one(".ctx-activity").textContent).toContain("Try again");
-  await click(".ctx-activity");
-  expect(document.querySelector(".db-editor")).toBeNull();
-  expect(one(".db-head select:disabled")).toBeTruthy();
+  expect(one(".db-strip").textContent).toContain("Unavailable");
   expect(one(".ctx-chip-label").textContent).toContain("Shop");
   await type("Explain");
   await click(".chat-send");
   expect(send).not.toHaveBeenCalled();
   listFailed = false;
-  await click(".db-error button");
-  expect((one(".db-sql-input") as HTMLTextAreaElement).value).toBe("SELECT unsaved");
-  await click(".db-tabs button:first-child");
-  expect(one(".is-chosen").textContent).toContain("Tuesday");
+  await click(".db-strip button");
+  await settle();
+  expect(document.querySelector(".db-strip")).toBeNull();
+  expect(written()).toBe("SELECT unsaved");
+  expect(one(".is-picked").textContent).toContain("Tuesday");
   expect(one(".ctx-chip-label").textContent).toContain("Shop");
 });
 
 it("shows the active target before granting access to a duplicate name without attaching its address", async () => {
   duplicates = true;
   await render(true);
-  await act(async () => toggleTaskPanel(7, "panel"));
-  const select = one(".db-head select") as HTMLSelectElement;
-  expect(select.options[0].text).toContain("staging:5432/shop");
-  expect(select.options[1].text).toContain("prod:5432/shop");
-  expect(one(".db-target").textContent).toBe("reader@staging:5432/shop");
-  await act(async () => {
-    select.value = "prod";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  expect(one(".db-target").textContent).toBe("reader@prod:5432/shop");
-  const access = one(".db-head select:nth-of-type(2)") as HTMLSelectElement;
-  expect(access.title).toContain("prod:5432/shop");
+  await openPage();
+  expect(one(".db-address").title).toBe("reader@staging:5432/shop");
+  await tables();
+  await click(".db-switch");
+  await act(async () => document.querySelectorAll<HTMLButtonElement>(".db-tree .menu-list button")[1].click());
+  await settle();
+  expect(one(".db-address").title).toBe("reader@prod:5432/shop");
+  await click(".db-pill");
   expect(grant).not.toHaveBeenCalled();
-  await act(async () => {
-    access.value = "write";
-    access.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await act(async () => document.querySelectorAll<HTMLButtonElement>(".db-level")[3].click());
   expect(grant).toHaveBeenCalledWith(expect.objectContaining({ id: "prod", access: "write" }));
-  await click(".db-tabs button:nth-last-child(2)");
+  await settle();
+  await press("Add context", ".db-item.is-table");
   await click(".ctx-chip-label");
+  expect(one(".ctx-preview").textContent).toContain('"prod"');
   expect(one(".ctx-preview").textContent).not.toContain("reader@");
   expect(one(".ctx-preview").textContent).not.toContain("5432");
+});
+
+describe("references from the page", () => {
+  const chips = () => [...document.querySelectorAll(".ctx-chip-label")].map((c) => c.textContent);
+
+  it("puts a table in the message of the task beside it, once", async () => {
+    const send = vi.spyOn(api, "execute").mockResolvedValue({ ok: true } as Awaited<ReturnType<typeof api.execute>>);
+    await render(true);
+    await openPage();
+    await tables();
+    await press("Add context", ".db-item.is-table");
+    await press("Add context", ".db-item.is-table");
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]).toContain("device");
+    expect(document.activeElement).toBe(one(".chat-input textarea"));
+    await type("Describe it");
+    await click(".chat-send");
+    expect(send).toHaveBeenCalledOnce();
+    const { text } = send.mock.calls[0][0] as { text: string };
+    const { duoloContext } = JSON.parse(text.slice(text.lastIndexOf("\n") + 1));
+    expect(duoloContext).toEqual([expect.objectContaining({ kind: "table", alias: "db:Shop.device", data: { connection: "c", dialect: "sqlite", schema: "main", table: "device" } })]);
+    expect(chips()).toEqual([]);
+  });
+
+  it("puts rows of a table in the message without the columns hidden", async () => {
+    await render(true);
+    await openPage();
+    await tables();
+  await click(".db-item.is-table button");
+    await settle();
+    await row(0);
+    await press("Columns");
+    await act(async () => [...document.querySelectorAll<HTMLElement>(".db-tools .menu-item")].find((x) => x.textContent!.startsWith("devices"))!.querySelector("input")!.click());
+    await press("Add 1 row to message");
+    await click(".ctx-chip-label");
+    expect(one(".ctx-preview").textContent).toContain("Monday");
+    expect(one(".ctx-preview").textContent).not.toMatch(/Tuesday|devices|29/);
+  });
+
+  it("asks which task when it covers the area, then opens that one with the reference", async () => {
+    await render(true);
+    await openPage();
+    await press("Use the full width");
+    await settle();
+    expect(document.querySelector(".chat-input")).toBeNull();
+    await press("Add context", ".db-item.is-table");
+    const tasks = [...document.querySelectorAll<HTMLButtonElement>(".menu.context-menu .menu-item, .context-menu .menu-item")];
+    expect(tasks.map((b) => b.textContent)).toEqual([expect.stringContaining("Shop app"), "Other · Shop app"]);
+    await act(async () => tasks[1].click());
+    await settle();
+    // Task 8 is beside the page now, with what was picked: it waited for the task's connections to be known.
+    expect(page.shown?.full).toBe(false);
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]).toContain("device");
+    expect(document.querySelector(".ctx-bar [role=alert]")).toBeNull();
+  });
+
+  it("hands the statement that failed to the agent with what the database said", async () => {
+    await render(true);
+    await openPage();
+    await press("New query");
+    await write("SELECT * FROM missing");
+    vi.mocked(api.pluginCall).mockImplementationOnce(async () => {
+      throw new Error("no such table: missing");
+    });
+    await click(".db-runbar .primary");
+    await press("Ask the agent to fix it");
+    await click(".ctx-chip-label");
+    expect(one(".ctx-preview").textContent).toContain("SELECT * FROM missing");
+    expect(one(".ctx-preview").textContent).toContain("no such table: missing");
+  });
+
+  it("offers what the user's own query returned in the mention picker", async () => {
+    await showReport(0);
+    await type("Explain @");
+    await click(".ctx-menu button:last-child");
+    expect(one(".ctx-menu").textContent).toContain("1 of 1");
+  });
+
+  it("goes on with the same page when another task is opened beside it", async () => {
+    await showReport();
+    await press("Add 1 row to message");
+    await render(true, "idle", agent, { ...task, id: 8 } as Task);
+    await settle();
+    // The draft's references are the other task's; the query stays open.
+    expect(chips()).toEqual([]);
+    expect(written()).toBe("SELECT day, devices FROM report");
+    await press("Add 1 row to message");
+    expect(chips()).toHaveLength(1);
+  });
 });

@@ -4,7 +4,10 @@
 export { AgentIcon } from "../components/AgentIcon";
 export { ImageViewer } from "../components/ImageViewer";
 export { AgentList, Popover } from "../components/AgentMenu";
+export { SqlEditor, type SqlNames } from "../components/SqlEditor";
+export { ContextMenu, type MenuEntry } from "../components/ContextMenu";
+export { PaneDivider } from "../components/PaneDivider";
 export { StatusIcon } from "../components/StatusIcon";
 export { useNow } from "../lib/time";
-export type { PanelContext, PluginWindowProps } from "./context";
+export type { PanelContext, PluginPageProps, PluginWindowProps } from "./context";
 export type { Reference, ContextChoice, PluginTaskProps, TaskSource } from "./context";

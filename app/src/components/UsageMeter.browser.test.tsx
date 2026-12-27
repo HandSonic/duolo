@@ -245,6 +245,8 @@ async function renderShell(
             onAutomations={() => {}}
             onTokens={() => {}}
             onNotes={() => {}}
+            page={null}
+            onPage={() => {}}
             onClosePane={() => {}}
             onOpenShell={() => {}}
             onOpenShellTab={() => {}}

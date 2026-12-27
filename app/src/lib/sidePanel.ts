@@ -251,6 +251,7 @@ export function forgetSidePanelState(task: number) {
 
 export type SidePanelRequest =
   | { type: "toggle-panel" }
+  | { type: "close" }
   | { type: "open"; tab: SideTabId }
   | { type: "toggle"; tab: SideTabId };
 

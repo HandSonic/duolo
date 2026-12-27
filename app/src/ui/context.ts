@@ -26,6 +26,31 @@ export interface PluginWindowProps {
   onDone(): void;
 }
 
+/** What a built-in plugin's page gets (`pages` in `plugins/<folder>/index.tsx`). It takes the main area of the window,
+ *  or the right part of it with the open task on the left. It stays mounted while the user switches tasks, and
+ *  between the two layouts. */
+export interface PluginPageProps {
+  ctx: PanelContext;
+  /** The project it is for: the one it was opened from, or that of the task beside it. */
+  project?: Project;
+  /** The user's projects, in the sidebar's order. */
+  projects: Project[];
+  /** The open task, also while the page covers it; null when none is open or its agent can't use plugins. */
+  task: number | null;
+  /** Whether that task is in view, on the left. */
+  beside: boolean;
+  /** Changes only when the task's plugin produced new activity or the window resumed. */
+  activityRevision: number;
+  /** Counts the times the page was asked for from the task's toolbar. */
+  opened: number;
+  exportCsv(data: string): Promise<void>;
+  /** Adds a reference to a task's composer and shows that task beside the page. */
+  onReference(task: number, ref: Reference): void;
+  /** Covers the task, or shows it on the left again. */
+  onExpand(full: boolean): void;
+  onClose(): void;
+}
+
 /** User-selected context is always reviewed in the composer. A provider cannot submit it. */
 export interface Reference {
   label: string;

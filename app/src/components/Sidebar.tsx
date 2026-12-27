@@ -34,7 +34,7 @@ import type { View } from "../App";
 import { AgentIcon } from "./AgentIcon";
 import { RunningIcon, StateIcon, StatusIcon, stateTone, useStateLabel } from "./StatusIcon";
 import { ContextMenu, type MenuEntry } from "./ContextMenu";
-import { WINDOWS } from "../plugins/views";
+import { PAGES, WINDOWS } from "../plugins/views";
 import { SidebarWidgets, WidgetLauncher } from "./Widgets";
 import { useEntries, useViews } from "../lib/bundledPlugins";
 import { pluginIcon } from "../lib/pluginIcons";
@@ -112,6 +112,11 @@ interface Props {
   onTokens(): void;
   /** Opens the notes page. */
   onNotes(): void;
+  /** The plugin page shown for the whole app, by view name. */
+  page: NativeView | null;
+  /** Opens a plugin's page: for a project, beside a task, or for the whole app. Without a view, closes it; so does
+   *  asking for the one beside the task already, unless it is to be kept. */
+  onPage(view: NativeView | null, project: string | null, task: number | null, keep?: boolean): void;
   /** 把任务从并排的格子里拿掉（任务不关）。 */
   onClosePane(task: number): void;
   /** 打开任务，在它下方开一个终端。 */
@@ -169,15 +174,18 @@ export function Sidebar(props: Props) {
   const [logs, setLogs] = useState<((id: string | null) => void) | null>(null);
   // What plugins put in the project and task menus, at the top and at the bottom: the entries opening a window this
   // app draws.
-  const drawn = (entry: PluginEntry) => !!entry.panel.native && WINDOWS.has(entry.panel.native);
+  const drawn = (entry: PluginEntry) => !!entry.panel.native && (WINDOWS.has(entry.panel.native) || PAGES.has(entry.panel.native));
   const windowActions = useEntries("project.menu").filter(drawn);
   const topEntries = useEntries("sidebar.top").filter(drawn);
   const footerEntries = useEntries("sidebar.footer").filter(drawn);
   // Buttons showing a window docked at the right of the main window, beside the tasks (components/Dock.tsx).
   const dockEntries = useEntries("app.dock").filter(drawn);
   const docked = useDockOpen();
-  const openWindow = (entry: PluginEntry, project: string | null, task: number | null) =>
-    setOpened({ view: entry.panel.native!, project, task });
+  const openWindow = (entry: PluginEntry, project: string | null, task: number | null) => {
+    const view = entry.panel.native!;
+    if (PAGES.has(view)) props.onPage(view, project, task);
+    else setOpened({ view, project, task });
+  };
   const projectEntries = (project: { id: string; name: string; root: string; tasks: Task[]; host?: string }): MenuEntry[] => [
     { label: t("sidebar.newTaskIn", { project: project.name }), kbd: "⌘N", run: () => onNewTask(project.id) },
     { label: t("history.title"), run: () => props.onHistory(project.id) },
@@ -257,12 +265,15 @@ export function Sidebar(props: Props) {
   useEffect(() => {
     if (searching) search.current?.focus();
   }, [searching]);
+  const onPage = useRef(props.onPage);
+  onPage.current = props.onPage;
   const allProjects = snap?.projects;
   useEffect(
     () =>
-      onViewRequest((view, task) => {
+      onViewRequest((view, task, keep) => {
         const project = allProjects?.find((p) => p.tasks.some((t) => t.id === task));
-        if (project && WINDOWS.has(view)) setOpened({ view, project: project.id, task });
+        if (project && PAGES.has(view)) onPage.current(view, project.id, task, keep);
+        else if (project && WINDOWS.has(view)) setOpened({ view, project: project.id, task });
       }),
     [allProjects],
   );
@@ -398,7 +409,8 @@ export function Sidebar(props: Props) {
         </button>
         {topEntries.map((entry) => {
           const Icon = pluginIcon(entry.icon);
-          const on = !!opened && opened.view === entry.panel.native && opened.project === null;
+          const page = !!entry.panel.native && PAGES.has(entry.panel.native);
+          const on = page ? props.page === entry.panel.native : !!opened && opened.view === entry.panel.native && opened.project === null;
           return (
             <button
               key={entry.id}
@@ -406,7 +418,7 @@ export function Sidebar(props: Props) {
               title={entry.title}
               aria-label={entry.title}
               aria-pressed={on}
-              onClick={() => (on ? setOpened(null) : openWindow(entry, null, null))}
+              onClick={() => (!on ? openWindow(entry, null, null) : page ? props.onPage(null, null, null) : setOpened(null))}
             >
               <Icon {...ICON} />
             </button>

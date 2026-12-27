@@ -463,6 +463,9 @@ order = 50                    # 可选
   构建会报错并说要加哪一行。工作区 `members` 只剩 `crates/*`，插件 crate 经这行依赖自动成为工作区成员（`cargo test --workspace`
   照样跑它们的测试）。
 - **窗口自动发现**：`app/src/plugins/<folder>/index.tsx` 导出 `views`，`plugins/views.tsx` 用 `import.meta.glob` 收集。
+- **页面**：`index.tsx` 还可以导出 `pages`（`PluginPageProps`，`app/src/ui/context.ts`）。页面不是弹窗：从侧边栏顶部或项目菜单打开时占满主区域，
+  从任务打开时和任务左右分屏，中间的线可以拖。宿主（`components/PluginPage.tsx`）管位置、宽度和切换，页面只看 `beside`、`task`；
+  左上角的元素带 `page-top` 类，侧边栏收起时给窗口按钮让位。一个名字只能是窗口或页面之一。
 - **后台循环 panic 后自动重来**：给插件分发事件的循环（`host.rs` 的 `pump`）和刷新界面的循环用 `duolo_core::keep::running` 启动，
   panic 后隔 1、2、4……最多 30 秒从头开始。
 - **一个插件出错不影响 Duolo**：每个插件的界面在第一次渲染前各自加载（`loadPluginUi`），加载失败的写日志、跳过；画的时候都包着
@@ -483,6 +486,6 @@ order = 50                    # 可选
   `lightbulb`。
 - **review 后补的**：用 `entries` 声明的工具栏按钮也能设角标和状态（`action_ids` 按 `all_entries` 取）；重复 id 的报错写出
   这组 id 可能来自的贡献点（"task_actions, task_menu and entries"）；项目菜单项写了图标要在名单里，写 `when`、`shortcut`
-  报错。窗口名不再查名单，改由 `app/src/plugins/views.test.ts` 检查：内置清单里的每个原生窗口名都有窗口、名字不重复、
+  报错。窗口名不再查名单，改由 `app/src/plugins/views.test.ts` 检查：内置清单里的每个原生窗口名都有窗口或页面、名字不重复、
   不会有两个插件导出同名窗口。窗口的 key 带上窗口名和任务，从另一个任务打开数据库时窗口重新打开。
 

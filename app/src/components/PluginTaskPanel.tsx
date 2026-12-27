@@ -1,6 +1,5 @@
-import { listen } from "@tauri-apps/api/event";
 import { panelContext } from "../lib/pluginContext";
-import { TASK_VIEWS } from "../plugins/views";
+import { PAGES, TASK_VIEWS } from "../plugins/views";
 import type { TaskSource } from "../ui";
 import { useTaskContext } from "./TaskContext";
 import { PaneDivider } from "./PaneDivider";
@@ -9,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useT } from "../i18n";
 import { api, type TaskPanel } from "../lib/api";
 import { pluginTabId, requestSidePanel } from "../lib/sidePanel";
+import { useActivityRevision } from "../lib/pluginActivity";
 import { onTaskPanel } from "../lib/taskPanels";
 import { usePluginActions } from "../lib/usePluginActions";
 
@@ -25,7 +25,8 @@ export function PluginTaskPanel({
   task: number;
   embedded?: boolean;
   activeOverride?: string | null;
-  onNative(view: NonNullable<TaskPanel["native"]>): void;
+  /** Opens a view the app draws elsewhere. `keep`: it stays when it is open already. */
+  onNative(view: NonNullable<TaskPanel["native"]>, keep: boolean): void;
 }) {
   const t = useT();
   const actions = usePluginActions();
@@ -35,12 +36,12 @@ export function PluginTaskPanel({
   const panel = actions.find((a) => a.id === active)?.panel;
   useEffect(
     () =>
-      onTaskPanel(task, (id) => {
+      onTaskPanel(task, (id, open) => {
         const target = actions.find((a) => a.id === id)?.panel;
-        if (target?.native && !TASK_VIEWS.has(target.native)) onNative(target.native);
+        if (target?.native && (PAGES.has(target.native) || !TASK_VIEWS.has(target.native))) onNative(target.native, open);
         else if (target) {
-          if (embedded) requestSidePanel(task, { type: "toggle", tab: pluginTabId(id) });
-          else setActive((old) => (old === id ? null : id));
+          if (embedded) requestSidePanel(task, { type: open ? "open" : "toggle", tab: pluginTabId(id) });
+          else setActive((old) => (old === id && !open ? null : id));
         }
       }),
     [task, actions, onNative, embedded, setActive],
@@ -72,7 +73,7 @@ export function PluginTaskPanel({
                 width={width}
                 embedded={embedded}
                 activeId={active}
-                onManage={() => onNative(a.panel!.native!)}
+                onManage={() => onNative(a.panel!.native!, true)}
               />
             ),
         )}
@@ -128,28 +129,7 @@ function NativeTaskSlot({
   const { publish, attach, task, setActive } = useTaskContext();
   const register = useCallback((s: TaskSource | null) => publish(id, s && { ...s, title }), [publish, id, title]);
   useEffect(() => () => register(null), [register]);
-  const [activityRevision, setActivityRevision] = useState(0);
-  useEffect(() => {
-    let timer: number | undefined;
-    let live = true;
-    const refresh = () => {
-      if (!live || document.hidden || timer !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        if (live) setActivityRevision((n) => n + 1);
-      }, 80);
-    };
-    const off = listen<[number, string]>("plugin-task-activity", ({ payload }) => {
-      if (payload[0] === task.id && payload[1] === plugin) refresh();
-    });
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", refresh);
-      void off.then((stop) => stop());
-    };
-  }, [plugin, task.id]);
+  const activityRevision = useActivityRevision(plugin, task.id);
   const View = TASK_VIEWS.get(name)!;
   return (
     <aside

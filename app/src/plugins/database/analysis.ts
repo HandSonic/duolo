@@ -4,6 +4,16 @@ import type { Reference } from "../../ui";
 import type { Translate } from "../../i18n";
 
 export const SOURCE = "database";
+/** Where each connection led when last seen, and how many times that changed: what refers to it by an earlier target
+ *  has expired, for every part of the window alike. */
+const seen = new Map<string, { target: string; generation: number }>();
+export function stamped<C extends DatabaseConnection>(c: C): C {
+  const target = JSON.stringify(c.target);
+  const last = seen.get(c.id);
+  const generation = !last ? 0 : last.target === target ? last.generation : last.generation + 1;
+  seen.set(c.id, { target, generation });
+  return { ...c, generation };
+}
 export const version = (c: DatabaseConnection) => JSON.stringify([c.id, c.generation ?? 0]);
 
 // Slice only at valid UTF-16 boundaries so the serialized reference can cross IPC.
@@ -41,8 +51,11 @@ export function connectionRef(c: DatabaseConnection, table?: { schema: string; t
 
 /** Keep the user in control of what leaves the panel. Never attach an entire result implicitly. */
 export function sample(c: DatabaseConnection, report: Report, selection: number[]) {
-  const { columns, rows, truncated } = report.result;
+  const { columns, rows } = report.result;
   const indices = selection.length ? selection : rows.map((_, i) => i);
+  // Rows picked one by one are whole whatever else there is: only what is cut in them counts.
+  const partial = !selection.length && report.result.truncated;
+  const cut = report.result.cut?.some(([row]) => indices.includes(row));
   const data: (string | null)[][] = [];
   const names = columns.slice(0, 24).map((name) => clip(name, 80));
   let clipped = columns.some((name, i) => name !== names[i]);
@@ -74,7 +87,7 @@ export function sample(c: DatabaseConnection, report: Report, selection: number[
     selected: indices.length,
     affected: report.result.affected,
     parametersOmitted: report.parameterized || undefined,
-    truncated: truncated || !!report.result.cut?.length || clipped || report.sql.length > 2048 || indices.length > data.length || !!report.incompleteSql,
+    truncated: partial || !!cut || clipped || report.sql.length > 2048 || indices.length > data.length || !!report.incompleteSql,
   };
 }
 

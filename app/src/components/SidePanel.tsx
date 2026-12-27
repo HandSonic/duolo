@@ -113,7 +113,7 @@ export function SidePanel({
   onConfirm?(spec: ConfirmSpec): void;
   onCloseTask(): void;
   onSent(): void;
-  onNative(view: NonNullable<TaskPanel["native"]>): void;
+  onNative(view: NonNullable<TaskPanel["native"]>, keep: boolean): void;
   onError(err: unknown): void;
 }) {
   const t = useT();

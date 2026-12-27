@@ -1,4 +1,4 @@
-import { TASK_VIEWS } from "../plugins/views";
+import { PAGES, TASK_VIEWS } from "../plugins/views";
 import { useTaskSources } from "./TaskContext";
 // The buttons above a task's terminal, as a slot (docs/plugin-p0.md, "Task toolbar"). Which buttons show and in
 // which order is decided by lib/toolbar.ts from registered entries; this file draws them. Right-click the
@@ -110,7 +110,7 @@ export function TaskToolbar(props: Props) {
     if (entry.id === "changes" || entry.id === "review" || entry.id === "shell") return true;
     if (isPluginEntry(entry)) {
       const p = entry.action.panel;
-      if (p && (!p.native || TASK_VIEWS.has(p.native))) return true;
+      if (p && (!p.native || (TASK_VIEWS.has(p.native) && !PAGES.has(p.native)))) return true;
     }
     return false;
   };
