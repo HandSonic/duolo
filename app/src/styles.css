@@ -310,11 +310,19 @@ body.is-resizing * {
   height: 8px;
   padding: 0;
 }
-.side-search {
+.side-top {
   flex: none;
   display: flex;
-  gap: 6px;
-  padding: 0 10px 10px;
+  align-items: center;
+  height: 35px;
+  margin-bottom: 5px;
+  padding: 0 8px;
+}
+/* Shrinks to what is left of the row; SideTools puts the icons past it under "More". */
+.side-tools {
+  flex: 1;
+  min-width: 0;
+  display: flex;
 }
 .search-box {
   flex: 1;
@@ -353,22 +361,25 @@ body.is-resizing * {
 .search-box input::placeholder {
   color: var(--dim);
 }
-.square-btn {
+/* No box, line or accent, as quiet as VS Code's: gray, brighter under the pointer, brightest and a bit bolder when open. */
+.side-tool {
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 35px;
   display: grid;
   place-items: center;
-  border-radius: 7px;
-  background: var(--raised);
-  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline-offset: -3px;
+  color: var(--dim);
+}
+.side-tool:hover {
+  color: var(--muted);
+}
+.side-tool.is-on {
   color: var(--text);
 }
-.square-btn:hover {
-  background: var(--hover);
-}
-.square-btn.is-on {
-  border-color: var(--focus);
+.side-tool.is-on svg {
+  stroke-width: 2.1;
 }
 .side-scroll {
   flex: 1;
@@ -845,6 +856,16 @@ body.is-resizing * {
   gap: 4px;
   padding: 0 8px 0 14px;
 }
+.sidebar-foot .icon-btn:hover,
+.sidebar-foot .icon-btn.is-on {
+  background: none;
+  color: var(--text);
+}
+.sidebar-foot .icon-btn > svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
+}
 .sidebar-foot > .grow {
   margin-inline: -2px;
 }
@@ -1019,69 +1040,55 @@ body.is-resizing * {
   color: var(--text);
 }
 /* 有能直接安装的新版本：侧边栏底部的小图标和设置里"关于"旁边的小点。 */
-/* Dedicated account quota strip above the sidebar footer; click to open UsagePanel. */
+/* Account quota at the left of the sidebar footer: a ball per window, filled as far as it is used; click for UsagePanel. */
 .usage-meter {
-  container-type: inline-size;
-  container-name: usage-meter;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
+  gap: 6px;
   min-width: 0;
   height: 26px;
+  margin: 0 4px 0 -6px;
+  padding: 0 4px;
   overflow: hidden;
-  padding: 0 10px 0 14px;
-  border-top: 1px solid var(--line);
-  border-radius: 0;
+  border-radius: 6px;
   font-size: 11px;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: var(--dim);
-  text-align: left;
-}
-.usage-meter:hover,
-.usage-meter.is-open {
-  background: var(--hover);
   color: var(--muted);
+}
+/* After a moment, so a quick answer doesn't make it blink. */
+.usage-meter:disabled {
+  opacity: 0.4;
+  transition: opacity 0.15s 0.2s;
+}
+.usage-meter:enabled:hover,
+.usage-meter.is-open {
+  background: var(--active);
+  color: var(--text);
 }
 .usage-meter:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 1px var(--focus);
 }
-.usage-prefix {
-  flex: 0 1 auto;
-  min-width: 0;
-  color: var(--muted);
-}
-.usage-items {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  max-width: 100%;
-}
-.usage-items.has-prefix {
-  margin-left: auto;
-  flex: 0 0 auto;
-  gap: 8px;
-}
-.usage-items.has-models {
-  flex: 1 1 auto;
-  gap: 8px;
-}
 .usage-row {
-  --usage: var(--muted);
+  --usage: var(--ins);
   flex: none;
   display: flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
 }
-/* Give each duration and percentage room even when one model name is much longer. */
-.usage-items.has-models .usage-row {
-  flex: 1 1 0;
-  min-width: 0;
+/* An amount instead of balls: cut short once the optional status shortcuts are gone. */
+.usage-meter:has(.usage-extra) {
+  flex-shrink: 0.01;
+}
+/* Short of room (UsageMeter measures it), the percentages go, then all balls but the most urgent one, which keeps its
+   percentage while that fits. */
+/* The room this frees isn't the shortcuts' to take back. */
+.usage-meter[data-compact] ~ .widget-shortcuts,
+.usage-meter[data-compact~="balls"] .usage-pct,
+.usage-meter[data-compact~="urgent"] .usage-row:not(.is-urgent) {
+  display: none;
 }
 .usage-row.usage-warning {
   --usage: var(--need);
@@ -1089,15 +1096,47 @@ body.is-resizing * {
 .usage-row.usage-critical {
   --usage: var(--danger);
 }
-.usage-item-model {
-  flex: 0 1 auto;
-  min-width: 0;
-  color: var(--muted);
-}
-.usage-label {
+.usage-ball {
+  position: relative;
   flex: none;
-  min-width: 14px;
-  white-space: nowrap;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--sunken);
+}
+/* The rim, over the fill. */
+.usage-ball::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--usage) 55%, var(--line-strong));
+}
+.usage-ball-fill {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--usage) 50%, transparent);
+  box-shadow: 0 -1px 0 var(--usage);
+  transition: transform 0.4s ease-out;
+}
+.usage-ball-label {
+  position: relative;
+  color: var(--text);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.usage-ball-label.is-long {
+  font-size: 7px;
+}
+.usage-unknown .usage-ball-label {
+  color: var(--dim);
+}
+.usage-unknown .usage-ball::after {
+  border-color: var(--line-strong);
 }
 .usage-bar {
   flex: none;
@@ -1107,9 +1146,6 @@ body.is-resizing * {
   background: var(--line-strong);
   overflow: hidden;
 }
-.usage-meter .usage-bar {
-  width: 26px;
-}
 .usage-bar > span {
   display: block;
   height: 100%;
@@ -1118,7 +1154,6 @@ body.is-resizing * {
 }
 .usage-pct {
   flex: none;
-  min-width: 24px;
   text-align: right;
   white-space: nowrap;
 }
@@ -1127,78 +1162,28 @@ body.is-resizing * {
   color: var(--usage);
 }
 .usage-extra {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
   min-width: 0;
 }
-.usage-extra .usage-prefix {
-  flex: 1 1 0;
-  color: var(--dim);
-}
-.usage-extra .usage-extra-value {
-  flex: none;
-  white-space: nowrap;
-  text-align: right;
-  color: var(--muted);
-}
-.usage-extra.usage-unknown .usage-extra-value {
-  color: var(--dim);
-}
-/* Four or more windows need about 320px; below that keep only the most urgent one. */
-@container usage-meter (max-width: 330px) {
-  .usage-items:has(.usage-row:nth-child(4)) .usage-row:not(.is-urgent) {
-    display: none;
-  }
-}
-@container usage-meter (max-width: 288px) {
-  .usage-items.has-models {
-    gap: 6px;
-  }
-  .usage-items.has-models .usage-bar {
-    display: none;
-  }
-  .usage-items.has-models .usage-row {
+/* The narrowest footer: everything closer together. */
+@container sidebar-foot (max-width: 214px) {
+  .sidebar-foot > .usage-meter {
     gap: 3px;
+    margin-right: 0;
+    padding-right: 2px;
   }
-  .usage-items.has-models .usage-pct {
-    min-width: 0;
+  .sidebar-foot > .foot-stats {
+    margin-right: -4px;
   }
-}
-@container usage-meter (max-width: 260px) {
-  .usage-items {
-    gap: 6px;
-  }
-  .usage-items.has-prefix .usage-bar {
-    width: 18px;
-  }
-  .usage-items.has-prefix .usage-row {
-    gap: 3px;
-  }
-  .usage-items.has-prefix .usage-pct {
-    min-width: 22px;
-  }
-  .usage-items:has(.usage-row:nth-child(3)) .usage-row:not(.is-urgent) {
-    display: none;
+  .foot-stats > span {
+    gap: 4px;
   }
 }
-@container usage-meter (max-width: 236px) {
-  .usage-items .usage-bar {
-    width: 18px;
-  }
-  .usage-items .usage-row {
-    gap: 3px;
-  }
-  .usage-items.has-prefix:has(.usage-row:nth-child(2)) .usage-bar {
-    display: none;
-  }
-  .usage-items.has-prefix:has(.usage-row:nth-child(2)) .usage-pct {
-    min-width: 0;
+@media (prefers-reduced-motion: reduce) {
+  .usage-ball-fill {
+    transition: none;
   }
 }
 
-/* 额度详情：从左下角往上弹出 */
 /* The phone entry at the bottom of the sidebar: the button's online dot, the card until a phone pairs, the panel. */
 .phone-btn {
   position: relative;
@@ -2649,9 +2634,6 @@ body.is-resizing * {
 }
 .dock-resizer:hover {
   background: rgba(var(--tint-rgb), 0.06);
-}
-.sidebar-foot .icon-btn.is-on {
-  background: var(--active);
 }
 
 /* Split view: two tasks side by side, each half of the main area. The active one has a brighter title and a

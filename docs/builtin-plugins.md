@@ -254,7 +254,7 @@ P0 计划的五步到这里做完了。名单里剩下的 35 条是 P1 的工作
 它是 Duolo 自己的功能，不是插件。第三方要做自己的定时功能，用现有的 `schedule` + `execute(CreateTask)`。
 
 - crate 从 `plugins/duolo.automations` 挪到 `crates/duolo-automations`，去掉了插件清单，插件页上不再出现。
-- 没有开关：侧边栏的闹钟、项目菜单、命令面板、命令行、手机端、给 Agent 和 bot 的说明都不再判断插件开没开。
+- 没有开关：侧边栏的时钟、项目菜单、命令面板、命令行、手机端、给 Agent 和 bot 的说明都不再判断插件开没开。
   不想用就不建，或者暂停已有的。
 - 以前在插件页关掉过 `duolo.automations` 的，第一次运行新版本时把已有的定时任务全部暂停（而不是突然又跑起来），
   并从 `plugins.json` 里去掉这一项，只迁移一次（`automation::old_plugin_switch`，在 `Engine::open` 里）。
@@ -414,8 +414,8 @@ order = 50                    # 可选
 
 - **初始的位置**就是现在已有的四个：`task.toolbar`（任务工具栏，原 `task_actions`）、`task.more`（任务的"更多"菜单，原 `task_menu`）、
   `project.menu`（侧边栏项目菜单和它的任务的菜单，原 `project_menu`）、`sidebar.footer`（侧边栏底部按钮，原 `app_actions`）。
-  以后要的位置（社区抽屉顶部、原生菜单、命令面板）每个加一次。后来加了 `sidebar.top`（侧边栏顶部一排按钮，闹钟旁边），
-  反馈插件的灯泡放在这里，手机入口挪到了底部。
+  以后要的位置（社区抽屉顶部、原生菜单、命令面板）每个加一次。后来加了 `sidebar.top`（侧边栏顶部一排按钮，时钟旁边），
+  反馈插件的按钮放在这里，手机入口挪到了底部。
 - 宿主只提供一个列表（`Host::entries()`：位置、插件、标题、图标、动作），界面每个位置用同一个组件按位置取、按 `order` 排，
   不认识是哪个插件。`turn_off_each` 改成检查 `entries`。
 - 位置决定窗口的上下文：`project.menu` 打开的窗口拿到项目（和任务），`sidebar.footer`、`sidebar.top` 打开的拿不到。

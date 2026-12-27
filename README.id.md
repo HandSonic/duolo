@@ -156,7 +156,7 @@ duolo tui                                                            # antarmuka
 
 ## Komunitas
 
-- **Di dalam aplikasi.** Tombol balon percakapan di bagian bawah bilah samping membuka komunitas Duolo di samping tugas Anda. Laporkan bug, minta fitur, dan dapatkan jawaban di sana, tanpa meninggalkan pekerjaan.
+- **Di dalam aplikasi.** Tombol bergambar orang di bagian atas bilah samping membuka komunitas Duolo di samping tugas Anda. Laporkan bug, minta fitur, dan dapatkan jawaban di sana, tanpa meninggalkan pekerjaan.
 - **Grup WeChat** (bahasa Mandarin). Untuk mencoba build baru lebih dulu dan ikut menentukan langkah berikutnya, pindai kodenya dengan WeChat. Kode grup berlaku tujuh hari; jika sudah kedaluwarsa, Anda bisa menemukan kami di komunitas dalam aplikasi.
 - **GitHub.** [Issue](https://github.com/OtterMind/duolo/issues) juga kami baca.
 
