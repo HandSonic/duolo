@@ -1689,7 +1689,7 @@ mod tests {
         assert!(claude.session_file_missing(&worktree, &home, "empty"));
         let name = crate::transcript::format("claude")
             .unwrap()
-            .session_path(&dir.path().join("home/.claude"), &worktree.canonicalize().unwrap(), "empty")
+            .session_path(&dir.path().join("home/.claude"), &duolo_core::paths::real(&worktree).unwrap(), "empty")
             .unwrap();
         std::fs::create_dir_all(name.parent().unwrap()).unwrap();
         std::fs::write(name, "{}\n").unwrap();
