@@ -1138,7 +1138,7 @@ export type NativeView = string;
 
 /** What a plugin puts in one slot of the interface outside the task toolbar (`EntryInfo`): `project.menu` (the
  *  sidebar's project and task menus), `sidebar.footer` and `sidebar.top` (a button at the bottom or the top of the
- *  sidebar), `app.dock` (a button at the bottom that docks the window at the right of the main window), and slots
+ *  sidebar), `app.dock` (a button at the top that docks the window at the right of the main window), and slots
  *  added later (`slot` in crates/duolo-plugin-api/src/manifest.rs). It opens one of the plugin's windows. */
 export interface PluginEntry {
   /** `<plugin id>:<slot>:<entry id>`: an entry id is unique within its slot only. */

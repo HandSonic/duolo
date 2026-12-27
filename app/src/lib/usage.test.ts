@@ -3,6 +3,7 @@ import en from "../../../locales/en.json";
 import { fill, type Translate } from "../i18n";
 import type { UsageWindow } from "./api";
 import {
+  ballLabel,
   compactSummary,
   compactSummaryText,
   extraLabelKey,
@@ -66,6 +67,10 @@ describe("shortName, spanName, and windowName contracts", () => {
     expect(windowName(t, week)).toBe("Claude & GPT · Weekly");
     expect(windowName(t, month)).toBe("Completions · 30 days");
   });
+});
+
+it("fits a window's duration inside its ball in every language", () => {
+  expect(["5h", "7d", "30d", "5 h", "7 T", "30 min", "30 phút", "30 分钟", "30분"].map(ballLabel)).toEqual(["5h", "7d", "30d", "5h", "7T", "30", "30", "30", "30분"]);
 });
 
 describe("compactSummary and compactSummaryText", () => {

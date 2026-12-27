@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlarmClock, Check, ChevronRight, Eye, ListChecks, MessageCircleQuestion, PanelRightClose, X } from "lucide-react";
+import { Check, ChevronRight, Clock, Eye, ListChecks, MessageCircleQuestion, PanelRightClose, X } from "lucide-react";
 
 import { useT } from "../i18n";
 import { api, type BotWake, type Plan } from "../lib/api";
@@ -296,7 +296,7 @@ function Team({ bot, say, prefill, onError }: { bot: BotContext; say(text: strin
           <div className="bot-home-patrols">
             {wakes.map((w) => (
               <div className="bot-home-wake" key={w.id}>
-                <AlarmClock size={14} strokeWidth={1.75} className="dim" />
+                <Clock size={14} strokeWidth={1.75} className="dim" />
                 <span className="grow">
                   <span className="bot-can-title">{w.message}</span>
                   <span className="bot-can-body">{w.when}</span>
