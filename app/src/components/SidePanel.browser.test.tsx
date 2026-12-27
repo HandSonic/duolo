@@ -186,7 +186,7 @@ it("previews pages with or without scripts, images as images, and offers other a
   vi.mocked(api.viewDocument).mockResolvedValue({ ...html, page: "http://127.0.0.1:1/tok/page.html" });
   await act(async () => root.render(<FilesPanel task={task} stamp="2" file={{ path: "page.html", opened: 2 }} onError={() => {}} />));
   const running = host.querySelector("iframe")!;
-  expect(running.src).toBe("http://127.0.0.1:1/tok/page.html?v=1-0");
+  expect(running.srcdoc).toContain('src="http://127.0.0.1:1/tok/page.html?v=1-0"');
   expect(running.getAttribute("sandbox")).toContain("allow-scripts");
   expect(host.querySelector(".files-note")).toBeNull();
 
@@ -266,6 +266,7 @@ it("renders empty launcher when no tabs are open, opens tabs via launcher/+ menu
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />
@@ -338,6 +339,7 @@ it("FilesPanel right-click menu attaches context / reveals / opens terminal, and
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />
@@ -433,6 +435,7 @@ it("opens the + add-tab menu outside scrollable .sp-tabs and opens a tab from it
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />
@@ -586,6 +589,7 @@ it("hides git-only tabs and browses files without calling taskChanges for in-pla
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />
@@ -673,6 +677,7 @@ it("renders shortcut badges on plugin empty-state items only when defined and ke
           onDockTerminal={() => {}}
           onCloseTask={() => {}}
           onSent={() => {}}
+          onVisited={() => {}}
           onNative={() => {}}
           onError={() => {}}
         />

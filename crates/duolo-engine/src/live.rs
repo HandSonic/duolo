@@ -137,9 +137,13 @@ pub(crate) struct LiveState {
     pub(crate) closed: HashSet<AgentKey>,
 }
 
+/// Where [`Engine::keep_forms`] keeps it.
+const FORM_NOTE: &str = "form";
+
 /// A form an agent asks in its terminal, told by its `PreToolUse` hook (see `duolo_agent::ask`), until the tool's
 /// `PostToolUse`. It is answered from the form (all at once, pressed a step at a time) once its screen takes keys.
-#[derive(Debug)]
+/// Kept with the terminal for the next Duolo ([`Engine::keep_forms`]): fields are only added.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HookForm {
     /// The tool call.
     id: String,
@@ -606,6 +610,7 @@ impl Engine {
     pub fn poll_events(&mut self) -> Vec<TaskEvent> {
         self.poll_foreign_events();
         self.poll_hooks();
+        self.keep_forms();
         self.poll_transcripts();
         self.poll_chats();
         self.poll_agent_states();
@@ -835,21 +840,23 @@ impl Engine {
     /// Follows the agent's transcript from its start on; `resumed`: its earlier session's.
     pub(crate) fn watch_transcript(&mut self, key: AgentKey, resumed: bool) {
         self.live.catch_up.remove(&key);
-        self.watch_transcript_since(key, resumed, None);
+        self.watch_transcript_since(key, resumed, None, None);
     }
 
-    /// The same, for an agent that went on meanwhile (see `kept.rs`): also what was written `since` then.
+    /// The same, for an agent that went on meanwhile (see `kept.rs`): also what was written `since` then. What was
+    /// written after Duolo `left` is known to be new.
     pub(crate) fn watch_transcript_since(
         &mut self,
         key: AgentKey,
         resumed: bool,
         since: Option<std::time::SystemTime>,
+        left: Option<std::time::SystemTime>,
     ) {
         let Some(task) = self.state.task(key.task) else { return };
         let own = task.agent(key.agent).and_then(|a| a.session.clone()).filter(|_| resumed);
         let pinned = task.agent(key.agent).is_some_and(|a| a.imported);
         let others = folder_sessions(&self.state, key).map(str::to_string).collect();
-        let sessions = Sessions { own, pinned, others, since };
+        let sessions = Sessions { own, pinned, others, since, left };
         match self
             .plugin_of(key)
             .ok()
@@ -872,17 +879,18 @@ impl Engine {
         let mut found = Vec::new();
         let mut sessions = Vec::new();
         for (key, watch) in &self.live.watchers {
-            found.extend(watch.take().into_iter().map(|entry| (*key, entry)));
+            found.extend(watch.take_found().into_iter().map(|entry| (*key, entry)));
             if let Some(id) = watch.session() {
                 sessions.push((*key, id));
             }
         }
         self.remember_sessions(sessions);
         self.live.catch_up.retain(|_, catch_up| !catch_up.is_over());
-        for (key, entry) in found {
-            if self.live.catch_up.get_mut(&key).is_some_and(|catch_up| catch_up.knows(&entry)) {
+        for (key, found) in found {
+            if self.live.catch_up.get_mut(&key).is_some_and(|catch_up| catch_up.knows(&found)) {
                 continue;
             }
+            let entry = found.entry;
             let kind = match entry {
                 Entry::User(text) if self.take_notice(key.task, &text) => EventKind::Notice { agent: key.agent, text },
                 Entry::User(text) => EventKind::Message {
@@ -952,6 +960,26 @@ impl Engine {
                     }
                 }
             }
+        }
+    }
+
+    /// The next Duolo doesn't hear of an open form again: its hook event is read only once.
+    fn keep_forms(&self) {
+        for (key, session) in &self.sessions {
+            let form = self.live.forms.get(key).map(|form| {
+                // Partly answered: from the first row on, the rest would answer something else.
+                let manual = form.manual || self.live.typing.contains_key(key);
+                serde_json::to_value(HookForm { manual, ..form.clone() }).unwrap_or_default()
+            });
+            session.keep_note(FORM_NOTE, form.unwrap_or_default());
+        }
+    }
+
+    /// The form an agent left running was asking when the Duolo before went.
+    pub(crate) fn restore_form(&mut self, key: AgentKey) {
+        let kept = self.sessions.get(&key).map(|session| session.kept_note(FORM_NOTE)).unwrap_or_default();
+        if let Ok(form) = serde_json::from_value(kept) {
+            self.live.forms.insert(key, form);
         }
     }
 

@@ -35,6 +35,12 @@
   <string>Duolo needs to read and edit project files in this folder.</string>
   <key>NSAppDataUsageDescription</key>
   <string>Duolo and the agents you run may need files stored by other apps to work on your projects.</string>
+  <!-- Web pages beside a task may be plain http, as in a browser. Only the webview: Duolo's own requests stay https. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
+  </dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Duolo uses the microphone for voice input.</string>
 </dict>

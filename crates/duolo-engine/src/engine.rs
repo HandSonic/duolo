@@ -704,7 +704,7 @@ impl Closing {
         // Agent 都停下来之后再保存，免得保存之后又写进来新的改动。
         stop_all(std::mem::take(&mut self.sessions), std::mem::take(&mut self.chats), self.review.take());
         // Closed by another process than the one that runs them, or while none is there.
-        crate::kept::end_task(&self.root, self.task.id);
+        crate::kept::end_task(&self.root, self.task.id)?;
         let task = &self.task;
         let mut closed = Closed::default();
         // Runs right in a folder: the user's own, nothing is touched. A quick task's own folder goes only when empty.
@@ -934,8 +934,9 @@ pub struct Engine {
     /// 启动时发现、要告诉用户的问题（数据文件损坏、配置或插件写错了）。
     notices: Vec<UserError>,
     /// Runs the programs in terminals so that they outlive this process (see `kept.rs`).
-    #[cfg(unix)]
     pub(crate) holder: Option<duolo_pty::holder::Holder>,
+    /// Agents that may run where nobody gets to them yet (see `kept.rs`).
+    pub(crate) unreached: crate::kept::Unreached,
     pub(crate) sessions: HashMap<AgentKey, Session>,
     /// 在聊天模式下运行的 Agent（见 `chat.rs`）。一个 Agent 只会在 `sessions`、`chats` 之一里。
     pub(crate) chats: HashMap<AgentKey, Chat>,
@@ -1097,8 +1098,8 @@ impl Engine {
             state,
             stamp,
             notices,
-            #[cfg(unix)]
             holder: None,
+            unreached: Default::default(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
             authenticate: HashMap::new(),
@@ -1391,6 +1392,11 @@ impl Engine {
             })
             .collect();
         OutsideStamp { state: self.store.stamp(), files: duolo_git::glance(&files), refs }
+    }
+
+    /// What is saved now, by whichever process; None when it can't be read.
+    pub(crate) fn saved_state(&self) -> Option<State> {
+        self.store.peek()
     }
 
     /// 读进别的进程做的修改。界面定期调用；没有变化时只看一眼文件时间。
@@ -2779,6 +2785,7 @@ impl Engine {
     /// 恢复会话很快就异常退出时（通常是上次还没产生对话就被关掉了），改为带着需求重新开始。
     /// 界面定期调用，返回重新开始的 Agent。
     pub fn retry_failed_resumes(&mut self) -> Vec<AgentKey> {
+        self.start_not_held();
         // What to start again, and whether fresh: one decision per process.
         let mut retry: Vec<(AgentKey, bool)> = Vec::new();
         let mut keep: Vec<AgentKey> = Vec::new();
@@ -2880,6 +2887,7 @@ impl Engine {
     /// 启动进程。`fresh` 为真时不恢复会话，重新带上需求。
     pub(crate) fn spawn(&mut self, key: AgentKey, fresh: bool) -> Result<()> {
         self.check_staying()?;
+        self.check_reached(key)?;
         let keep_session = self.keep_session.remove(&key);
         self.require_task_plugin(key.task)?;
         self.check_open(key.task)?;

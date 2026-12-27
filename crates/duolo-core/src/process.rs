@@ -989,6 +989,38 @@ pub fn spawn_tied(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     Ok((child, tree))
 }
 
+/// Programs started from now on don't get this process's own stdin, stdout and stderr on top of those they are given:
+/// whoever reads what this one prints would wait for them to end, too. `Stdio::inherit` still works, with copies.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn keep_std_handles() {
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: only changes a flag of a handle this process has; one that isn't there is refused.
+        unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+/// Starts `cmd` (from [`command`]) to go on after this process, whatever this one was started by: on Windows that may
+/// have put it in a job object, which ends all in it. Elsewhere the program sees to that itself ([`new_session`]).
+pub fn spawn_apart(cmd: &mut Command) -> io::Result<Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+        keep_std_handles();
+        // Not CREATE_NEW_PROCESS_GROUP as well: that has Ctrl+C ignored, by all the program starts too.
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        match cmd.spawn() {
+            // The job doesn't let go of anything.
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => cmd.creation_flags(CREATE_NO_WINDOW),
+            started => return started,
+        };
+    }
+    cmd.spawn()
+}
+
 /// Runs `cmd` and what it starts, reading its stdout and stderr; past `timeout` all of it is ended and the
 /// answer is `TimedOut`. Its stdin is what `cmd` says.
 pub fn output_tree_within(cmd: &mut Command, timeout: Duration) -> io::Result<std::process::Output> {

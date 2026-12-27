@@ -46,6 +46,7 @@ pub fn run(mut engine: Engine, cwd: &Path) -> Result<()> {
     // Agents an earlier Duolo left running; not those of a desktop app that is open.
     let engine = std::sync::Mutex::new(engine);
     duolo_engine::kept::pick_up(&engine, false);
+    duolo_engine::kept::pick_up_rest(&engine, false, Some(Duration::from_secs(5)));
     let engine = engine.into_inner().unwrap_or_else(|p| p.into_inner());
     let mut app = App::new(engine, cwd);
 

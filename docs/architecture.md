@@ -95,7 +95,7 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
 - 每次启动进程都有新的会话编号（`AgentView.session`），界面看到编号变化就重新订阅。
 - 关闭窗口只隐藏，Agent 继续运行。退出时（`⌘Q`、Windows / Linux 上关窗口）可以选在后台继续运行：窗口和 Dock 图标收起，
   菜单栏 / 托盘里留一个图标（`duolo-app/src/background.rs`），进程、Agent、手机连接都照常。
-  也可以真的退出而让终端里的 Agent 接着跑（macOS、Linux）：终端由一个单独的保管进程拿着，更新和崩溃也不打断，再次打开时接回。
+  也可以真的退出而让终端里的 Agent 接着跑：终端由一个单独的保管进程拿着，更新和崩溃也不打断，再次打开时接回。
   选"停止 Agent 并退出"才结束所有进程。见 [design/background-service.md](design/background-service.md)、
   [design/agents-outlive-app.md](design/agents-outlive-app.md)。
 - **网页**：HTML 预览由 `duolo-app/src/pages.rs` 在 `127.0.0.1` 上提供，每个文件夹一个端口（来源互相独立），路径以猜不到的令牌

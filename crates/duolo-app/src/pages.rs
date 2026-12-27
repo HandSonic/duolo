@@ -4,6 +4,8 @@
 //! A page can come from an agent or a stranger's repository, and any website open in a browser can send requests to a
 //! local port. So the path starts with a token nobody can guess, the `Host` must be this address (no name that
 //! somebody points here), and only files that pages are made of are served, none of them hidden (`.env`, `.git/`).
+//! A page may load and send nothing elsewhere: what it reads of the task stays here (`Site::policy`; the UI keeps it
+//! from going elsewhere itself, see app/src/components/PageFrame.tsx).
 //! Such an origin can't call Duolo's commands: Tauri refuses all but the app's own. On Windows, where the webview
 //! tells frames how to call them, the UI also gives the page no origin at all (see `pageSandbox` in
 //! app/src/lib/platform.ts).
@@ -16,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use duolo_plugin_host::files::{inside, split_request, FileError};
-use tauri::http::{header, Response, StatusCode};
+use tauri::http::{header, HeaderValue, Response, StatusCode};
 
 use crate::documents::{extension, serve, status, web_type};
 
@@ -180,9 +182,20 @@ impl Site {
         let Ok(mut response) = serve(&path, mime, asked.range.as_deref()) else {
             return status(StatusCode::NOT_FOUND);
         };
-        // It keeps scripts from running where pages are of the app's own origin; here they may.
-        response.headers_mut().remove(header::CONTENT_SECURITY_POLICY);
+        // In place of the one that keeps scripts from running where pages are of the app's own origin; here they may.
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, self.policy());
         response
+    }
+
+    /// The page's scripts can read the task's files, so nothing of it goes to another server, nor comes from one.
+    fn policy(&self) -> HeaderValue {
+        // Not `'self'`: a page without an origin (on Windows) has none.
+        let own = format!("http://127.0.0.1:{}", self.port);
+        let policy = format!(
+            "default-src {own} data: blob: 'unsafe-inline' 'unsafe-eval'; form-action {own}; base-uri {own}; \
+             object-src 'none'"
+        );
+        HeaderValue::try_from(policy).expect("plain text")
     }
 
     fn remember(&self, folder: &str) {
@@ -293,21 +306,38 @@ fn data_type(path: &Path) -> Option<&'static str> {
 /// Whether a site lets other pages show it in a frame, asked before the side panel's browser does: a frame it refuses
 /// stays empty without a word. False also when it can't be told; an error when nothing answers there.
 pub fn refuses_frames(url: &str) -> anyhow::Result<bool> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(ASK_TIMEOUT))
         // A page may well be shown with a 404.
-        .http_status_as_error(false)
-        .build()
-        .into();
+        .http_status_as_error(false);
+    if is_this_computer(url) {
+        // To a proxy (`http_proxy` in the user's shell) that is itself.
+        config = config.proxy(None);
+    }
+    let agent: ureq::Agent = config.build().into();
     let response = agent.get(url).call()?;
     let said = |name: &str| {
         let values = response.headers().get_all(name).iter();
         values.filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(",").to_ascii_lowercase()
     };
+    let policies = said("content-security-policy");
+    let mut ancestors =
+        policies.split([';', ',']).filter_map(|directive| directive.trim().strip_prefix("frame-ancestors")).peekable();
+    if ancestors.peek().is_some() {
+        // The app's window is `tauri://localhost`. `*` stands for web pages only: WebKit refuses it to the window too.
+        return Ok(!ancestors.all(|sources| sources.split_whitespace().any(|source| source.starts_with("tauri:"))));
+    }
     let options = said("x-frame-options");
-    Ok(said("content-security-policy").contains("frame-ancestors")
-        || options.contains("deny")
-        || options.contains("sameorigin"))
+    Ok(options.contains("deny") || options.contains("sameorigin"))
+}
+
+fn is_this_computer(url: &str) -> bool {
+    let Some(host) = url.parse::<tauri::http::Uri>().ok().and_then(|url| url.host().map(str::to_ascii_lowercase))
+    else {
+        return false;
+    };
+    let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+    host == "localhost" || host.ends_with(".localhost") || ip.is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
 #[cfg(test)]
@@ -355,7 +385,7 @@ mod tests {
         let (port, host, path) = parts(&url);
         let (code, head, body) = send(port, &path, &host, "");
         assert!(code == 200 && head.contains("text/html") && body.contains("<script"), "{head}");
-        assert!(!head.contains("content-security-policy"), "its scripts may run: {head}");
+        assert!(head.contains(&format!("default-src http://{host} data: blob: 'unsafe-inline'")), "{head}");
         // All that WebKit says of a page in a frame is where it is from.
         let from = format!("Referer: http://{host}/\r\n");
         let (code, head, body) = send(port, "/assets/app.js?v=1", &host, &from);
@@ -435,6 +465,20 @@ mod tests {
         assert!(!answer(""));
         assert!(answer("X-Frame-Options: SAMEORIGIN\r\n"));
         assert!(answer("Content-Security-Policy: default-src *; frame-ancestors 'self'\r\n"));
+        assert!(answer("Content-Security-Policy: frame-ancestors *\r\n"), "not for an app's window");
+        let allowed = "Content-Security-Policy: frame-ancestors 'self' tauri://localhost\r\nX-Frame-Options: DENY\r\n";
+        assert!(!answer(allowed), "the older header doesn't count then");
         assert!(refuses_frames("http://127.0.0.1:1/").is_err());
+        for (url, here) in [
+            ("http://localhost:3000/a", true),
+            ("http://app.LOCALHOST/", true),
+            ("http://127.0.0.2:1/", true),
+            ("http://[::1]:5173/", true),
+            ("http://0.0.0.0:80/", true),
+            ("https://localhost.example.com/", false),
+            ("http://192.168.1.2/", false),
+        ] {
+            assert_eq!(is_this_computer(url), here, "{url}");
+        }
     }
 }

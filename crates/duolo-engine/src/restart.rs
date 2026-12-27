@@ -103,7 +103,7 @@ impl Engine {
     /// Starts one of them, and takes its mark off; whether it started. The others keep theirs until their turn: Duolo
     /// may restart again before it comes, and quitting takes none off.
     pub(crate) fn resume_marked(&mut self, key: AgentKey) -> bool {
-        if self.check_staying().is_err() {
+        if self.check_staying().and_then(|()| self.check_reached(key)).is_err() {
             return false;
         }
         // Before the start: an agent that crashes Duolo on start must not be started again on every start.

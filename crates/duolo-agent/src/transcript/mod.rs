@@ -476,12 +476,22 @@ pub struct Sessions {
     pub others: Vec<String>,
     /// The agent went on without anyone reading: from then on, not from now.
     pub since: Option<SystemTime>,
+    /// When whoever read it before went: what is dated later was read by nobody ([`Found::unread`]).
+    pub left: Option<SystemTime>,
+}
+
+/// An entry read, for whoever tells apart what was read before ([`Sessions::left`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub entry: Entry,
+    /// It is dated after [`Sessions::left`]. False when the format has no dates.
+    pub unread: bool,
 }
 
 /// In the background, follow an agent's transcript; dropping it stops the thread.
 #[derive(Debug)]
 pub struct Watch {
-    entries: Receiver<Entry>,
+    entries: Receiver<Found>,
     in_use: Arc<Mutex<Option<InUse>>>,
     session: Arc<Mutex<Option<String>>>,
     target: Arc<Mutex<Option<String>>>,
@@ -544,6 +554,7 @@ impl Watch {
         let mut reader = Reader::new(format, worktree, data, sessions.since.unwrap_or_else(SystemTime::now));
         *reader.others.lock().unwrap_or_else(|p| p.into_inner()) = sessions.others;
         reader.own = sessions.own;
+        reader.left = sessions.left.map(utc_stamp);
         let session = Arc::clone(&reader.session);
         let in_use = Arc::clone(&reader.in_use);
         let target = Arc::new(Mutex::new(None));
@@ -637,6 +648,11 @@ impl Watch {
 
     /// 上次之后新写进会话记录的内容，马上返回。
     pub fn take(&self) -> Vec<Entry> {
+        self.take_found().into_iter().map(|found| found.entry).collect()
+    }
+
+    /// The same, each with whether it can have been read before.
+    pub fn take_found(&self) -> Vec<Found> {
         self.entries.try_iter().collect()
     }
 
@@ -694,6 +710,8 @@ struct Reader {
     /// Agent 启动的时间（UTC，`YYYY-MM-DDTHH:MM:SS`），早于它的记录不要。
     since: String,
     since_time: SystemTime,
+    /// [`Sessions::left`], as `since` is written.
+    left: Option<String>,
     file: Option<PathBuf>,
     offset: u64,
     /// 读过的会话文件读到了哪里。
@@ -726,6 +744,7 @@ impl Reader {
             data,
             since: utc_stamp(since_time),
             since_time,
+            left: None,
             file: None,
             offset: 0,
             offsets: HashMap::new(),
@@ -823,7 +842,7 @@ impl Reader {
         *self.session.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
     }
 
-    fn poll_pinned(&mut self, locate: Duration) -> Vec<Entry> {
+    fn poll_pinned(&mut self, locate: Duration) -> Vec<Found> {
         if self.file.is_none() {
             let due = self.located_at.is_none_or(|t| t.elapsed().unwrap_or_default() >= locate);
             if due {
@@ -841,11 +860,11 @@ impl Reader {
     /// 新写进会话记录的内容。
     #[cfg(test)]
     fn poll(&mut self) -> Vec<Entry> {
-        self.poll_locating(LOCATE_EVERY)
+        self.poll_locating(LOCATE_EVERY).into_iter().map(|found| found.entry).collect()
     }
 
     /// The same, looking for another session file when the last look is `locate` ago.
-    fn poll_locating(&mut self, locate: Duration) -> Vec<Entry> {
+    fn poll_locating(&mut self, locate: Duration) -> Vec<Found> {
         let due = self.located_at.is_none_or(|t| t.elapsed().unwrap_or_default() >= locate);
         if due {
             self.located_at = Some(SystemTime::now());
@@ -863,7 +882,7 @@ impl Reader {
         self.read_current()
     }
 
-    fn read_current(&mut self) -> Vec<Entry> {
+    fn read_current(&mut self) -> Vec<Found> {
         // The session it reads turned out to be another agent's (another task in the same folder claimed it): not
         // read any further.
         let current = self.session.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -894,18 +913,20 @@ impl Reader {
         let Some(end) = self.partial.rfind('\n') else { return Vec::new() };
         let complete: String = self.partial.drain(..=end).collect();
         let mut in_use = None;
+        let date = |v: &Value| {
+            let date = v.get("timestamp").or_else(|| v.get("created_at")).and_then(Value::as_str);
+            date.map(|date| date.get(..19).unwrap_or(date).to_string())
+        };
         let entries = complete
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|v| {
-                !self.format.dated()
-                    || v.get("timestamp")
-                        .or_else(|| v.get("created_at"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|t| t.get(..19).unwrap_or(t) >= &self.since[..])
-            })
+            .filter(|v| !self.format.dated() || date(v).is_some_and(|date| date >= self.since))
             .inspect(|v| in_use = self.format.in_use(v).or(in_use.take()))
-            .flat_map(|v| self.format.parse(&v))
+            .flat_map(|v| {
+                let unread =
+                    self.format.dated() && self.left.as_ref().is_some_and(|left| date(&v).as_ref() > Some(left));
+                self.format.parse(&v).into_iter().map(move |entry| Found { entry, unread })
+            })
             .collect();
         if in_use.is_some() {
             *self.in_use.lock().unwrap_or_else(|p| p.into_inner()) = in_use;

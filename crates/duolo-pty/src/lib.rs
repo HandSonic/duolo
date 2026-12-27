@@ -6,7 +6,6 @@
 //! 这个 crate 不依赖任何 UI 库，以后搬进守护进程时可以原样复用。
 
 mod detect;
-#[cfg(unix)]
 pub mod holder;
 mod session;
 mod status;

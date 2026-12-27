@@ -37,11 +37,22 @@ export interface SidePanelState {
   passing?: string | null;
   /** The page the Browser tab was told to show. */
   page?: OpenPage | null;
+  /** Where the user went there. */
+  visited?: Visited | null;
 }
 
 export interface OpenPage {
   url: string;
   /** Counts the times one was opened from outside the tab: the same one again is loaded again. */
+  opened: number;
+}
+
+export interface Visited {
+  /** The addresses gone to; where links inside a page led isn't known. */
+  urls: string[];
+  /** The one shown. */
+  at: number;
+  /** `OpenPage.opened` of the last of those opened from outside. */
   opened: number;
 }
 
@@ -141,7 +152,7 @@ export function closeTab(state: SidePanelState, tab: SideTabId): SidePanelState 
   const tabs = state.tabs.filter((t) => t !== tab);
   const active =
     state.active === tab ? (tabs[Math.min(idx, tabs.length - 1)] ?? null) : state.active;
-  return { ...state, tabs, active, ...(tab === "files" && state.file && { file: null }), ...(tab === "browser" && { page: null }) };
+  return { ...state, tabs, active, ...(tab === "files" && state.file && { file: null }), ...(tab === "browser" && { page: null, visited: null }) };
 }
 
 export function togglePanel(state: SidePanelState): SidePanelState {

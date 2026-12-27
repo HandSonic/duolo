@@ -16,12 +16,22 @@ let root: Root;
 let host: HTMLElement;
 let side: SidePanelState;
 
-function Beside({ task }: { task: number }) {
-  const [state, setState] = useState(initialSidePanelState());
+function Beside({ task, before, settled = true }: { task: number; before?: SidePanelState; settled?: boolean }) {
+  const [state, setState] = useState(before ?? initialSidePanelState());
   side = state;
   useSidePanelOnScreen(task, true);
   useSidePanelRequests(task, (req) => req.type === "browse" && setState((s) => browse(s, req.url)));
-  return <BrowserPane task={task} page={state.page ?? null} hidden={false} onError={() => {}} />;
+  return (
+    <BrowserPane
+      task={task}
+      page={state.page ?? null}
+      visited={state.visited ?? null}
+      hidden={false}
+      settled={{ current: settled }}
+      onVisited={(visited) => setState((s) => ({ ...s, visited }))}
+      onError={() => {}}
+    />
+  );
 }
 
 beforeEach(() => {
@@ -58,7 +68,7 @@ it("knows what address is meant", () => {
 it("shows pages, goes back to them, and says why one can't be shown", async () => {
   const refuses = vi.spyOn(api, "refusesFrames").mockResolvedValue(false);
   const outside = vi.spyOn(api, "openUrl").mockResolvedValue(undefined);
-  await act(async () => root.render(<BrowserPane task={1} page={null} hidden={false} onError={() => {}} />));
+  await act(async () => root.render(<Beside task={1} />));
   expect(host.textContent).toContain("Links to localhost");
   await enter("0.0.0.0:3000");
   expect(page()!.src).toBe("http://localhost:3000/");
@@ -86,6 +96,24 @@ it("shows pages, goes back to them, and says why one can't be shown", async () =
   expect(button("Back").disabled).toBe(true);
 });
 
+it("is where the user left it when the task is shown again, and leaves the keyboard to its agent", async () => {
+  vi.spyOn(api, "refusesFrames").mockResolvedValue(false);
+  await act(async () => root.render(<Beside key="a" task={1} />));
+  expect(document.activeElement).toBe(field());
+  await act(async () => openTaskUrl(1, "http://localhost:5173/a"));
+  await enter("3000");
+  const left = side;
+  await act(async () => root.render(<Beside key="b" task={1} before={left} settled={false} />));
+  expect(page()!.src).toBe("http://localhost:3000/");
+  await act(async () => button("Back").click());
+  expect(page()!.src).toBe("http://localhost:5173/a");
+  // The same link again goes there again.
+  await act(async () => openTaskUrl(1, "http://localhost:5173/a"));
+  expect(side.visited!.urls).toEqual(["http://localhost:5173/a", "http://localhost:3000/"]);
+  await act(async () => root.render(<Beside key="c" task={1} settled={false} />));
+  expect(document.activeElement).not.toBe(field());
+});
+
 it.runIf(showsWebPages)("opens a task's localhost beside it, through a server's forwarded port, and other links outside", async () => {
   vi.spyOn(api, "refusesFrames").mockResolvedValue(false);
   const outside = vi.spyOn(api, "openUrl").mockResolvedValue(undefined);
@@ -99,7 +127,7 @@ it.runIf(showsWebPages)("opens a task's localhost beside it, through a server's 
   expect(field().value).toBe("http://localhost:5173/a");
   expect(page()!.src).toBe("http://localhost:41234/a");
   expect(side.active).toBe("browser");
-  expect(closeTab(side, "browser").page).toBeNull();
+  expect(closeTab(side, "browser")).toMatchObject({ page: null, visited: null });
   await act(async () => openTaskUrl(task, "https://example.com/"));
   await act(async () => openTaskUrl(task, "http://localhost:5173/a", true));
   expect(outside).toHaveBeenCalledTimes(3);

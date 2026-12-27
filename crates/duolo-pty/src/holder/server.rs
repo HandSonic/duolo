@@ -3,8 +3,6 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -18,13 +16,18 @@ use portable_pty::{Child, CommandBuilder, MasterPty};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::place::{UnixListener, UnixStream};
 use super::wire::{self, Ask, Ended, Launch, Listed, Opened, Refusal, Resize, Status};
 use crate::session::{new_parser, open_pty, process_or_reset, process_tree, Mirror, Size, Terminal};
-use crate::session::{GRACE, STOP_TIMEOUT, WRITE_CHUNK};
+use crate::session::{without_cursor_query, CURSOR_REPLY, GRACE, STOP_TIMEOUT, WRITE_CHUNK};
 use crate::status::{Message, Reported, Scanner, QUERY_REPLY};
 
 /// Without a terminal running or anyone connected, a holder ends after this long.
 const LINGER: Duration = Duration::from_secs(60);
+/// How long it stays for programs that ended while no app was there to be told.
+const UNTOLD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long an app that doesn't read may keep a program from being ended.
+const SLOW_APP: Duration = Duration::from_secs(1);
 /// How much of what a program printed is kept as it is; what came before is kept as the screen it made.
 const PAST_BYTES: usize = if cfg!(test) { 64 << 10 } else { 4 << 20 };
 /// Lines above that screen.
@@ -59,11 +62,18 @@ impl Past {
         self.tail.extend_from_slice(bytes);
     }
 
+    /// What isn't whole yet at the end stays in `tail`: printed after the screen, half a sequence would be text.
     fn fold(&mut self) {
         let size = self.size;
+        let whole = match whole_until(&self.tail) {
+            // A string that never ends (or an image): not kept for long.
+            whole if self.tail.len() - whole > PAST_BYTES / 2 => self.tail.len(),
+            whole => whole,
+        };
+        let rest = self.tail.split_off(whole);
         let screen = self.screen.get_or_insert_with(|| new_parser(size, PAST_LINES));
         process_or_reset(screen, &self.tail, PAST_LINES);
-        self.tail = Vec::new();
+        self.tail = rest;
     }
 
     fn resize(&mut self, size: Size) {
@@ -92,19 +102,74 @@ impl Past {
     }
 }
 
+/// How much of `bytes`, which start between two characters, are whole characters and escape sequences.
+fn whole_until(bytes: &[u8]) -> usize {
+    enum At {
+        Text,
+        Escape,
+        /// After `ESC [`.
+        Control,
+        /// An operating system command, which a bell ends too.
+        Command,
+        /// Another string, ended by `ESC \` only.
+        Str,
+    }
+    let (mut at, mut whole) = (At::Text, 0);
+    for (i, &byte) in bytes.iter().enumerate() {
+        at = match (at, byte) {
+            // Starts another, whatever it was in; in a string it is most likely its end.
+            (At::Command | At::Str, 0x1b) if bytes.get(i + 1).is_none_or(|next| *next == b'\\') => {
+                if i + 2 > bytes.len() {
+                    return whole;
+                }
+                At::Escape
+            }
+            (_, 0x1b) => {
+                whole = i;
+                At::Escape
+            }
+            // These two break off any sequence.
+            (_, 0x18 | 0x1a) => At::Text,
+            (At::Escape, b'[') => At::Control,
+            (At::Escape, b']') => At::Command,
+            (At::Escape, b'P' | b'X' | b'^' | b'_') => At::Str,
+            (At::Escape, 0x30..=0x7e) | (At::Control, 0x40..=0x7e) | (At::Command, 0x07) => At::Text,
+            (at, _) => at,
+        };
+        if matches!(at, At::Text) {
+            whole = i + 1;
+        }
+    }
+    // A character cut off at the end: at most three bytes of it are there.
+    let end = &bytes[..whole];
+    let lead = end.iter().rposition(|byte| byte & 0xc0 != 0x80).filter(|lead| whole - lead < 4);
+    match lead.map(|lead| (lead, std::str::from_utf8(&end[lead..]))) {
+        Some((lead, Err(err))) if err.error_len().is_none() => lead,
+        _ => whole,
+    }
+}
+
 /// One app's connection to a terminal.
 struct Client {
     connection: u64,
     stream: UnixStream,
 }
 
+/// Locked while the app is written to, which waits for an app that doesn't read. What others must be able to look at
+/// meanwhile is in [`Standing`].
 struct State {
     past: Past,
     client: Option<Client>,
-    away_since: Option<u64>,
     reported: Option<Reported>,
     working_reports: u64,
     note: Value,
+}
+
+/// How a terminal stands. Never locked for longer than a look.
+struct Standing {
+    /// The connection in [`State`], to end it from outside.
+    connected: Option<Client>,
+    away_since: Option<u64>,
     exit: Option<(u32, bool)>,
     /// An app was told of `exit`.
     exit_told: bool,
@@ -117,7 +182,6 @@ impl State {
         let sent = wire::send(&mut client.stream, kind, body).is_ok();
         if !sent {
             self.client = None;
-            self.away_since = Some(now());
         }
         sent
     }
@@ -133,13 +197,15 @@ struct Held {
     pid: Option<u32>,
     started: Instant,
     tree: ProcessTree,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// None once let go ([`Held::close`]).
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     input: Sender<Input>,
     stopping: AtomicBool,
     state: Mutex<State>,
+    /// Locked after `state` when both are.
+    standing: Mutex<Standing>,
+    /// `exit` in `standing` was set.
     exited: Condvar,
-    /// The connection in `state`, to end it from outside: `state` is locked while a slow app is written to.
-    connected: Mutex<Option<Client>>,
 }
 
 impl Held {
@@ -168,21 +234,18 @@ impl Held {
             pid: child.process_id(),
             started: Instant::now(),
             tree: process_tree(child.as_ref()),
-            master: Mutex::new(pair.master),
+            master: Mutex::new(Some(pair.master)),
             input,
             stopping: AtomicBool::new(false),
             state: Mutex::new(State {
                 past: Past { screen: None, tail: Vec::new(), size },
                 client: None,
-                away_since: Some(now()),
                 reported: None,
                 working_reports: 0,
                 note: Value::Null,
-                exit: None,
-                exit_told: false,
             }),
+            standing: Mutex::new(Standing { connected: None, away_since: Some(now()), exit: None, exit_told: false }),
             exited: Condvar::new(),
-            connected: Mutex::new(None),
         });
         let (ended, output_ended) = mpsc::channel::<()>();
         let reading = held.clone();
@@ -202,6 +265,8 @@ impl Held {
     fn read(&self, mut reader: Box<dyn io::Read + Send>) {
         let mut buf = [0; 16 * 1024];
         let mut status = Scanner::default();
+        // Windows' pseudo console waits for it, as in `crate::session`'s reader.
+        let mut asks_cursor = cfg!(windows);
         loop {
             let bytes = match reader.read(&mut buf) {
                 Ok(0) => return,
@@ -209,6 +274,12 @@ impl Held {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return,
             };
+            let answered = if asks_cursor { without_cursor_query(bytes) } else { None };
+            if answered.is_some() {
+                asks_cursor = false;
+                let _ = self.input.send((None, CURSOR_REPLY.to_vec()));
+            }
+            let bytes = answered.as_deref().unwrap_or(bytes);
             let messages = status.scan(bytes);
             let mut state = lock(&self.state);
             for message in messages {
@@ -232,54 +303,95 @@ impl Held {
         let (code, success) = child.wait().map_or((1, false), |status| (status.exit_code(), status.success()));
         // Something it left running may keep the terminal open.
         let _ = output_ended.recv_timeout(LAST_WORDS);
-        let mut state = lock(&self.state);
-        state.exit = Some((code, success));
-        self.say_exit(&mut state);
+        lock(&self.standing).exit = Some((code, success));
         self.exited.notify_all();
+        self.say_exit(&mut lock(&self.state));
     }
 
     fn say_exit(&self, state: &mut State) {
-        let Some((code, success)) = state.exit else { return };
+        let Some((code, success)) = lock(&self.standing).exit else { return };
         if let Ok(body) = serde_json::to_vec(&Ended { code, success }) {
-            state.exit_told |= state.tell(wire::EXIT, &body);
+            if state.tell(wire::EXIT, &body) {
+                lock(&self.standing).exit_told = true;
+            }
         }
     }
 
     fn has_exited(&self, within: Duration) -> bool {
-        let running = |state: &mut State| state.exit.is_none();
-        let (state, _) =
-            self.exited.wait_timeout_while(lock(&self.state), within, running).unwrap_or_else(|p| p.into_inner());
-        state.exit.is_some()
+        let running = |standing: &mut Standing| standing.exit.is_none();
+        let (standing, _) =
+            self.exited.wait_timeout_while(lock(&self.standing), within, running).unwrap_or_else(|p| p.into_inner());
+        standing.exit.is_some()
     }
 
     /// Ends the program and all it started, as [`crate::Session::stop`] does.
     fn stop(&self) {
         self.stopping.store(true, Ordering::Relaxed);
+        let done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| self.let_go_of_a_slow_app(&done));
+            self.end();
+            done.store(true, Ordering::Relaxed);
+        });
+    }
+
+    /// Until `done`: what the program prints must be read for it to end (on Windows its terminal doesn't close before),
+    /// and nothing is while an app that doesn't read is written to.
+    fn let_go_of_a_slow_app(&self, done: &AtomicBool) {
+        let mut stuck_since = Instant::now();
+        while !done.load(Ordering::Relaxed) {
+            if self.state.try_lock().is_ok() {
+                stuck_since = Instant::now();
+            } else if stuck_since.elapsed() >= SLOW_APP {
+                if let Some(client) = &lock(&self.standing).connected {
+                    let _ = client.stream.shutdown(Shutdown::Both);
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn end(&self) {
         let members = self.tree.members();
         if !self.has_exited(Duration::ZERO) {
+            // On Windows this is the hang-up.
+            #[cfg(windows)]
+            self.close();
             self.tree.hang_up();
             self.has_exited(GRACE);
         }
         self.tree.kill(Some(members), STOP_TIMEOUT);
         self.has_exited(STOP_TIMEOUT);
+        self.close();
+    }
+
+    /// Lets go of the terminal. A pseudo console on Windows goes on, and reading from it waits, until this.
+    fn close(&self) {
+        let master = lock(&self.master).take();
+        // Waits for what is still printed to be read, which must not wait for this.
+        drop(master);
     }
 
     fn listed(&self) -> Listed {
-        // Not `state`: that may be held while a slow app is written to.
-        let attached = lock(&self.connected).is_some();
-        let state = lock(&self.state);
+        let standing = lock(&self.standing);
         Listed {
             id: self.id,
             label: self.label.clone(),
-            running: state.exit.is_none(),
-            attached,
-            away_since: state.away_since,
+            running: standing.exit.is_none(),
+            attached: standing.connected.is_some(),
+            away_since: standing.away_since,
         }
     }
 
     /// Answers the app and shows it the terminal; what the program prints goes to it from here on.
     fn connect(&self, connection: u64, stream: &UnixStream) -> io::Result<()> {
         let mut state = lock(&self.state);
+        // First, as it may not read what it is sent below.
+        {
+            let mut standing = lock(&self.standing);
+            standing.connected = Some(Client { connection, stream: stream.try_clone()? });
+            standing.away_since = None;
+        }
         let size = state.past.size;
         let opened = Opened {
             id: self.id,
@@ -295,23 +407,25 @@ impl Held {
         answer(&mut to, Ok(opened))?;
         wire::send(&mut to, wire::PAST, &state.past.replay())?;
         state.client = Some(Client { connection, stream: to });
-        state.away_since = None;
-        *lock(&self.connected) = Some(Client { connection, stream: stream.try_clone()? });
         self.say_exit(&mut state);
         Ok(())
     }
 
     fn disconnect(&self, connection: u64) {
-        lock(&self.connected).take_if(|c| c.connection == connection);
-        let mut state = lock(&self.state);
-        if state.client.take_if(|c| c.connection == connection).is_some() {
-            state.away_since = Some(now());
+        {
+            let mut standing = lock(&self.standing);
+            if standing.connected.take_if(|c| c.connection == connection).is_some() {
+                standing.away_since = Some(now());
+            }
         }
+        lock(&self.state).client.take_if(|c| c.connection == connection);
     }
 
     fn resize(&self, to: Resize) {
         let size = Size::new(to.rows, to.cols);
-        let _ = lock(&self.master).resize(size.to_pty());
+        if let Some(master) = &*lock(&self.master) {
+            let _ = master.resize(size.to_pty());
+        }
         lock(&self.state).past.resize(size);
     }
 }
@@ -349,12 +463,14 @@ fn answer(to: &mut UnixStream, result: Result<impl Serialize, Refusal>) -> io::R
 
 /// Holds terminals for the apps connecting to `socket`, until nobody needs it any more.
 pub fn run(socket: &Path, build: &str) -> io::Result<()> {
-    serve(socket, build, LINGER)
+    serve(socket, build, LINGER, UNTOLD)
 }
 
-fn serve(socket: &Path, build: &str, linger: Duration) -> io::Result<()> {
+fn serve(socket: &Path, build: &str, linger: Duration, untold: Duration) -> io::Result<()> {
     let listener = UnixListener::bind(socket)?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    // On Windows nobody else gets into its folder.
+    #[cfg(unix)]
+    std::fs::set_permissions(socket, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     let server = Arc::new(Server {
         build: build.to_string(),
         held: Mutex::default(),
@@ -381,11 +497,14 @@ fn serve(socket: &Path, build: &str, linger: Duration) -> io::Result<()> {
     loop {
         thread::sleep((linger / 4).min(Duration::from_secs(5)));
         let running = lock(&server.held).values().any(|held| !held.has_exited(Duration::ZERO));
+        // What is left in `held` then ended unseen.
+        let stay = if lock(&server.held).is_empty() { linger } else { untold };
         if running || server.connections.load(Ordering::SeqCst) > 0 {
             unused_since = Instant::now();
-        } else if unused_since.elapsed() >= linger {
+        } else if unused_since.elapsed() >= stay {
             // An app that comes now finds no socket, and starts another.
-            return std::fs::remove_file(socket);
+            let _ = std::fs::remove_file(socket);
+            return Ok(());
         }
     }
 }
@@ -424,7 +543,7 @@ impl Server {
                 match held {
                     None => refuse(&mut stream, "no such terminal"),
                     Some(held) => {
-                        let before = lock(&held.connected).as_ref().and_then(|c| c.stream.try_clone().ok());
+                        let before = lock(&held.standing).connected.as_ref().and_then(|c| c.stream.try_clone().ok());
                         match before {
                             Some(_) if !take => refuse(&mut stream, "in use"),
                             before => {
@@ -492,18 +611,68 @@ impl Server {
             held.stop();
         }
         // The app that was told how it ended has seen the last of it.
-        if !taken || lock(&held.state).exit_told {
+        if !taken || lock(&held.standing).exit_told {
             lock(&self.held).remove(&held.id);
+            held.close();
         }
     }
 }
 
 #[cfg(test)]
-pub(super) fn serve_for_test(socket: &Path, build: &str) {
-    let (socket, build) = (socket.to_path_buf(), build.to_string());
-    let bound = socket.clone();
-    thread::spawn(move || serve(&socket, &build, Duration::from_millis(400)));
-    while UnixStream::connect(&bound).is_err() {
+pub(super) fn serve_for_test(root: &Path, build: &str) {
+    let socket = super::new_socket(root).unwrap();
+    let (bound, build) = (socket.clone(), build.to_string());
+    thread::spawn(move || serve(&bound, &build, Duration::from_millis(400), Duration::from_secs(3)));
+    while UnixStream::connect(&socket).is_err() {
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_is_cut_between_characters_and_sequences_only() {
+        for (bytes, whole) in [
+            ("plain", 5),
+            ("a\x1b", 1),
+            ("a\x1b[38;5;", 1),
+            ("a\x1b[38;5;196m", 12),
+            ("a\x1b(", 1),
+            ("a\x1b(B", 4),
+            ("a\x1b]0;title", 1),
+            ("a\x1b]0;title\x07b", 12),
+            ("a\x1b]0;title\x1b", 1),
+            ("a\x1b]0;title\x1b\\", 12),
+            ("a\x1bPq\x07", 1),
+            ("a\x1b]0;title\x1b[1", 10),
+            ("a\x1b[3\x18b", 6),
+        ] {
+            assert_eq!(whole_until(bytes.as_bytes()), whole, "{bytes:?}");
+        }
+        let text = "né世🙂".as_bytes();
+        let cuts: Vec<usize> = (0..=text.len()).map(|len| whole_until(&text[..len])).collect();
+        assert_eq!(cuts, [0, 1, 1, 3, 3, 3, 6, 6, 6, 6, 10]);
+        assert_eq!(whole_until(b"a\xff\xfe"), 3, "not a character at all");
+    }
+
+    #[test]
+    fn what_is_folded_away_in_the_middle_of_a_sequence_shows_as_printed() {
+        let size = Size::new(5, 20);
+        let mut past = Past { screen: None, tail: Vec::new(), size };
+        past.push(b"one \x1b[38;5;");
+        past.fold();
+        past.push(b"196mtwo \xe4\xb8");
+        past.fold();
+        past.push(b"\x96");
+        let mut shown = new_parser(size, 0);
+        shown.process(&past.replay());
+        assert_eq!(shown.screen().contents(), "one two 世");
+        assert_eq!(shown.screen().cell(0, 4).unwrap().fgcolor(), vt100::Color::Idx(196));
+        // One that never ends.
+        past.push(b"\x1b]0;");
+        (0..3).for_each(|_| past.push(&vec![b'x'; PAST_BYTES - 100]));
+        assert!(past.tail.len() <= PAST_BYTES);
     }
 }

@@ -10,14 +10,18 @@
 //! ends, so they are talked to by later versions: [`wire`] is only ever added to.
 
 mod client;
+mod place;
 mod server;
 mod wire;
 
 pub(crate) use client::Link;
 pub use client::{Holder, Kept};
+pub(crate) use place::UnixStream;
+#[doc(hidden)]
+pub use place::{listens, new_socket};
 pub use server::run;
 pub(crate) use wire::{
-    frame, json_frame, receive, Ended, Launch, Opened, Resize, EXIT, INPUT, NOTE, OUTPUT, PAST, RESIZE, STOP, WRITTEN,
+    frame, json_frame, receive, Ended, Launch, Resize, EXIT, INPUT, NOTE, OUTPUT, PAST, RESIZE, STOP, WRITTEN,
 };
 
 /// The first argument of a process that is a holder. The socket's path and the build follow.
@@ -31,12 +35,13 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{Reported, Rules, Session, SessionSpec, Size};
+    #[cfg(unix)]
+    use crate::Reported;
+    use crate::{Rules, Session, SessionSpec, Size};
 
     /// A holder in this process, as `Holder::open` finds one already running.
     fn holder(root: &Path, build: &str) -> Holder {
-        std::fs::create_dir_all(root.join("run")).unwrap();
-        server::serve_for_test(&root.join("run").join(format!("hold-{build}.sock")), build);
+        server::serve_for_test(root, build);
         Holder::open(root, Path::new("/nonexistent"), build, &root.join("log")).unwrap()
     }
 
@@ -46,7 +51,7 @@ mod tests {
             args: vec!["-c".into(), script.into()],
             cwd: std::env::temp_dir(),
             env: vec![("GREETING".into(), "hello".into())],
-            env_remove: vec!["HOME".into()],
+            env_remove: vec!["CARGO_MANIFEST_DIR".into()],
             size: Size::new(10, 40),
             rules: Rules::default(),
             on_output: None,
@@ -67,6 +72,11 @@ mod tests {
     }
 
     fn alive(pid: u32) -> bool {
+        if cfg!(windows) {
+            let filter = format!("PID eq {pid}");
+            let table = std::process::Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &filter]).output();
+            return String::from_utf8_lossy(&table.unwrap().stdout).contains(&format!("\"{pid}\""));
+        }
         let table = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
         let state = String::from_utf8_lossy(&table.stdout).trim().to_string();
         !state.is_empty() && !state.starts_with('Z')
@@ -76,7 +86,7 @@ mod tests {
     fn a_terminal_left_goes_on_and_is_picked_up_where_it_is() {
         let dir = tempfile::tempdir().unwrap();
         let holder = holder(dir.path(), "one");
-        let script = "echo \"$GREETING:${HOME-none}\"; while read line; do echo \"got $line\"; done";
+        let script = "echo \"$GREETING:${CARGO_MANIFEST_DIR-none}\"; while read line; do echo \"got $line\"; done";
         let mut first = Session::spawn_held(spec(script), &holder, json!({ "task": 7 })).unwrap();
         wait_until("the greeting", || screen(&first).contains("hello:none"));
         first.write(b"a\n").unwrap();
@@ -103,6 +113,8 @@ mod tests {
         assert!(Kept::all(dir.path()).is_empty());
     }
 
+    /// `$!` is another number than Windows'.
+    #[cfg(unix)]
     #[test]
     fn dropping_a_session_ends_the_program_and_what_it_started() {
         let dir = tempfile::tempdir().unwrap();
@@ -130,6 +142,89 @@ mod tests {
         wait_until("forgotten once told", || Kept::all(dir.path()).is_empty());
     }
 
+    /// Nobody was told how it ended, so the holder stays longer than for nothing (0.4 s in tests).
+    #[test]
+    fn a_program_that_ended_unseen_is_kept_when_nothing_else_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let holder = holder(dir.path(), "one");
+        let session = Session::spawn_held(spec("echo going; sleep 0.3; echo done"), &holder, json!(1)).unwrap();
+        wait_until("it runs", || screen(&session).contains("going"));
+        session.leave();
+        drop(holder);
+        wait_until("it ends", || Kept::all(dir.path()).iter().all(|kept| !kept.is_running()));
+        std::thread::sleep(Duration::from_millis(900));
+        let mut later = Session::attach_held(&Kept::all(dir.path())[0], Rules::default(), None).unwrap();
+        wait_until("the exit", || later.poll_exit().is_some());
+        assert!(screen(&later).contains("done"));
+    }
+
+    /// An app that hangs or is suspended.
+    #[test]
+    fn an_app_that_does_not_read_hides_nothing_and_keeps_nothing_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let holder = holder(dir.path(), "one");
+        let script = "echo going; while :; do echo 0123456789012345678901234567890123456789; done";
+        let session = Session::spawn_held(spec(script), &holder, json!(1)).unwrap();
+        wait_until("it runs", || screen(&session).contains("going") || screen(&session).contains("0123"));
+        let pid = session.pid().unwrap();
+        session.leave();
+        let (unread, ..) = Kept::all(dir.path())[0].connect().unwrap();
+        // The connection is full by then.
+        std::thread::sleep(Duration::from_millis(500));
+        let asked = Instant::now();
+        let kept = Kept::all(dir.path());
+        assert!(kept.len() == 1 && kept[0].is_attached() && asked.elapsed() < Duration::from_secs(1));
+        Kept::end(&kept);
+        assert!(!alive(pid) && Kept::all(dir.path()).is_empty());
+        drop(unread);
+    }
+
+    /// `$!` is another number than Windows'.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_waits_for_all_it_started_also_once_it_has_exited() {
+        let dir = tempfile::tempdir().unwrap();
+        let holder = holder(dir.path(), "one");
+        for after in ["wait", "exit 0"] {
+            let script = format!("(trap '' HUP; exec sleep 300) & echo \"pid $! .\"; sleep 0.2; {after}");
+            let mut session = Session::spawn_held(spec(&script), &holder, json!(1)).unwrap();
+            wait_until("the child", || screen(&session).contains(" ."));
+            let child: u32 = screen(&session).split(' ').nth(1).unwrap().parse().unwrap();
+            if after != "wait" {
+                wait_until("the exit", || session.poll_exit().is_some());
+            }
+            assert!(alive(child), "{after}");
+            session.stop();
+            assert!(!alive(child) && session.poll_exit().is_some(), "{after}");
+        }
+    }
+
+    #[test]
+    fn a_holder_that_does_not_start_it_keeps_nobody_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = new_socket(dir.path()).unwrap();
+        let listener = place::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                std::thread::sleep(Duration::from_millis(500));
+                drop(stream);
+            }
+        });
+        let holder = Holder::at(socket);
+        let asked = Instant::now();
+        let mut session = Session::spawn_held(spec("echo here; sleep 300"), &holder, json!(1)).unwrap();
+        assert!(asked.elapsed() < Duration::from_millis(400) && !session.not_started() && session.is_held());
+        session.resize(Size::new(12, 50)).unwrap();
+        wait_until("it gives up", || session.not_started());
+        assert!(!session.is_held() && session.poll_exit().is_none());
+        let mut here = session.start_here().unwrap();
+        wait_until("it runs", || screen(&here).contains("here"));
+        assert_eq!((here.is_held(), here.size()), (false, Size::new(12, 50)));
+        here.stop();
+    }
+
+    /// Windows' pseudo console doesn't pass these on.
+    #[cfg(unix)]
     #[test]
     fn reports_are_answered_and_kept_while_nobody_is_connected() {
         let dir = tempfile::tempdir().unwrap();
@@ -145,14 +240,18 @@ mod tests {
         assert_eq!((later.reported(), later.working_reports()), (Some(Reported::Working), 1));
         // Known from the agent's hooks, which are read only once.
         later.set_turn_over(true);
+        later.keep_note("form", json!({ "id": 1 }));
         assert_eq!(later.reported(), Some(Reported::Done));
         wait_until("written", || later.written());
         later.leave();
         let mut last = Session::attach_held(&Kept::all(dir.path())[0], Rules::default(), None).unwrap();
         assert_eq!(last.reported(), Some(Reported::Done));
+        assert_eq!(last.kept_note("form"), json!({ "id": 1 }));
         last.stop();
     }
 
+    /// Windows' pseudo console draws the screen its own way.
+    #[cfg(unix)]
     #[test]
     fn more_output_than_is_kept_still_shows_the_latest_screen() {
         let dir = tempfile::tempdir().unwrap();
@@ -167,12 +266,15 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_is_not_there_says_so() {
+    fn a_program_or_folder_that_is_not_there_is_said_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let holder = holder(dir.path(), "one");
         let spec = SessionSpec { program: "/nonexistent/agent".into(), ..spec("") };
         let err = Session::spawn_held(spec, &holder, json!(1)).unwrap_err();
         assert!(matches!(err.downcast_ref(), Some(duolo_core::UserError::CommandNotFound { .. })), "{err:#}");
+        let spec = SessionSpec { cwd: dir.path().join("gone"), ..self::spec("echo") };
+        let err = Session::spawn_held(spec, &holder, json!(1)).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(duolo_core::UserError::FolderGone { .. })), "{err:#}");
         assert!(Kept::all(dir.path()).is_empty());
     }
 
@@ -193,13 +295,72 @@ mod tests {
         drop(second);
     }
 
+    /// What [`Holder::open`] starts below: this test program with [`HOLD_ARG`], which picks this test by its name.
+    #[test]
+    fn __hold() {
+        let args: Vec<_> = std::env::args().collect();
+        if let [_, arg, socket, build] = args.as_slice() {
+            if arg == HOLD_ARG {
+                run(Path::new(socket), build).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_holder_is_a_process_of_its_own_started_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let program = std::env::current_exe().unwrap();
+            Holder::open(dir.path(), &program, "0.0.0-test", &dir.path().join("logs").join("hold.log")).unwrap()
+        };
+        let first = open();
+        let session = Session::spawn_held(spec("echo going; sleep 300"), &first, json!(1)).unwrap();
+        wait_until("it runs", || screen(&session).contains("going"));
+        let pid = session.pid().unwrap();
+        session.leave();
+        drop(first);
+        let again = open();
+        assert!(!again.is_gone());
+        let mut session = Session::attach_held(&Kept::all(dir.path())[0], Rules::default(), None).unwrap();
+        assert_eq!(session.pid(), Some(pid));
+        wait_until("what was there", || screen(&session).contains("going"));
+        session.stop();
+        assert!(!alive(pid));
+    }
+
+    /// A folder something runs in can't be renamed.
+    #[cfg(windows)]
+    #[test]
+    fn dropping_a_session_ends_all_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, moved) = (dir.path().join("work"), dir.path().join("moved"));
+        std::fs::create_dir(&work).unwrap();
+        let holder = holder(dir.path(), "one");
+        let spec = SessionSpec {
+            program: "cmd".into(),
+            args: vec!["/c".into(), "ping -n 300 127.0.0.1".into()],
+            cwd: work.clone(),
+            ..spec("")
+        };
+        let session = Session::spawn_held(spec, &holder, json!(null)).unwrap();
+        wait_until("the child", || screen(&session).contains("127.0.0.1"));
+        assert!(std::fs::rename(&work, &moved).is_err());
+        drop(session);
+        wait_until("all gone", || std::fs::rename(&work, &moved).is_ok());
+        wait_until("forgotten", || Kept::all(dir.path()).is_empty());
+    }
+
     /// Another version of Duolo has its own; the old one ends once nothing runs in it and nobody uses it.
     #[test]
     fn each_build_has_a_holder_and_an_unused_one_ends() {
         let dir = tempfile::tempdir().unwrap();
         let (old, new) = (holder(dir.path(), "old"), holder(dir.path(), "new"));
         let mut session = Session::spawn_held(spec("sleep 300"), &old, json!(1)).unwrap();
-        let sockets = || std::fs::read_dir(dir.path().join("run")).unwrap().count();
+        let (run, prefix) = place::sockets(dir.path()).unwrap();
+        let sockets = || {
+            let entries = std::fs::read_dir(&run).unwrap().flatten();
+            entries.filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix)).count()
+        };
         drop(old);
         std::thread::sleep(Duration::from_millis(900));
         assert_eq!(sockets(), 2, "it still has a program running");

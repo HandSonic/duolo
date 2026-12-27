@@ -63,6 +63,9 @@ pub enum UserError {
     BotTask,
     #[error("the agent is not running")]
     AgentNotRunning,
+    /// It may run on where an earlier Duolo left it, and that doesn't answer (yet).
+    #[error("an agent left running earlier does not answer")]
+    AgentOutOfReach,
     #[error("an image sent with the message could not be received")]
     ImageUnavailable,
     #[error("the chat cannot go back to before this message")]
@@ -490,6 +493,7 @@ impl UserError {
             Self::PlanItemIncomplete { .. } => "planItemIncomplete",
             Self::BotTask => "botTask",
             Self::AgentNotRunning => "agentNotRunning",
+            Self::AgentOutOfReach => "agentOutOfReach",
             Self::ImageUnavailable => "imageUnavailable",
             Self::CannotRewind => "cannotRewind",
             Self::RewindFailed { .. } => "rewindFailed",
@@ -995,6 +999,7 @@ mod tests {
             UserError::PlanItemIncomplete { item: 1 },
             UserError::BotTask,
             UserError::AgentNotRunning,
+            UserError::AgentOutOfReach,
             UserError::ImageUnavailable,
             UserError::CannotRewind,
             UserError::RewindFailed { reason: "x".into() },

@@ -1,13 +1,13 @@
 // The side panel's browser: a web page beside the task, mostly from a dev server an agent started.
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, ExternalLink, RotateCw } from "lucide-react";
 
 import { useT } from "../i18n";
 import { api } from "../lib/api";
 import { pageSandbox } from "../lib/platform";
 import { localPort, reachableUrl } from "../lib/remoteLinks";
-import type { OpenPage } from "../lib/sidePanel";
+import type { OpenPage, Visited } from "../lib/sidePanel";
 
 /** The address meant by what was typed: `3000` and `localhost:3000` are servers on this machine. Null: not a web page. */
 export function addressOf(typed: string): string | null {
@@ -23,39 +23,49 @@ export function addressOf(typed: string): string | null {
   }
 }
 
+const NOWHERE: Visited = { urls: [], at: -1, opened: 0 };
+
 type Shown = { state: "loading" | "refused" | "unreachable" } | { state: "page"; src: string };
 
 export function BrowserPane({
   task,
   page,
+  visited: kept,
   hidden,
+  settled,
+  onVisited,
   onError,
 }: {
   task: number;
   /** What was opened from outside, if anything. */
   page: OpenPage | null;
+  /** Kept outside: the pane goes when another task is shown. */
+  visited: Visited | null;
   hidden: boolean;
+  /** False while the task comes on screen: what is typed then is for its agent. */
+  settled: { readonly current: boolean };
+  onVisited(visited: Visited): void;
   onError(err: unknown): void;
 }) {
   const t = useT();
-  /** The addresses gone to here; where links inside a page led isn't known. */
-  const [visited, setVisited] = useState<{ urls: string[]; at: number }>({ urls: [], at: -1 });
+  const visited = kept ?? NOWHERE;
   const [typed, setTyped] = useState("");
   const [loads, setLoads] = useState(0);
   const [shown, setShown] = useState<Shown | null>(null);
   const field = useRef<HTMLInputElement>(null);
   const url = visited.urls[visited.at] ?? null;
 
-  const go = useCallback((to: string) => {
-    setVisited(({ urls, at }) => (urls[at] === to ? { urls, at } : { urls: [...urls.slice(0, at + 1), to], at: at + 1 }));
+  const go = (to: string, opened = visited.opened) => {
+    const { urls, at } = visited;
+    onVisited(urls[at] === to ? { urls, at, opened } : { urls: [...urls.slice(0, at + 1), to], at: at + 1, opened });
     setLoads((n) => n + 1);
-  }, []);
+  };
   useEffect(() => {
-    const address = page && addressOf(page.url);
-    if (address) go(address);
-  }, [page?.url, page?.opened, go]);
+    const address = page && page.opened !== visited.opened && addressOf(page.url);
+    if (address) go(address, page.opened);
+  }, [page?.url, page?.opened]);
   useEffect(() => {
-    if (!hidden && !url) field.current?.focus();
+    if (!hidden && !url && settled.current) field.current?.focus();
   }, [hidden, url]);
 
   useEffect(() => {
@@ -85,7 +95,7 @@ export function BrowserPane({
     const address = addressOf(typed);
     if (address) go(address);
   };
-  const move = (by: number) => setVisited(({ urls, at }) => ({ urls, at: at + by }));
+  const move = (by: number) => onVisited({ ...visited, at: visited.at + by });
   const outside = () => url && void reachableUrl(task, url).then(api.openUrl).catch(onError);
   const site = url ? new URL(url).host : "";
 

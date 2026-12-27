@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   FileCode2,
   FileDiff,
@@ -27,6 +27,7 @@ import {
   shellTabId,
   type SidePanelState,
   type SideTabId,
+  type Visited,
 } from "../lib/sidePanel";
 import { AgentTerminal } from "./AgentTerminal";
 import { Popover } from "./AgentMenu";
@@ -89,6 +90,7 @@ export function SidePanel({
   onCloseTask,
   onSent,
   onNative,
+  onVisited,
   onError,
 }: {
   task: Task;
@@ -116,9 +118,15 @@ export function SidePanel({
   onCloseTask(): void;
   onSent(): void;
   onNative(view: NonNullable<TaskPanel["native"]>, keep: boolean): void;
+  onVisited(visited: Visited): void;
   onError(err: unknown): void;
 }) {
   const t = useT();
+  // Effects of what is inside run first: false for those of the first render.
+  const settled = useRef(false);
+  useEffect(() => {
+    settled.current = true;
+  }, []);
   const [addOpen, setAddOpen] = useState(false);
   const [addMenuStyle, setAddMenuStyle] = useState<CSSProperties | undefined>(undefined);
   const addAnchorRef = useRef<HTMLSpanElement>(null);
@@ -417,6 +425,9 @@ export function SidePanel({
             key={`browser:${task.id}`}
             task={task.id}
             page={state.page ?? null}
+            visited={state.visited ?? null}
+            settled={settled}
+            onVisited={onVisited}
             hidden={!state.open || active !== "browser"}
             onError={onError}
           />

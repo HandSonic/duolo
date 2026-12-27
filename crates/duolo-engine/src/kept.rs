@@ -1,19 +1,18 @@
 //! Agents that go on while Duolo is closed (docs/design/agents-outlive-app.md): a holder (`duolo_pty::holder`) runs
 //! the programs in terminals for this process, which leaves them there when it quits, and the next one picks them up.
-//! Without a holder (Windows, or one that didn't start) terminals are this process's own and end with it.
+//! Without a holder (when it didn't start) terminals are this process's own and end with it.
 //!
 //! What is slow (starting a holder, connecting to terminals) is done without the engine's lock.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use duolo_agent::Entry;
+use duolo_agent::{Entry, Found};
 use duolo_core::tools::{PORT_ENV, SESSION_ENV};
 use duolo_core::{AgentKey, EventKind, Speaker, TaskEvent, TaskId, UserError};
-#[cfg(unix)]
 use duolo_pty::holder::{Holder, Kept};
 use duolo_pty::{Rules, Session, SessionSpec};
 use serde::{Deserialize, Serialize};
@@ -22,14 +21,19 @@ use crate::held::lock;
 use crate::live::StartPrompt;
 use crate::Engine;
 
-#[cfg(unix)]
 pub use duolo_pty::holder::{run as run_holder, HOLD_ARG};
 
 /// What is recorded of an agent's conversation trails what it wrote by up to this long: that much from before Duolo
 /// went is read again, and what was recorded is told apart ([`CatchUp`]).
 const TRAILS: Duration = Duration::from_secs(15);
+/// A transcript is read from up to this long before it is asked to (`Reader::new` in duolo-agent).
+const MARGIN: Duration = Duration::from_secs(3);
 /// How long an agent's first entries are compared with what was recorded.
 const CATCH_UP: Duration = Duration::from_secs(60);
+/// How long a holder that doesn't answer is asked again when its agents are to end.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+/// How often, at first and at most, one is asked again to pick its agents up.
+const ASK_AGAIN: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(60));
 
 /// Goes with a terminal, for the Duolo that picks it up. Only added to: a later version reads it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +56,14 @@ impl Label {
     fn var(&self, name: &str) -> Option<&str> {
         self.env.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
     }
+}
+
+/// Agents left running that couldn't be picked up yet. A second one is not started at their work.
+#[derive(Debug, Default)]
+pub(crate) struct Unreached {
+    agents: HashSet<AgentKey>,
+    /// A holder doesn't answer: whose agents it has isn't known.
+    silent: bool,
 }
 
 /// What was recorded of an agent shortly before Duolo went, not to be recorded again as its transcript is read from
@@ -79,8 +91,13 @@ impl CatchUp {
         self.recorded.is_empty() || Instant::now() > self.until
     }
 
-    /// Whether `entry` was recorded. They come in order: what was recorded before it is not expected any more.
-    pub(crate) fn knows(&mut self, entry: &Entry) -> bool {
+    /// Whether what was `found` was recorded. They come in order: what was recorded before it is not expected any more.
+    pub(crate) fn knows(&mut self, found: &Found) -> bool {
+        if found.unread {
+            self.recorded.clear();
+            return false;
+        }
+        let entry = &found.entry;
         let same = |kind: &EventKind| match (kind, entry) {
             (EventKind::Message { speaker: Speaker::User, text, transform, .. }, Entry::User(said)) => {
                 text == said || transform.as_ref().is_some_and(|t| t.sent == *said) || said.contains(text.as_str())
@@ -98,25 +115,21 @@ impl CatchUp {
 
 impl Engine {
     /// From now on the terminals started here are held by `holder`.
-    #[cfg(unix)]
     pub fn set_holder(&mut self, holder: Holder) {
         self.holder = Some(holder);
     }
 
     /// Terminals started now go on when Duolo quits.
     pub fn keeps_agents(&self) -> bool {
-        #[cfg(unix)]
-        return self.holder.as_ref().is_some_and(|holder| !holder.is_gone());
-        #[cfg(not(unix))]
-        false
+        self.holder.as_ref().is_some_and(|holder| !holder.is_gone())
     }
 
     /// Runs an agent's program in a terminal: the holder's, or without one this process's.
     pub(crate) fn start_session(&self, key: AgentKey, spec: SessionSpec) -> Result<Session> {
-        #[cfg(unix)]
         if let Some(holder) = self.holder.as_ref().filter(|holder| !holder.is_gone()) {
             let account = self.accounts.used.get(&key).map(|account| account.id());
             let label = Label { task: key.task, agent: key.agent, account, env: spec.env.clone() };
+            // The holder is asked on another thread: the lock doesn't wait for it.
             match Session::spawn_held(spec.clone(), holder, serde_json::to_value(label)?) {
                 Err(err) if !matches!(err.downcast_ref(), Some(UserError::CommandNotFound { .. })) => {
                     eprintln!("task {} agent {}: not held: {err:#}", key.task, key.agent);
@@ -124,9 +137,32 @@ impl Engine {
                 result => return result,
             }
         }
-        #[cfg(not(unix))]
-        let _ = key;
         Session::spawn(spec)
+    }
+
+    /// Runs those its holder didn't start in this process.
+    pub(crate) fn start_not_held(&mut self) {
+        let not_started = self.sessions.extract_if(|_, session| session.not_started()).collect::<Vec<_>>();
+        for (key, session) in not_started {
+            match session.start_here() {
+                Ok(session) => {
+                    self.sessions.insert(key, session);
+                    self.new_session_id(key);
+                }
+                Err(err) => eprintln!("task {} agent {}: {err:#}", key.task, key.agent),
+            }
+            self.changes.raise();
+        }
+    }
+
+    /// Refuses to start an agent that may still run where an earlier Duolo left it.
+    pub(crate) fn check_reached(&self, key: AgentKey) -> Result<()> {
+        // One that never ran, in a task none ran in, isn't there.
+        let ran = || self.state.task(key.task).is_some_and(|task| task.agents.iter().any(|agent| agent.launched));
+        if self.unreached.agents.contains(&key) || (self.unreached.silent && ran()) {
+            return Err(UserError::AgentOutOfReach.into());
+        }
+        Ok(())
     }
 
     /// Whether the agent goes on when Duolo quits.
@@ -171,7 +207,7 @@ impl Engine {
     }
 
     /// The agent goes on here as if this process had started it.
-    fn take_over(&mut self, label: Label, session: Session, since: SystemTime, catch_up: CatchUp) {
+    fn take_over(&mut self, label: Label, session: Session, left: SystemTime, catch_up: CatchUp) {
         let key = label.key();
         if self.check_staying().is_err() {
             return session.leave();
@@ -191,6 +227,7 @@ impl Engine {
         self.sizes.insert(key, session.size());
         self.launch_env.insert(key, label.env);
         self.sessions.insert(key, session);
+        self.restore_form(key);
         self.new_session_id(key);
         self.start_prompt_goes(key, StartPrompt::None);
         // It isn't started again.
@@ -207,7 +244,7 @@ impl Engine {
             }
         }
         self.live.catch_up.insert(key, catch_up);
-        self.watch_transcript_since(key, true, Some(since));
+        self.watch_transcript_since(key, true, left.checked_sub(TRAILS), Some(left));
         self.changes.raise();
     }
 }
@@ -215,24 +252,18 @@ impl Engine {
 /// Has terminals started from now on held by a process that outlives this one: `program` is Duolo's own, `build` its
 /// version. Takes a moment, once at startup.
 pub fn open_holder(engine: &Mutex<Engine>, program: &Path, build: &str) {
-    #[cfg(unix)]
-    {
-        let (root, log) = {
-            let engine = lock(engine);
-            (engine.paths().root().to_path_buf(), engine.paths().logs().join("hold.log"))
-        };
-        match Holder::open(&root, program, build, &log) {
-            Ok(holder) => lock(engine).set_holder(holder),
-            Err(err) => eprintln!("agents end with Duolo: {err:#}"),
-        }
+    let (root, log) = {
+        let engine = lock(engine);
+        (engine.paths().root().to_path_buf(), engine.paths().logs().join("hold.log"))
+    };
+    match Holder::open(&root, program, build, &log) {
+        Ok(holder) => lock(engine).set_holder(holder),
+        Err(err) => eprintln!("agents end with Duolo: {err:#}"),
     }
-    #[cfg(not(unix))]
-    let _ = (engine, program, build);
 }
 
 /// Picks up the agents an earlier Duolo left running; how many. Those another one is connected to only when it is
 /// being replaced by this one (`take`). Before anything starts an agent.
-#[cfg(unix)]
 pub fn pick_up(engine: &Mutex<Engine>, take: bool) -> usize {
     let (root, events) = {
         let engine = lock(engine);
@@ -240,33 +271,41 @@ pub fn pick_up(engine: &Mutex<Engine>, take: bool) -> usize {
     };
     let mut picked_up = 0;
     let mut gone = Vec::new();
-    for kept in Kept::all(&root) {
+    let mut unreached = HashSet::new();
+    let (terminals, silent) = Kept::list(&root);
+    // Another process may have changed a task's agents since: whose they are is asked of what is saved now.
+    lock(engine).sync();
+    for kept in terminals {
         // From a version that says it another way: not touched.
         let Ok(label) = serde_json::from_value::<Label>(kept.label().clone()) else { continue };
-        if kept.is_attached() && !take {
+        let key = label.key();
+        let (known, ours, rules, hook) = {
+            let engine = lock(engine);
+            let ours = engine.sessions.contains_key(&key);
+            (engine.knows(key), ours, engine.screen_rules(key).unwrap_or_default(), engine.output_hook())
+        };
+        if kept.is_attached() && (ours || !take) {
             continue;
         }
-        let key = label.key();
-        let (known, rules, hook) = {
-            let engine = lock(engine);
-            (engine.knows(key), engine.screen_rules(key).unwrap_or_default(), engine.output_hook())
-        };
         if !known {
             gone.push(kept);
             continue;
         }
         let left = kept.away_since().map_or_else(SystemTime::now, |at| UNIX_EPOCH + Duration::from_millis(at));
-        let since = left.checked_sub(TRAILS).unwrap_or(left);
         let recorded = crate::events::read_since(&events, key.task, 0).unwrap_or_default();
-        let catch_up = CatchUp::new(recorded, key.agent, since.checked_sub(TRAILS).unwrap_or(since));
+        let catch_up = CatchUp::new(recorded, key.agent, left.checked_sub(TRAILS + MARGIN).unwrap_or(left));
         match Session::attach_held(&kept, rules, Some(hook)) {
             Ok(session) => {
-                lock(engine).take_over(label, session, since, catch_up);
+                lock(engine).take_over(label, session, left, catch_up);
                 picked_up += 1;
             }
-            Err(err) => eprintln!("task {} agent {}: cannot pick it up: {err:#}", key.task, key.agent),
+            Err(err) => {
+                eprintln!("task {} agent {}: cannot pick it up: {err:#}", key.task, key.agent);
+                unreached.insert(key);
+            }
         }
     }
+    lock(engine).unreached = Unreached { agents: unreached, silent };
     // Their tasks were closed or changed agents while Duolo was away.
     if !gone.is_empty() {
         std::thread::spawn(move || Kept::end(&gone));
@@ -274,42 +313,68 @@ pub fn pick_up(engine: &Mutex<Engine>, take: bool) -> usize {
     picked_up
 }
 
-#[cfg(not(unix))]
-pub fn pick_up(_: &Mutex<Engine>, _take: bool) -> usize {
-    0
+/// After [`pick_up`]: tries again until all are, or for `within`; whether there was anything to wait for. On a computer
+/// that is busy (it just started) a holder may take a while to answer.
+pub fn pick_up_rest(engine: &Mutex<Engine>, take: bool, within: Option<Duration>) -> bool {
+    let started = Instant::now();
+    let (mut wait, most) = ASK_AGAIN;
+    let mut waited = false;
+    loop {
+        {
+            let engine = lock(engine);
+            let done = engine.unreached.agents.is_empty() && !engine.unreached.silent;
+            if done || engine.check_staying().is_err() || within.is_some_and(|within| started.elapsed() >= within) {
+                return waited;
+            }
+        }
+        waited = true;
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(most);
+        pick_up(engine, take);
+    }
 }
 
-/// Ends the agents of `task` a holder has, whichever Duolo started them, and waits until they are gone.
-pub(crate) fn end_task(root: &Path, task: TaskId) {
-    end_where(root, |label| label.task == task);
+/// Ends the agents of `task` a holder has, whichever Duolo started them, and waits until they are gone. Fails when that
+/// can't be told: one may go on.
+pub(crate) fn end_task(root: &Path, task: TaskId) -> Result<()> {
+    end_where(root, ANSWERS_WITHIN, |label| label.task == task)
 }
 
 /// Ends every agent a holder has, without the engine: for when that doesn't answer.
 pub fn end_all(root: &Path) {
-    end_where(root, |_| true);
+    let _ = end_where(root, Duration::ZERO, |_| true);
 }
 
 /// Ends the agents a holder has whose task was closed or handed to another agent, for a process that changed that
 /// while no Duolo is there to do it.
 pub fn end_replaced(engine: &Mutex<Engine>) {
-    let engine = lock(engine);
-    let (root, state) = (engine.paths().root().to_path_buf(), engine.state().clone());
-    drop(engine);
-    end_where(&root, |label| state.task(label.task).is_none_or(|t| t.agent(label.agent).is_none()));
+    let root = lock(engine).paths().root().to_path_buf();
+    let mut terminals = Kept::all(&root);
+    // Read after they were listed: a Duolo that runs saves a new agent before it starts it.
+    let Some(state) = lock(engine).saved_state() else { return };
+    let replaced = |label: Label| state.task(label.task).is_none_or(|t| t.agent(label.agent).is_none());
+    terminals.retain(|kept| serde_json::from_value(kept.label().clone()).is_ok_and(replaced));
+    Kept::end(&terminals);
 }
 
-fn end_where(root: &Path, matches: impl Fn(&Label) -> bool) {
-    #[cfg(unix)]
-    {
-        let wanted = |kept: &Kept| serde_json::from_value(kept.label().clone()).is_ok_and(|label| matches(&label));
-        let ending: Vec<Kept> = Kept::all(root).into_iter().filter(wanted).collect();
-        Kept::end(&ending);
+fn end_where(root: &Path, within: Duration, matches: impl Fn(&Label) -> bool) -> Result<()> {
+    let wanted = |kept: &Kept| serde_json::from_value(kept.label().clone()).is_ok_and(|label| matches(&label));
+    let deadline = Instant::now() + within;
+    loop {
+        let (mut terminals, silent) = Kept::list(root);
+        terminals.retain(wanted);
+        let ended = Kept::end(&terminals);
+        if ended && !silent {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(UserError::AgentOutOfReach.into());
+        }
+        std::thread::sleep(ASK_AGAIN.0);
     }
-    #[cfg(not(unix))]
-    let _ = (root, matches);
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use duolo_core::Paths;
 
@@ -318,12 +383,10 @@ mod tests {
 
     /// A holder in this process, for data folder `root`: it is there before the engine asks for one.
     fn run_holder(root: &Path) {
-        let run = root.join("run");
-        std::fs::create_dir_all(&run).unwrap();
-        let socket = run.join("hold-test.sock");
+        let socket = duolo_pty::holder::new_socket(root).unwrap();
         let bound = socket.clone();
         std::thread::spawn(move || duolo_pty::holder::run(&bound, "test"));
-        wait_until("the holder", || std::os::unix::net::UnixStream::connect(&socket).is_ok());
+        wait_until("the holder", || duolo_pty::holder::listens(&socket));
     }
 
     #[track_caller]
@@ -336,6 +399,11 @@ mod tests {
     }
 
     fn alive(pid: u32) -> bool {
+        if cfg!(windows) {
+            let filter = format!("PID eq {pid}");
+            let table = std::process::Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &filter]).output();
+            return String::from_utf8_lossy(&table.unwrap().stdout).contains(&format!("\"{pid}\""));
+        }
         let table = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
         let state = String::from_utf8_lossy(&table.stdout).trim().to_string();
         !state.is_empty() && !state.starts_with('Z')
@@ -360,7 +428,87 @@ mod tests {
     }
 
     fn pid(engine: &Mutex<Engine>, key: AgentKey) -> u32 {
+        wait_until("the program", || lock(engine).sessions[&key].pid().is_some());
         lock(engine).sessions[&key].pid().unwrap()
+    }
+
+    #[test]
+    fn what_was_recorded_is_told_from_the_same_said_again() {
+        let left = SystemTime::now();
+        let event = |ago: u64, text: &str| TaskEvent {
+            task: TaskId(1),
+            at: (left - Duration::from_secs(ago)).duration_since(UNIX_EPOCH).unwrap().as_millis() as u64,
+            kind: EventKind::Message {
+                transform: None,
+                images: Vec::new(),
+                speaker: Speaker::User,
+                agent: 0,
+                text: text.into(),
+            },
+            seq: 0,
+        };
+        let said = |text: &str, unread| Found { entry: Entry::User(text.into()), unread };
+        let new = |events| CatchUp::new(events, 0, left - TRAILS - MARGIN);
+        assert!(!new(vec![event(25, "continue")]).knows(&said("continue", false)), "not read again");
+        let mut catch_up = new(vec![event(16, "continue"), event(3, "go on")]);
+        assert!(catch_up.knows(&said("continue", false)));
+        assert!(!catch_up.knows(&said("continue", false)), "said twice");
+        assert!(!catch_up.knows(&said("go on", true)), "said since");
+        assert!(catch_up.is_over());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_starts_where_an_agent_may_still_run() {
+        let (_dir, mut engine, project) = engine("exec sleep 300");
+        let tasks = [(); 2].map(|()| engine.create_task(&project, "Export orders").unwrap());
+        let [ran, never] = tasks.map(|task| engine.writer_key(task).unwrap());
+        engine.start_agent(ran).unwrap();
+        engine.stop_agent(ran);
+        let socket = duolo_pty::holder::new_socket(engine.paths().root()).unwrap();
+        // Says nothing, until dropped.
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let engine = Mutex::new(engine);
+        assert_eq!(pick_up(&engine, true), 0);
+        let refused = |err: anyhow::Error| matches!(err.downcast_ref(), Some(UserError::AgentOutOfReach));
+        assert!(refused(lock(&engine).start_agent(ran).unwrap_err()));
+        lock(&engine).start_agent(never).unwrap();
+        // One marked to go on after a restart waits for its turn.
+        let mark = |state: &mut duolo_core::State| {
+            state.task_mut(ran.task).unwrap().agent_mut(ran.agent).unwrap().resume_on_start = true;
+            Ok(())
+        };
+        lock(&engine).update(mark).unwrap();
+        assert!(crate::ops::resume_after_restart(&engine).is_empty());
+        let root = lock(&engine).paths().root().to_path_buf();
+        let asked = Instant::now();
+        assert!(refused(end_where(&root, Duration::from_secs(1), |_| true).unwrap_err()));
+        assert!(asked.elapsed() < Duration::from_secs(8));
+        drop(listener);
+        assert!(pick_up_rest(&engine, true, Some(Duration::from_secs(10))));
+        assert_eq!(crate::ops::resume_after_restart(&engine), [ran]);
+        lock(&engine).shutdown();
+    }
+
+    #[test]
+    fn what_another_duolo_just_started_is_not_taken_for_replaced() {
+        let (_dir, mut engine, project) = engine("exec sleep 300");
+        engine.create_task(&project, "Export orders").unwrap();
+        run_holder(engine.paths().root());
+        let cli = Mutex::new(Engine::open(engine.paths().clone()).unwrap());
+        let desktop = open(engine);
+        let key = {
+            let mut desktop = lock(&desktop);
+            let task = desktop.create_task(&project, "Import orders").unwrap();
+            let key = desktop.writer_key(task).unwrap();
+            desktop.start_agent(key).unwrap();
+            key
+        };
+        let started = pid(&desktop, key);
+        assert!(lock(&cli).state().task(key.task).is_none(), "it hasn't heard of the task");
+        end_replaced(&cli);
+        assert!(alive(started));
+        lock(&desktop).shutdown();
     }
 
     #[test]
@@ -368,7 +516,7 @@ mod tests {
         // Records its session as Claude Code does: one line at once, one when `go` is there.
         let script = r#"while [ $# -gt 0 ] && [ "$1" != --session-id ]; do shift; done
             for up in .. ../.. ../../.. ../../../..; do
-                [ -d "$up/user-home" ] && SESSIONS="$up/user-home/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
+                [ -d "$up/user-home" ] && SESSIONS="$up/user-home/.claude/projects/$( (pwd -W 2>/dev/null || pwd -P) | sed 's/[^A-Za-z0-9]/-/g')"
             done
             file="$SESSIONS/$2.jsonl"
             say() { printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$file"; }
@@ -377,8 +525,12 @@ mod tests {
         let task = engine.create_task(&project, "Export orders").unwrap();
         let key = engine.writer_key(task).unwrap();
         let folder = engine.state.task(task).unwrap().folder().canonicalize().unwrap();
-        let folder: String =
-            folder.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let folder = folder.to_string_lossy();
+        let folder: String = folder
+            .trim_start_matches(r"\\?\")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
         let user_home = dir.path().join("user-home");
         let sessions = user_home.join(".claude/projects").join(folder);
         std::fs::create_dir_all(&sessions).unwrap();
@@ -387,13 +539,18 @@ mod tests {
         run_holder(paths.root());
 
         let first = open(engine);
-        lock(&first).start_agent(key).unwrap();
+        let slow = crate::held::slow_calls();
+        crate::ops::start_agent(&first, key).unwrap();
+        assert_eq!(crate::held::slow_calls(), slow);
         wait_until("what it said", || said(&first, task) == ["before"]);
         let before = pid(&first, key);
         let token = lock(&first).launch_env[&key].iter().find(|(n, _)| n == SESSION_ENV).unwrap().1.clone();
         assert_eq!(lock(&first).kept_agent_count(), 1);
         assert_eq!(lock(&first).working_count(), 0);
         assert_eq!(lock(&first).prepare_restart().unwrap(), 0, "nothing to resume: it goes on");
+        let form = r#"{"id":"t1","tool":"AskUserQuestion","questions":[{"question":"Pick a size"}],"manual":false}"#;
+        lock(&first).live.forms.insert(key, serde_json::from_str(form).unwrap());
+        lock(&first).poll_events();
         let leave = lock(&first).take_leave();
         leave();
         drop(first);
@@ -408,6 +565,7 @@ mod tests {
         assert_eq!(pick_up(&second, true), 1);
         assert_eq!(crate::held::slow_calls(), slow);
         assert_eq!(pid(&second, key), before);
+        assert!(lock(&second).live.forms.contains_key(&key), "what it asked");
         assert_eq!(lock(&second).kept_tools_port(), Some(4567));
         assert_eq!(lock(&second).tool_task(&token).unwrap(), task);
         wait_until("what it said meanwhile", || said(&second, task).len() > 1);

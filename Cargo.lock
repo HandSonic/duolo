@@ -2320,11 +2320,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "duolo-core",
- "libc",
  "portable-pty",
  "serde",
  "serde_json",
  "tempfile",
+ "uds_windows",
  "uuid",
  "vt100",
 ]

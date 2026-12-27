@@ -516,6 +516,7 @@ function TaskBody(props: Props) {
             updateSide(dockTerminalToBottom);
           }}
           onPickFile={(path) => updateSide((s) => pickFile(s, path))}
+          onVisited={(visited) => updateSide((s) => ({ ...s, visited }))}
           onKeepFile={(path) => updateSide((s) => keepFile(s, path))}
           onCloseFiles={(path) => updateSide((s) => closeFiles(s, path))}
           onRenameFiles={(from, to) => updateSide((s) => renameFiles(s, from, to))}

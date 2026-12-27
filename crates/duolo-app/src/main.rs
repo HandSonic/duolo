@@ -121,10 +121,10 @@ impl<T> OrInternal<T> for Result<T, tauri::Error> {
 }
 
 /// `__hold <socket> <build>`: see `duolo_engine::kept`.
-#[cfg(unix)]
 fn hold() {
     #[cfg(target_os = "macos")]
     duolo_core::process::answer_for_itself();
+    #[cfg(unix)]
     duolo_core::process::new_session();
     let mut args = std::env::args_os().skip(2);
     let (Some(socket), Some(build)) = (args.next(), args.next()) else { std::process::exit(2) };
@@ -144,7 +144,6 @@ fn main() {
         return duolo_core::hook::run();
     }
     // The process that keeps agents' terminals running without Duolo (docs/design/agents-outlive-app.md).
-    #[cfg(unix)]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == duolo_engine::kept::HOLD_ARG) {
         return hold();
     }
@@ -193,7 +192,8 @@ fn main() {
             Ok(()) => engine.set_cli_dir(bin),
             Err(err) => eprintln!("cannot install the duolo command: {err}"),
         }
-        engine.set_hook_program(exe);
+        // The agents that go on without Duolo run it too.
+        engine.set_hook_program(platform::cli_program(exe));
     }
     let safe = plugins::safe_mode(std::env::args());
     let plugin_files = std::sync::Arc::new(plugin_files::PluginFiles::new(engine.paths().clone(), safe));
@@ -306,9 +306,17 @@ fn main() {
                 }
                 // With the user's variables, read from the login shell in the meantime, even when it is slow.
                 duolo_core::process::await_shell_env_to_resume();
-                let resumed = duolo_engine::ops::resume_after_restart(&handle.state::<AppState>().engine);
-                if !resumed.is_empty() {
-                    eprintln!("resumed {} agents after the restart", resumed.len());
+                let engine = &handle.state::<AppState>().engine;
+                let resume = || {
+                    let resumed = duolo_engine::ops::resume_after_restart(engine);
+                    if !resumed.is_empty() {
+                        eprintln!("resumed {} agents after the restart", resumed.len());
+                    }
+                };
+                resume();
+                // Those left out until it was known whether they still run.
+                if duolo_engine::kept::pick_up_rest(engine, true, None) {
+                    resume();
                 }
             });
             // Images of drafts never sent and of tasks closed since.
@@ -771,11 +779,7 @@ fn ask_to_force_quit(app: &AppHandle) {
     }
     let buttons =
         MessageDialogButtons::OkCancelCustom(duolo_core::t("confirm.quitAction"), duolo_core::t("common.cancel"));
-    let dialog = app
-        .dialog()
-        .message(duolo_core::t(if cfg!(unix) { "quit.notRespondingKept" } else { "quit.notResponding" }))
-        .title("Duolo")
-        .buttons(buttons);
+    let dialog = app.dialog().message(duolo_core::t("quit.notResponding")).title("Duolo").buttons(buttons);
     let handle = app.clone();
     dialog.kind(MessageDialogKind::Warning).show(move |yes| {
         handle.state::<AppState>().asking_quit.store(false, Ordering::Relaxed);
