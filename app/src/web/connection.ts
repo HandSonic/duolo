@@ -132,8 +132,23 @@ export class Connection {
       if (this.socket !== socket || this.heard >= asked) return;
       // Held back too, or the computer slept: the answer may be waiting to be read.
       if (Date.now() - asked > 2 * answer) this.ping(ANSWER_SOON_MS);
-      else socket.close();
+      else this.giveUp(socket);
     }, answer);
+  }
+
+  /** The browser says that a socket it closes is closed only once the other end answered that, or after a minute or
+   *  more. With the network gone nobody answers: it isn't waited for. */
+  private giveUp(socket: WebSocket) {
+    this.lose(socket);
+    socket.close();
+  }
+
+  private lose(socket: WebSocket) {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    if (this.state === "refused") return;
+    if (this.build !== null) this.become("lost");
+    this.retry = setTimeout(() => this.connect(), RETRY_MS[Math.min(this.failures++, RETRY_MS.length - 1)]);
   }
 
   private connect() {
@@ -142,7 +157,7 @@ export class Connection {
     const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
-    const slow = setTimeout(() => socket.close(), CONNECT_MS);
+    const slow = setTimeout(() => this.giveUp(socket), CONNECT_MS);
     socket.onopen = () => {
       const token = localStorage.getItem(TOKEN);
       const deflate = typeof DecompressionStream === "function";
@@ -163,11 +178,7 @@ export class Connection {
     socket.onmessage = (e) => receive(e.data);
     socket.onclose = () => {
       clearTimeout(slow);
-      if (this.socket !== socket) return;
-      this.socket = null;
-      if (this.state === "refused") return;
-      if (this.build !== null) this.become("lost");
-      this.retry = setTimeout(() => this.connect(), RETRY_MS[Math.min(this.failures++, RETRY_MS.length - 1)]);
+      this.lose(socket);
     };
   }
 

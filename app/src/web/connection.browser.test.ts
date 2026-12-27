@@ -152,10 +152,22 @@ it("notices a network that went away without a word", async () => {
   vi.useFakeTimers();
   try {
     connect(null);
-    Socket.all[0].onopen!();
-    Socket.all[0].say(hello);
+    const [socket] = Socket.all;
+    // Nobody answers that it is closed, so the browser doesn't say it is.
+    socket.close = () => {};
+    socket.onopen!();
+    socket.say(hello);
     await vi.advanceTimersByTimeAsync(50_000);
     expect(states).toEqual(["open", "lost"]);
+    expect(Socket.all.length).toBeGreaterThan(1);
+    // Heard of at last, when there is another one.
+    const tried = Socket.all.length;
+    socket.onclose!();
+    Socket.all[tried - 1].onopen!();
+    Socket.all[tried - 1].say(hello);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(states).toEqual(["open", "lost", "open"]);
+    expect(Socket.all).toHaveLength(tried);
   } finally {
     vi.useRealTimers();
   }
