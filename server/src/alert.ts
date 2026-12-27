@@ -26,7 +26,7 @@ export interface ErrorAlert {
   day: string;
   count: number;
   firstSeen: Date;
-  /** What arrived in the last 24 hours: reports, how often the error happened, and reports by system and version. */
+  /** What arrived in the last 24 hours: reports, how often the error happened, and reports by system (`macos 15.2`) and version. */
   recent: { reports: number; times: number; systems: Tally; versions: Tally };
 }
 export type Tally = [name: string, reports: number][];
@@ -64,7 +64,8 @@ function places(record: Record): string[] {
 }
 
 const tally = (items: Tally) => items.slice(0, NAMES).map(([name, n]) => `${name} × ${n}`).join(", ");
-const system = (os: string) => SYSTEMS[os as keyof typeof SYSTEMS] ?? os;
+/** `macos 15.2` as people write it. */
+const system = (os: string) => os.replace(/^\w+/, (name) => SYSTEMS[name as keyof typeof SYSTEMS] ?? name);
 
 function describe(alert: ErrorAlert, lang: keyof typeof WORDS, now: number) {
   const w = WORDS[lang];
@@ -75,7 +76,7 @@ function describe(alert: ErrorAlert, lang: keyof typeof WORDS, now: number) {
   const short: [string, string][] = [
     [w.kind, w.kinds[record.kind]],
     [w.program, w.programs[record.program]],
-    [w.device, `${system(record.os)} · ${record.arch}`],
+    [w.device, `${system([record.os, record.system].filter(Boolean).join(" "))} · ${record.arch}`],
     [w.version, record.version],
     [w.received, at(now)],
     [w.first, at(alert.firstSeen)],

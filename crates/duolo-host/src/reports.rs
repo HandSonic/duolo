@@ -208,9 +208,10 @@ pub fn bundle(host: &HostState) -> Bundle {
     let (paths, server) = place(host);
     let names = names(host);
     let mut text = format!(
-        "Duolo {} ({}-{})\n{}\n",
+        "Duolo {} ({} {}, {})\n{}\n",
         duolo_core::build(),
         std::env::consts::OS,
+        duolo_core::system::version().unwrap_or("?"),
         std::env::consts::ARCH,
         duolo_core::log::utc(SystemTime::now()),
     );

@@ -19,13 +19,13 @@ const alert: ErrorAlert = {
   title: "panic at crates/duolo-core/src/log.rs:12:5: a literal",
   spiking: false,
   record: {
-    kind: "panic", version: "0.3.0", os: "macos", arch: "aarch64", program: "app", at: "crates/duolo-core/src/log.rs:12:5",
+    kind: "panic", version: "0.3.0", os: "macos", system: "15.2", arch: "aarch64", program: "app", at: "crates/duolo-core/src/log.rs:12:5",
     message: "a literal", actions: ["create_task", "attach"], frames: [{ module: "Duolo", offset: 4096, name: "main" }],
   },
   day: "2026-12-26",
   count: 3,
   firstSeen: new Date("2026-12-26T16:30:00Z"),
-  recent: { reports: 2, times: 4, systems: [["macos", 1], ["windows", 1]], versions: [["0.3.0", 2]] },
+  recent: { reports: 2, times: 4, systems: [["macos 15.2", 1], ["windows", 1]], versions: [["0.3.0", 2]] },
 };
 
 it("sends Feishu a signed card with what is known about the error", () => {
@@ -35,8 +35,8 @@ it("sends Feishu a signed card with what is known about the error", () => {
   expect(body).toMatchObject({ timestamp: "1700000000", sign: "fiWS2+gh28DOydAv7hzONH/mDn9+b1Y4Y5ivXWXy8vA=", msg_type: "interactive" });
   const text = JSON.stringify(body.card);
   for (const part of [
-    "Duolo 新错误", alert.title, "程序崩溃", "桌面应用", "macOS · aarch64", "0.3.0", "2023-11-15 06:13:20 北京时间",
-    "2026-12-27 00:30:00 北京时间", "2026-12-26 · 3 次", "2 份报告，共 4 次", "macOS × 1, Windows × 1", "create_task → attach",
+    "Duolo 新错误", alert.title, "程序崩溃", "桌面应用", "macOS 15.2 · aarch64", "0.3.0", "2023-11-15 06:13:20 北京时间",
+    "2026-12-27 00:30:00 北京时间", "2026-12-26 · 3 次", "2 份报告，共 4 次", "macOS 15.2 × 1, Windows × 1", "create_task → attach",
     "Duolo+0x1000 main", alert.id,
   ]) expect(text).toContain(part);
   expect(webhookBody({ url: FEISHU, secret: "" }, alert)).not.toHaveProperty("sign");
@@ -69,7 +69,7 @@ it("posts to other webhooks and notices a refusal", async () => {
   await postWebhook({ url, secret: "" }, alert);
   const { text } = JSON.parse(got.join("")) as { text: string };
   expect(text).toContain("Duolo: new error\nError: panic at");
-  expect(text).toContain("Device: macOS · aarch64");
+  expect(text).toContain("Device: macOS 15.2 · aarch64");
   status = 500;
   await expect(postWebhook({ url, secret: "" }, alert)).rejects.toThrow("500");
 });

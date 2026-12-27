@@ -91,6 +91,8 @@ const uiFrames = z.array(z.object({ name: symbol.optional(), file: fileName, lin
 const common = {
   version: z.string().regex(/^\d[\w.+-]{0,39}$/),
   os: z.enum(["macos", "windows", "linux", "ios", "android"]),
+  // `15.2`, `ubuntu 22.04`: a number, or a Linux distribution's ID and number. Older apps send none.
+  system: z.string().regex(/^(?:[a-z][a-z0-9._-]{0,29}(?: \d[\d.]{0,19})?|\d[\d.]{0,19})$/).optional(),
   arch: z.string().regex(/^\w{1,20}$/),
   program: z.enum(["app", "cli", "serve", "phone"]),
   actions: z.array(action).max(20).optional(),
@@ -224,7 +226,7 @@ export function registerReports(
 
   async function recent(id: string): Promise<ErrorAlert["recent"]> {
     const { rows } = await pool.query(
-      `select record->>'os' as os, record->>'version' as version, count(*)::int as reports, sum(count)::float8 as times
+      `select concat_ws(' ', record->>'os', record->>'system') as os, record->>'version' as version, count(*)::int as reports, sum(count)::float8 as times
        from error_report where group_id = $1 and received_at > now() - interval '1 day' group by 1, 2`,
       [id],
     );

@@ -99,7 +99,7 @@ it("tells the developers once about a new error, and not about one the user can 
   expect(alerts).toHaveLength(1);
   expect(alerts[0]).toMatchObject({
     spiking: false, title: expect.stringContaining("panic at crates/duolo-core/src/log.rs"), day: "2026-12-26", count: 3,
-    recent: { reports: 1, times: 3, systems: [["macos", 1]], versions: [["0.3.0", 1]] },
+    recent: { reports: 1, times: 3, systems: [["macos 15.2", 1]], versions: [["0.3.0", 1]] },
   });
   expect(alerts[0].firstSeen).toBeInstanceOf(Date);
   const known = { ...failure, record: { ...failure.record, code: "notGitRepo" } };
