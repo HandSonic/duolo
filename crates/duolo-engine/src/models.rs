@@ -574,6 +574,9 @@ impl Engine {
         let since = self.live.log.last_seq(key.task);
         // Changed in the agent's own terminal since: the same choice as before goes back to it.
         let moved = relaunch && self.model_in_use(key).is_some();
+        if relaunch {
+            self.ready_folder(key)?;
+        }
         let changed = self.update(|state| {
             let task = state.task_mut(key.task).ok_or(UserError::TaskNotFound)?;
             if !task.agent(key.agent).is_some_and(|a| a.role == AgentRole::Writer && a.kind == kind) {

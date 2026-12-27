@@ -59,6 +59,7 @@ impl Engine {
         let kind = self.check_surface(task, surface)?;
         if self.surface_of(key) != surface {
             self.available_agent(&kind)?;
+            self.ready_folder(key)?;
         }
         self.remember_surface(surface);
         if self.surface_of(key) == surface {
@@ -131,6 +132,7 @@ impl Engine {
     pub(crate) fn relaunch(&mut self, key: AgentKey) -> Result<()> {
         // 丢掉就会在后台结束；还没发出去的话交给新的进程。
         self.available_agent(&self.plugin_of(key)?.kind())?;
+        self.ready_folder(key)?;
         // Queued again before the start (kept also when it fails: they go when it is started again), so the start
         // sees what still waits: a prompt it gives again replaces its copy, findings on one that waits stay with it.
         // Either way: its turn may be cut short, or go on, while the queue is taken.
