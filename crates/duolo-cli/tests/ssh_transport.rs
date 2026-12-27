@@ -243,12 +243,13 @@ fn a_silent_server_doesnt_hold_up_the_list() {
         serde_json::json!({ "id": format!("ssh:{mode}"), "name": mode, "launch": launch })
     });
     std::fs::write(home.path().join("hosts.json"), serde_json::json!({ "hosts": hosts }).to_string()).unwrap();
+    // Whatever this computer's language is: what it says is checked.
+    std::fs::write(home.path().join("settings.json"), r#"{"language":"en"}"#).unwrap();
     let since = std::time::Instant::now();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_duolo"))
         .arg("ls")
         .env("DUOLO_HOME", home.path())
         .env("DUOLO_SSH_CONFIG", home.path().join("config"))
-        .env("DUOLO_LANG", "en")
         .output()
         .unwrap();
     let said = [output.stdout, output.stderr].concat();
@@ -276,7 +277,6 @@ fn says_that_the_connection_ended_when_ssh_doesnt() {
         .env("PATH", path.unwrap())
         .env("HOME", home.path())
         .env("DUOLO_HOME", home.path())
-        .env("DUOLO_LANG", "en")
         .stdin(Stdio::null())
         .output()
         .unwrap();
