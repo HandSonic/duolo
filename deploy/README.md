@@ -110,6 +110,14 @@ one second or disk usage at 80% or higher. Each report covers the previous quart
 exchanges are event counts, and a push marked sent means the provider accepted it. Reports contain no message bodies,
 account IDs or IP addresses. These warnings stay in the local journal.
 
+### Log retention
+
+The server's log has client addresses, so each backend keeps its journal for seven days:
+`/etc/systemd/journald.conf.d/duolo-retention.conf` sets `MaxRetentionSec=7day` and `MaxFileSec=1day` (the journal is
+deleted by whole files, so they must be short). This covers every service on the host.
+`/etc/rsyslog.d/00-duolo.conf` keeps the server's lines out of `/var/log/syslog` and `/var/log/messages`, which are
+kept for weeks: `:programname, isequal, "duolo-server" stop`.
+
 ### Fleet transport and certificate rotation
 
 On the domestic fleet, keep `tunnels.json` next to the gateway's APISIX route template. It maps each

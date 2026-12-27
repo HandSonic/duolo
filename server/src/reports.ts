@@ -15,7 +15,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
 
-import { postWebhook } from "./alert.js";
+import { postWebhook, type ErrorAlert, type Tally } from "./alert.js";
 import { RateLimiter } from "./push.js";
 
 export interface ReportsConfig {
@@ -172,13 +172,13 @@ function bundleId() {
   return `D-${Array.from({ length: 10 }, () => letters[randomInt(letters.length)]).join("")}`;
 }
 
-export type Alert = (text: string) => Promise<unknown>;
+export type Alert = (alert: ErrorAlert) => Promise<unknown>;
 
 export function registerReports(
   app: FastifyInstance,
   pool: Pool,
   config: ReportsConfig,
-  alert: Alert = (text) => postWebhook({ url: config.webhookUrl, secret: config.webhookSecret }, text),
+  alert: Alert = (error) => postWebhook({ url: config.webhookUrl, secret: config.webhookSecret }, error),
 ) {
   const reportLimit = new RateLimiter(REPORT_LIMIT, LIMIT_WINDOW_MS);
   const bundleLimit = new RateLimiter(BUNDLE_LIMIT, LIMIT_WINDOW_MS);
@@ -201,7 +201,7 @@ export function registerReports(
     const group = groupOf(record);
     const { rows } = await pool.query(
       `insert into error_group (id, kind, title) values ($1, $2, $3)
-       on conflict (id) do update set last_seen = now() returning (xmax = 0) as created`,
+       on conflict (id) do update set last_seen = now() returning (xmax = 0) as created, first_seen`,
       [group.id, record.kind, group.title],
     );
     await pool.query("insert into error_report (group_id, day, count, record) values ($1, $2, $3, $4)", [
@@ -216,9 +216,25 @@ export function registerReports(
       [group.id],
     );
     if (!rowCount || !alertLimit.allow("all")) return;
-    const text = `Duolo: ${created ? "new error" : "error suddenly common"}: ${group.title} [${group.id}, ${record.version}, ${record.os}]`;
+    const firstSeen = rows[0].first_seen as Date;
+    const error = { ...group, spiking: !created, record, day, count, firstSeen, recent: await recent(group.id) };
     // Not waited for: the app sending has nothing to do with it.
-    void alert(text).catch((err: Error) => app.log.warn({ reason: err.message }, "error alert not delivered"));
+    void alert(error).catch((err: Error) => app.log.warn({ reason: err.message }, "error alert not delivered"));
+  }
+
+  async function recent(id: string): Promise<ErrorAlert["recent"]> {
+    const { rows } = await pool.query(
+      `select record->>'os' as os, record->>'version' as version, count(*)::int as reports, sum(count)::float8 as times
+       from error_report where group_id = $1 and received_at > now() - interval '1 day' group by 1, 2`,
+      [id],
+    );
+    const by = (key: "os" | "version"): Tally => {
+      const sums = new Map<string, number>();
+      for (const row of rows) sums.set(row[key], (sums.get(row[key]) ?? 0) + row.reports);
+      return [...sums].sort((a, b) => b[1] - a[1]);
+    };
+    const total = (key: "reports" | "times") => rows.reduce((sum, row) => sum + row[key], 0) as number;
+    return { reports: total("reports"), times: total("times"), systems: by("os"), versions: by("version") };
   }
 
   async function spiking(id: string) {

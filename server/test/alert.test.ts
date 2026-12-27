@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 
 import { afterEach, expect, it, vi } from "vitest";
 
-import { postWebhook, webhookBody } from "../src/alert.js";
+import { postWebhook, webhookBody, type ErrorAlert } from "../src/alert.js";
 
 const FEISHU = "https://open.feishu.cn/open-apis/bot/v2/hook/x";
 
@@ -14,22 +14,47 @@ afterEach(() => {
   server = undefined;
 });
 
-it("writes to Feishu in its own format, signed when there is a secret", () => {
-  const message = { msg_type: "text", content: { text: "hi" } };
-  expect(webhookBody({ url: FEISHU, secret: "" }, "hi")).toEqual(message);
+const alert: ErrorAlert = {
+  id: "0123456789abcdef",
+  title: "panic at crates/duolo-core/src/log.rs:12:5: a literal",
+  spiking: false,
+  record: {
+    kind: "panic", version: "0.3.0", os: "macos", arch: "aarch64", program: "app", at: "crates/duolo-core/src/log.rs:12:5",
+    message: "a literal", actions: ["create_task", "attach"], frames: [{ module: "Duolo", offset: 4096, name: "main" }],
+  },
+  day: "2026-12-26",
+  count: 3,
+  firstSeen: new Date("2026-12-26T16:30:00Z"),
+  recent: { reports: 2, times: 4, systems: [["macos", 1], ["windows", 1]], versions: [["0.3.0", 2]] },
+};
+
+it("sends Feishu a signed card with what is known about the error", () => {
+  const now = Date.parse("2023-11-14T22:13:20.999Z");
+  const body = webhookBody({ url: FEISHU, secret: "secret" }, alert, now) as { card: { header: object } };
   // The signature as `openssl dgst -sha256 -hmac $'1700000000\nsecret'` of nothing gives it.
-  expect(webhookBody({ url: FEISHU, secret: "secret" }, "hi", 1_700_000_000_999)).toEqual({
-    timestamp: "1700000000", sign: "fiWS2+gh28DOydAv7hzONH/mDn9+b1Y4Y5ivXWXy8vA=", ...message,
-  });
-  expect(webhookBody({ url: "https://hooks.slack.com/services/x", secret: "" }, "hi")).toEqual({ text: "hi" });
+  expect(body).toMatchObject({ timestamp: "1700000000", sign: "fiWS2+gh28DOydAv7hzONH/mDn9+b1Y4Y5ivXWXy8vA=", msg_type: "interactive" });
+  const text = JSON.stringify(body.card);
+  for (const part of [
+    "Duolo 新错误", alert.title, "程序崩溃", "桌面应用", "macOS · aarch64", "0.3.0", "2023-11-15 06:13:20 北京时间",
+    "2026-12-27 00:30:00 北京时间", "2026-12-26 · 3 次", "2 份报告，共 4 次", "macOS × 1, Windows × 1", "create_task → attach",
+    "Duolo+0x1000 main", alert.id,
+  ]) expect(text).toContain(part);
+  expect(webhookBody({ url: FEISHU, secret: "" }, alert)).not.toHaveProperty("sign");
+});
+
+it("never lets a report write Feishu's markdown", () => {
+  const forged = { ...alert, title: "<at id=all></at> [x](https://example.com)" };
+  const tags: string[] = [];
+  JSON.stringify(webhookBody({ url: FEISHU, secret: "" }, forged), (key, value) => (key === "tag" && tags.push(value), value));
+  expect(new Set(tags)).toEqual(new Set(["plain_text", "div", "hr"]));
 });
 
 it("notices that Feishu refused a message, which it answers with 200", async () => {
   const answer = (body: object) => vi.stubGlobal("fetch", async () => Response.json(body));
   answer({ code: 0, msg: "success" });
-  await postWebhook({ url: FEISHU, secret: "" }, "hi");
+  await postWebhook({ url: FEISHU, secret: "" }, alert);
   answer({ code: 19021, msg: "sign match fail" });
-  await expect(postWebhook({ url: FEISHU, secret: "" }, "hi")).rejects.toThrow("19021");
+  await expect(postWebhook({ url: FEISHU, secret: "" }, alert)).rejects.toThrow("19021");
 });
 
 it("posts to other webhooks and notices a refusal", async () => {
@@ -41,8 +66,10 @@ it("posts to other webhooks and notices a refusal", async () => {
   });
   await new Promise<void>((done) => server!.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  await postWebhook({ url, secret: "" }, "hi");
-  expect(JSON.parse(got.join(""))).toEqual({ text: "hi" });
+  await postWebhook({ url, secret: "" }, alert);
+  const { text } = JSON.parse(got.join("")) as { text: string };
+  expect(text).toContain("Duolo: new error\nError: panic at");
+  expect(text).toContain("Device: macOS · aarch64");
   status = 500;
-  await expect(postWebhook({ url, secret: "" }, "hi")).rejects.toThrow("500");
+  await expect(postWebhook({ url, secret: "" }, alert)).rejects.toThrow("500");
 });
