@@ -21,6 +21,8 @@ pub mod model;
 pub mod models;
 pub mod paths;
 pub mod pending;
+#[cfg(unix)]
+pub mod private_dir;
 pub mod process;
 pub mod proctree;
 pub mod redact;
@@ -58,7 +60,7 @@ pub use model::{
     TaskId, TaskModel, Verdict,
 };
 pub use paths::Paths;
-pub use settings::{Settings, TaskToolbar};
+pub use settings::{OnQuit, Settings, TaskToolbar};
 pub use store::{Loaded, Stamp, Store};
 
 /// The build this program is: the release version when the release workflow sets `DUOLO_VERSION` (the tag, such as

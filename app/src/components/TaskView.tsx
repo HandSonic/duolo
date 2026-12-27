@@ -17,6 +17,7 @@ import {
   isShellTab,
   keepFile,
   loadSidePanelState,
+  browse,
   openFileTab,
   openTab,
   pickFile,
@@ -30,6 +31,7 @@ import {
   togglePanel,
   toggleTab,
   undockTerminalToSide,
+  useSidePanelOnScreen,
   useSidePanelRequests,
   type SidePanelState,
   type SideTabId,
@@ -237,8 +239,10 @@ function TaskBody(props: Props) {
     [shells, shellPicked, openNewShellTab, setShellPicked, updateSide],
   );
 
+  useSidePanelOnScreen(task.id, useSide);
   useSidePanelRequests(task.id, (req) => {
     if (!useSide) return;
+    if (req.type === "browse") return updateSide((s) => browse(s, req.url));
     if (req.type === "toggle-panel") {
       updateSide(togglePanel);
     } else if (req.type === "close") {

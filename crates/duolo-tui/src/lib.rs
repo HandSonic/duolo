@@ -43,6 +43,10 @@ pub fn run(mut engine: Engine, cwd: &Path) -> Result<()> {
         let dirty = Arc::clone(&dirty);
         engine.set_output_hook(Arc::new(move || dirty.store(true, Ordering::Relaxed)));
     }
+    // Agents an earlier Duolo left running; not those of a desktop app that is open.
+    let engine = std::sync::Mutex::new(engine);
+    duolo_engine::kept::pick_up(&engine, false);
+    let engine = engine.into_inner().unwrap_or_else(|p| p.into_inner());
     let mut app = App::new(engine, cwd);
 
     let mut terminal = ratatui::init();

@@ -69,6 +69,7 @@ pub(crate) struct LiveState {
     /// 上次 poll 之后新记的事件。
     fresh: Vec<TaskEvent>,
     pub(crate) watchers: HashMap<AgentKey, Watch>,
+    pub(crate) catch_up: HashMap<AgentKey, crate::kept::CatchUp>,
     /// 上次记下的状态和提示，变了才记新事件。
     status: HashMap<AgentKey, String>,
     /// 记下的状态是什么时候变成的（Unix 毫秒）。
@@ -563,6 +564,7 @@ impl LiveState {
             log: EventLog::new(events_dir),
             fresh: Vec::new(),
             watchers: HashMap::new(),
+            catch_up: HashMap::new(),
             status: HashMap::new(),
             status_since: HashMap::new(),
             turns: HashMap::new(),
@@ -830,13 +832,24 @@ impl Engine {
         Some(seq)
     }
 
-    /// Agent 启动后开始跟着它的会话记录。`resumed` 时接着读它原来的那次会话。
+    /// Follows the agent's transcript from its start on; `resumed`: its earlier session's.
     pub(crate) fn watch_transcript(&mut self, key: AgentKey, resumed: bool) {
+        self.live.catch_up.remove(&key);
+        self.watch_transcript_since(key, resumed, None);
+    }
+
+    /// The same, for an agent that went on meanwhile (see `kept.rs`): also what was written `since` then.
+    pub(crate) fn watch_transcript_since(
+        &mut self,
+        key: AgentKey,
+        resumed: bool,
+        since: Option<std::time::SystemTime>,
+    ) {
         let Some(task) = self.state.task(key.task) else { return };
         let own = task.agent(key.agent).and_then(|a| a.session.clone()).filter(|_| resumed);
         let pinned = task.agent(key.agent).is_some_and(|a| a.imported);
-        let sessions =
-            Sessions { own, pinned, others: folder_sessions(&self.state, key).map(str::to_string).collect() };
+        let others = folder_sessions(&self.state, key).map(str::to_string).collect();
+        let sessions = Sessions { own, pinned, others, since };
         match self
             .plugin_of(key)
             .ok()
@@ -865,7 +878,11 @@ impl Engine {
             }
         }
         self.remember_sessions(sessions);
+        self.live.catch_up.retain(|_, catch_up| !catch_up.is_over());
         for (key, entry) in found {
+            if self.live.catch_up.get_mut(&key).is_some_and(|catch_up| catch_up.knows(&entry)) {
+                continue;
+            }
             let kind = match entry {
                 Entry::User(text) if self.take_notice(key.task, &text) => EventKind::Notice { agent: key.agent, text },
                 Entry::User(text) => EventKind::Message {
@@ -3008,7 +3025,7 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::thread;
 
     use std::sync::Mutex;
@@ -3022,8 +3039,8 @@ mod tests {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// 一个仓库，写代码的 Agent 是 `script`（sh 脚本）。
-    fn engine(script: &str) -> (tempfile::TempDir, Engine, ProjectId) {
+    /// A repository, and `script` (sh) as the writing agent.
+    pub(crate) fn engine(script: &str) -> (tempfile::TempDir, Engine, ProjectId) {
         engine_with(script, "")
     }
 

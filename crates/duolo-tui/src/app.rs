@@ -500,7 +500,8 @@ impl App {
     }
 
     pub fn request_quit(&mut self) {
-        if self.engine.has_live_sessions() {
+        // Those picked up go on (see `shutdown`).
+        if self.engine.live_agent_count() > self.engine.kept_agent_count() {
             self.mode = Mode::ConfirmQuit;
         } else {
             self.quit = true;
@@ -513,7 +514,8 @@ impl App {
 
     pub fn shutdown(&mut self) {
         self.voice.cancel();
-        self.engine.shutdown();
+        let leave = self.engine.take_leave();
+        leave();
     }
 
     /// 通过 `duolo new` 创建、还没启动过的 Agent，在打开工作台时自动启动。

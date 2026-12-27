@@ -7,7 +7,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,6 +15,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use duolo_core::private_dir::{private_dir, short_dir, SOCKET_PATH_MAX};
 use duolo_core::{FileLock, Paths, UserError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -30,8 +31,6 @@ const IDLE_CHECK: Duration = Duration::from_secs(60);
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long one of another build has to stop its agents and exit.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
-/// Longer paths don't fit a socket address (104 bytes on macOS, 108 on Linux).
-const SOCKET_PATH_MAX: usize = 100;
 /// A daemon's log is started over past this size when the next one starts.
 const LOG_MAX: u64 = 4 << 20;
 
@@ -48,11 +47,7 @@ impl Place {
         private_dir(&dir)?;
         let mut socket = dir.join("serve.sock");
         if socket.as_os_str().len() > SOCKET_PATH_MAX {
-            let user = dir.metadata()?.uid();
-            let short = std::env::temp_dir().join(format!("duolo-{user}"));
-            let short = if short.as_os_str().len() > 60 { PathBuf::from(format!("/tmp/duolo-{user}")) } else { short };
-            own_dir(&short, user)?;
-            socket = short.join(format!("{:x}.sock", crate::hosts::host_index(&dir.to_string_lossy())));
+            socket = short_dir(&dir)?.join(format!("{:x}.sock", crate::hosts::host_index(&dir.to_string_lossy())));
         }
         Ok(Self { dir, socket })
     }
@@ -89,26 +84,6 @@ impl Place {
 struct Info {
     machine: String,
     pid: u32,
-}
-
-fn private_dir(dir: &Path) -> io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-}
-
-/// A private folder where others may write too: someone else's of that name would let them stand in for the daemon, and
-/// a link of theirs would have the permissions of what it leads to changed.
-fn own_dir(dir: &Path, user: u32) -> io::Result<()> {
-    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
-        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
-        _ => {}
-    }
-    // Of the link itself, if it is one.
-    let found = dir.symlink_metadata()?;
-    if !found.is_dir() || found.uid() != user {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} isn't ours", dir.display())));
-    }
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
 fn machine() -> String {
@@ -412,21 +387,6 @@ mod tests {
             drop(UnixListener::bind(&place.socket).unwrap());
             std::fs::remove_file(&place.socket).unwrap();
         }
-    }
-
-    /// `/tmp` is everyone's: a link left there under our name mustn't have us change the folder it leads to.
-    #[test]
-    fn a_link_in_place_of_the_folder_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (theirs, link) = (dir.path().join("theirs"), dir.path().join("duolo-0"));
-        std::fs::create_dir(&theirs).unwrap();
-        std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::os::unix::fs::symlink(&theirs, &link).unwrap();
-        let user = dir.path().metadata().unwrap().uid();
-        assert!(own_dir(&link, user).is_err());
-        assert_eq!(theirs.metadata().unwrap().permissions().mode() & 0o777, 0o755);
-        assert!(own_dir(&dir.path().join("ours"), user).is_ok());
-        assert!(own_dir(&dir.path().join("ours"), user + 1).is_err());
     }
 
     #[test]

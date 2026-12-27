@@ -6,7 +6,7 @@ import { Code2, Columns2, Eye, Save } from "lucide-react";
 import { useT } from "../i18n";
 import { parentOf } from "../lib/filePaths";
 import { highlightLines } from "../lib/highlight";
-import { kbd } from "../lib/platform";
+import { kbd, pageSandbox } from "../lib/platform";
 import type { Mode, OpenDocument } from "../lib/useDocument";
 import type { ViewerPrefs } from "../lib/viewerPrefs";
 
@@ -135,10 +135,14 @@ export function DocumentPane({
       </div>
     ) : file.preview === "html" && doc.freshUrl ? (
       <div className="files-page-col">
-        {/<script\b/i.test(doc.previewText) && <p className="files-note">{t("files.scriptsOff")}</p>}
+        {!doc.pageUrl && /<script\b/i.test(doc.previewText) && <p className="files-note">{t("files.scriptsOff")}</p>}
         {doc.unsaved && <p className="files-note">{t("editor.pageAsSaved")}</p>}
-        {/* Never add allow-scripts or allow-same-origin: the page can come from anyone (see documents.rs). */}
-        <iframe className="files-page" sandbox="" referrerPolicy="no-referrer" src={doc.freshUrl} title={name} />
+        {doc.pageUrl ? (
+          <iframe className="files-page" sandbox={pageSandbox} src={doc.pageUrl} title={name} />
+        ) : (
+          // Never let this one run scripts: its address is the app's own (see documents.rs).
+          <iframe className="files-page" sandbox="" referrerPolicy="no-referrer" src={doc.freshUrl} title={name} />
+        )}
       </div>
     ) : file.preview === "markdown" ? (
       <div className="files-doc selectable">

@@ -117,9 +117,13 @@ pub enum DesktopPrompt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuitOptionsView {
-    /// `true`: run in the background; `false`: stop everything and quit; `null`: ask.
-    pub remembered: Option<bool>,
+    /// `null`: ask.
+    pub remembered: Option<duolo_core::OnQuit>,
     pub live: usize,
+    /// How many of those go on when Duolo quits without stopping them.
+    pub kept: usize,
+    /// Agents in terminals can go on without Duolo on this computer.
+    pub keeps: bool,
     /// Paired phones: they lose this computer when Duolo quits.
     pub phones: usize,
     /// Automations that are on: they only run while Duolo runs.
@@ -127,9 +131,9 @@ pub struct QuitOptionsView {
 }
 
 impl QuitOptionsView {
-    /// Apply the saved stop choice identically to a window or tray full quit.
+    /// Apply the saved choice identically to a window or tray full quit.
     pub fn confirm_full_quit(&self) -> bool {
-        self.live > 0 && self.remembered != Some(false)
+        self.live > 0 && !matches!(self.remembered, Some(duolo_core::OnQuit::Leave | duolo_core::OnQuit::Stop))
     }
 
     pub fn needs_dialog(&self) -> bool {
@@ -2064,6 +2068,8 @@ pub struct DocumentView {
     /// Where the preview protocol serves the file: `/<token>/<file>`, and files next to it alike.
     pub token: Option<String>,
     pub file: Option<String>,
+    /// The address of an HTML page with its scripts running; None when it can only be shown without.
+    pub page: Option<String>,
     /// Changes when the file does.
     pub version: String,
 }

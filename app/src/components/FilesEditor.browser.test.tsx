@@ -39,7 +39,7 @@ const view = (path: string): DocumentView => {
   const lines = content.split("\n").length;
   const preview = path.endsWith(".md") ? "markdown" : path.endsWith(".html") ? "html" : null;
   const text = { content, firstLine: 1, shownLines: lines, totalLines: lines, truncated: false };
-  return { path, text, preview, token: preview && "tok", file: preview && path, version: content };
+  return { path, text, preview, token: preview && "tok", file: preview && path, page: null, version: content };
 };
 
 function Panel({ stamp }: { stamp: string }) {

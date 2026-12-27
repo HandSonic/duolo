@@ -57,7 +57,9 @@ impl Engine {
 
     /// Persist resume intent before handing control to an installer that can exit the process.
     pub fn stage_restart(&mut self, previous: RestartMarks) -> Result<RestartMarks> {
-        let running: Vec<AgentKey> = self.sessions.keys().chain(self.chats.keys()).copied().collect();
+        // Those a holder keeps aren't cut short.
+        let ending = self.sessions.iter().filter(|(_, session)| !session.is_held()).map(|(key, _)| key);
+        let running: Vec<AgentKey> = ending.chain(self.chats.keys()).copied().collect();
         let mut marked = Vec::new();
         for key in running {
             if !self.is_running(key) {

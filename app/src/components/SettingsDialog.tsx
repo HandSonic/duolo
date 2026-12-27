@@ -15,6 +15,7 @@ import {
   type VoiceKeyStatus,
   type NotificationSettings,
   type Autonomy,
+  type OnQuit,
   type Surface,
   type Updates,
   type VoiceSettings,
@@ -534,10 +535,14 @@ function General({ env, onError, accessPath }: { env: Check[] | null; onError(er
 function BackgroundSettings({ onError }: { onError(err: unknown): void }) {
   const { t } = useI18n();
   /** `undefined` while loading. */
-  const [onQuit, setOnQuit] = useState<boolean | null | undefined>(undefined);
+  const [onQuit, setOnQuit] = useState<OnQuit | null | undefined>(undefined);
+  const [keeps, setKeeps] = useState(false);
   const [settings, setSettings] = useState<BackgroundSettingsView | null>(null);
   useEffect(() => {
-    api.quitOptions().then((o) => setOnQuit(o.remembered), onError);
+    api.quitOptions().then((o) => {
+      setOnQuit(o.remembered);
+      setKeeps(o.keeps);
+    }, onError);
     api.backgroundSettings().then(setSettings, onError);
   }, [onError]);
   const toggle = (label: string, hint: string, checked: boolean | undefined, set: (on: boolean) => Promise<void>, key: keyof BackgroundSettingsView) => (
@@ -562,7 +567,6 @@ function BackgroundSettings({ onError }: { onError(err: unknown): void }) {
       />
     </label>
   );
-  const value = onQuit === true ? "background" : onQuit === false ? "quit" : "ask";
   return (
     <>
       <div className="settings-group-title">{t("settings.background")}</div>
@@ -573,17 +577,18 @@ function BackgroundSettings({ onError }: { onError(err: unknown): void }) {
             <span className="settings-hint">{t(isMac ? "settings.onQuitHintMac" : "settings.onQuitHint")} {!isMac && t("quit.trayFallback")}</span>
           </span>
           <select
-            value={value}
+            value={onQuit ?? "ask"}
             disabled={onQuit === undefined}
             onChange={(e) => {
-              const next = e.target.value === "background" ? true : e.target.value === "quit" ? false : null;
+              const next = e.target.value === "ask" ? null : (e.target.value as OnQuit);
               setOnQuit(next);
-              api.setQuitToBackground(next).catch(onError);
+              api.setOnQuit(next).catch(onError);
             }}
           >
             <option value="ask">{t("settings.onQuitAsk")}</option>
             <option value="background">{t("settings.onQuitBackground")}</option>
-            <option value="quit">{t("settings.onQuitStop")}</option>
+            {(keeps || onQuit === "leave") && <option value="leave">{t("settings.onQuitLeave")}</option>}
+            <option value="stop">{t("settings.onQuitStop")}</option>
           </select>
         </label>
         {toggle(t("settings.launchAtLogin"), t("settings.launchAtLoginHint"), settings?.launchAtLogin, api.setLaunchAtLogin, "launchAtLogin")}

@@ -15,8 +15,7 @@ import {
   type NewTaskOptions,
   type PluginInfo,
   type Snapshot,
-  type Task,
-} from "./lib/api";
+  type Task, type QuitOptions } from "./lib/api";
 import {
   followHosts, hosts, knownHosts, mayAppear, merge as mergeHosts, onHostConnected, syncHost, taskOn, useHosts,
 } from "./lib/hosts";
@@ -912,23 +911,23 @@ export function App() {
   );
 
   /** Quitting while something would stop with it asks whether to keep running in the background. */
-  const [quitAsk, setQuitAsk] = useState<number | null>(null);
+  const [quitAsk, setQuitAsk] = useState<Pick<QuitOptions, "live" | "kept" | "keeps"> | null>(null);
   const requestQuit = useCallback(() => {
     // Acknowledge before reading the options so the native fallback stays closed.
     void api.quitSeen();
     void api.quitOptions(true).then(
       (options) => {
         const live = options.live;
-        if (options.remembered === true) return void api.goBackground().catch(fail);
-        if (options.remembered === false || (live === 0 && options.phones === 0 && options.automations === 0)) {
+        if (options.remembered === "background") return void api.goBackground().catch(fail);
+        if (options.remembered !== null || (live === 0 && options.phones === 0 && options.automations === 0)) {
           return void api.requestFullQuit().catch(fail);
         }
-        setQuitAsk(live);
+        setQuitAsk(options);
       },
       (err) => {
         // Without the options, quitting still has to work.
         fail(err);
-        setQuitAsk(endingWithDuolo(snapRef.current));
+        setQuitAsk({ live: endingWithDuolo(snapRef.current), kept: 0, keeps: false });
       },
     );
   }, [fail]);
@@ -1505,9 +1504,9 @@ export function App() {
       <DesktopPrompts blocked={!!access || confirm !== null || quitAsk !== null} onError={fail} />
       {quitAsk !== null && (
         <QuitDialog
-          live={quitAsk}
+          {...quitAsk}
           onBackground={(remember) => api.goBackground(remember)}
-          onQuit={(remember) => api.quit(remember)}
+          onQuit={(stop, remember) => api.quit(stop, remember)}
           onDone={() => setQuitAsk(null)}
           onError={fail}
         />

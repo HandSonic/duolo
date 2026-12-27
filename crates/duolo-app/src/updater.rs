@@ -335,17 +335,37 @@ fn install_for_restart<T>(
     }
 }
 
-/// Stop for a full quit. With updating automatically on, a downloaded update installs, but must not relaunch the
+/// Ends the agents for a quit the user asked for: all of them (`stop`), or those that can't go on without Duolo, which
+/// then resume when it is opened again.
+pub fn end_agents(state: &AppState, stop: bool) {
+    let end: Box<dyn FnOnce() + Send> = {
+        let mut engine = state.engine();
+        if stop {
+            Box::new(engine.take_shutdown())
+        } else {
+            if let Err(err) = engine.prepare_restart() {
+                eprintln!("quit: agents won't resume by themselves: {err:#}");
+            }
+            Box::new(engine.take_leave())
+        }
+    };
+    if !stop {
+        // Before quitting ends the hosts' `duolo serve`.
+        crate::hosts::prepare_restart(state);
+    }
+    end();
+}
+
+/// End the agents ([`end_agents`]) for a full quit. With updating automatically on, a downloaded update installs, but must not relaunch the
 /// app or resume agents.
-pub fn install_on_quit(app: &AppHandle) {
+pub fn install_on_quit(app: &AppHandle, stop: bool) {
     let pending = app.state::<Pending>();
     let mut quitting = lock(&pending.quitting);
     if *quitting {
         return;
     }
     *quitting = true;
-    let stop = app.state::<AppState>().engine().take_shutdown();
-    stop();
+    end_agents(&app.state::<AppState>(), stop);
     if !auto_check(app) {
         return;
     }
@@ -372,7 +392,8 @@ fn stop_for_exit(app: &AppHandle, reason: Kind, staged: Option<RestartMarks>) {
                 eprintln!("update: cannot refresh restart marks: {err:#}");
             }
         }
-        (engine.paths().root().to_owned(), engine.take_shutdown())
+        // The new version picks up those that go on.
+        (engine.paths().root().to_owned(), engine.take_leave())
     };
     if reason == Kind::Update {
         // Before quitting ends the hosts' `duolo serve`.

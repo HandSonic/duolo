@@ -59,6 +59,13 @@ impl ProcessTree {
     }
 }
 
+/// The process group in the foreground of the terminal `pid` runs in; None when it has no terminal or is gone. Asked of
+/// the system, for a terminal another process holds.
+#[cfg(unix)]
+pub fn foreground_group(pid: u32) -> Option<i32> {
+    imp::foreground_group(pid)
+}
+
 /// [`ProcessTree::members`] 的结果。
 #[derive(Debug, Clone)]
 pub struct Members(Vec<imp::Member>);
@@ -206,6 +213,33 @@ mod imp {
                 (info.pbsi_status != libc::SZOMB).then_some((pid, pid_t::try_from(info.pbsi_ppid).ok()?))
             })
             .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn foreground_group(pid: u32) -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // After the name: state, parent, group, session, terminal, the terminal's foreground group.
+        let group = stat[stat.rfind(')')? + 1..].split_whitespace().nth(5)?.parse().ok()?;
+        (group > 0).then_some(group)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn foreground_group(pid: u32) -> Option<i32> {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        let len = libc::c_int::try_from(std::mem::size_of_val(&info)).ok()?;
+        // SAFETY: the buffer is the structure this question is answered with, of its size, and is read only when all of
+        // it was filled in.
+        let info = unsafe {
+            let pid = libc::c_int::try_from(pid).ok()?;
+            let read = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), len);
+            (read == len).then(|| info.assume_init())?
+        };
+        i32::try_from(info.e_tpgid).ok().filter(|group| *group > 0)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub fn foreground_group(_pid: u32) -> Option<i32> {
+        None
     }
 
     fn session(pid: pid_t) -> pid_t {

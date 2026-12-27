@@ -1,11 +1,11 @@
 // Pure state transitions and per-task event bus for the unified task right side panel
-// (Changes, Files, Terminal, Review, and plugin task panels).
+// (Changes, Files, Terminal, Browser, Review, and plugin task panels).
 
 import { useEffect } from "react";
 
 import { isUnder } from "./filePaths";
 
-export type BuiltinSideTab = "changes" | "files" | "terminal" | "review";
+export type BuiltinSideTab = "changes" | "files" | "terminal" | "browser" | "review";
 export type SideTabId = BuiltinSideTab | `shell:${number}` | `plugin:${string}`;
 
 export function shellTabId(agentId: number): `shell:${number}` {
@@ -35,6 +35,19 @@ export interface SidePanelState {
   files?: string[];
   /** The one of them that gives its place to the next file opened: it was only looked at, not edited or kept. */
   passing?: string | null;
+  /** The page the Browser tab was told to show. */
+  page?: OpenPage | null;
+}
+
+export interface OpenPage {
+  url: string;
+  /** Counts the times one was opened from outside the tab: the same one again is loaded again. */
+  opened: number;
+}
+
+/** Shows a web page in the Browser tab, opening the panel. */
+export function browse(state: SidePanelState, url: string): SidePanelState {
+  return { ...openTab(state, "browser"), page: { url, opened: (state.page?.opened ?? 0) + 1 } };
 }
 
 export interface OpenFile {
@@ -128,7 +141,7 @@ export function closeTab(state: SidePanelState, tab: SideTabId): SidePanelState 
   const tabs = state.tabs.filter((t) => t !== tab);
   const active =
     state.active === tab ? (tabs[Math.min(idx, tabs.length - 1)] ?? null) : state.active;
-  return { ...state, tabs, active, ...(tab === "files" && state.file && { file: null }) };
+  return { ...state, tabs, active, ...(tab === "files" && state.file && { file: null }), ...(tab === "browser" && { page: null }) };
 }
 
 export function togglePanel(state: SidePanelState): SidePanelState {
@@ -253,7 +266,8 @@ export type SidePanelRequest =
   | { type: "toggle-panel" }
   | { type: "close" }
   | { type: "open"; tab: SideTabId }
-  | { type: "toggle"; tab: SideTabId };
+  | { type: "toggle"; tab: SideTabId }
+  | { type: "browse"; url: string };
 
 const EVENT = "duolo:side-panel";
 const pending = new Map<number, SidePanelRequest>();
@@ -261,6 +275,29 @@ const pending = new Map<number, SidePanelRequest>();
 export function requestSidePanel(task: number, req: SidePanelRequest) {
   pending.set(task, req);
   window.dispatchEvent(new CustomEvent(EVENT, { detail: task }));
+}
+
+/** The tasks on screen that have a side panel. */
+const onScreen = new Map<number, number>();
+
+/** Shows a web page beside the task; false when the task isn't on screen or has no side panel. */
+export function browseBeside(task: number, url: string): boolean {
+  if (!onScreen.has(task)) return false;
+  requestSidePanel(task, { type: "browse", url });
+  return true;
+}
+
+/** For `browseBeside`: the task is on screen, with a side panel when `has`. */
+export function useSidePanelOnScreen(task: number, has: boolean) {
+  useEffect(() => {
+    if (!has) return;
+    onScreen.set(task, (onScreen.get(task) ?? 0) + 1);
+    return () => {
+      const left = onScreen.get(task)! - 1;
+      if (left > 0) onScreen.set(task, left);
+      else onScreen.delete(task);
+    };
+  }, [task, has]);
 }
 
 export function useSidePanelRequests(task: number, handle: (req: SidePanelRequest) => void) {

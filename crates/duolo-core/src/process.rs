@@ -910,6 +910,57 @@ pub fn new_session() {
     }
 }
 
+/// Starts this program over, in place, as a process responsible for itself: macOS asks for (and remembers) access to
+/// folders, the microphone and the like in the name of the app that started a process, which is no longer there to
+/// answer for one that outlives it. Still this app's program, so what the user allowed Duolo counts. Returns when it
+/// already did, or can't. First thing in the process, before threads.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn answer_for_itself() {
+    use std::os::unix::ffi::OsStringExt;
+    const DONE: &str = "DUOLO_ANSWERS_FOR_ITSELF";
+    if std::env::var_os(DONE).is_some() {
+        return;
+    }
+    let Ok(program) = std::env::current_exe() else { return };
+    let c_string = |s: OsString| std::ffi::CString::new(s.into_vec()).ok();
+    let Some(path) = c_string(program.into_os_string()) else { return };
+    let args: Vec<_> = std::env::args_os().filter_map(c_string).collect();
+    let mut vars: Vec<_> = std::env::vars_os()
+        .filter_map(|(mut name, value)| {
+            name.push("=");
+            name.push(value);
+            c_string(name)
+        })
+        .collect();
+    vars.extend(c_string(format!("{DONE}=1").into()));
+    let pointers = |list: &[std::ffi::CString]| -> Vec<*mut libc::c_char> {
+        list.iter().map(|s| s.as_ptr().cast_mut()).chain(std::iter::once(std::ptr::null_mut())).collect()
+    };
+    let (args, vars) = (pointers(&args), pointers(&vars));
+    // SAFETY: the function is looked up by name and has this signature in every system that has it (Chromium and LLVM
+    // use it the same way); the strings outlive the call, their lists end with a null pointer, and the attributes are
+    // set up before they are used. On success the call doesn't return.
+    unsafe {
+        let disclaim = libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_spawnattrs_setdisclaim".as_ptr());
+        if disclaim.is_null() {
+            return;
+        }
+        let disclaim: unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int =
+            std::mem::transmute(disclaim);
+        let mut attributes: libc::posix_spawnattr_t = std::mem::zeroed();
+        if libc::posix_spawnattr_init(&mut attributes) != 0 {
+            return;
+        }
+        let flags = libc::POSIX_SPAWN_SETEXEC as libc::c_short;
+        if libc::posix_spawnattr_setflags(&mut attributes, flags) == 0 && disclaim(&mut attributes, 1) == 0 {
+            let mut pid = 0;
+            libc::posix_spawn(&mut pid, path.as_ptr(), std::ptr::null(), &attributes, args.as_ptr(), vars.as_ptr());
+        }
+        libc::posix_spawnattr_destroy(&mut attributes);
+    }
+}
+
 /// A command for [`spawn_tied`].
 pub fn tied_command(program: impl AsRef<OsStr>) -> Command {
     #[cfg(unix)]

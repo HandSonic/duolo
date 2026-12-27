@@ -94,8 +94,14 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
 - 每个 Agent 在界面里有一个常驻的 xterm 实例，切换任务只是挂到另一个位置，历史和光标都保留。
 - 每次启动进程都有新的会话编号（`AgentView.session`），界面看到编号变化就重新订阅。
 - 关闭窗口只隐藏，Agent 继续运行。退出时（`⌘Q`、Windows / Linux 上关窗口）可以选在后台继续运行：窗口和 Dock 图标收起，
-  菜单栏 / 托盘里留一个图标（`duolo-app/src/background.rs`），进程、Agent、手机连接都照常；选"停止全部并退出"才结束所有进程。
-  见 [design/background-service.md](design/background-service.md)。
+  菜单栏 / 托盘里留一个图标（`duolo-app/src/background.rs`），进程、Agent、手机连接都照常。
+  也可以真的退出而让终端里的 Agent 接着跑（macOS、Linux）：终端由一个单独的保管进程拿着，更新和崩溃也不打断，再次打开时接回。
+  选"停止 Agent 并退出"才结束所有进程。见 [design/background-service.md](design/background-service.md)、
+  [design/agents-outlive-app.md](design/agents-outlive-app.md)。
+- **网页**：HTML 预览由 `duolo-app/src/pages.rs` 在 `127.0.0.1` 上提供，每个文件夹一个端口（来源互相独立），路径以猜不到的令牌
+  开头；放在沙箱 iframe 里运行脚本。`duolo-preview://` 在 Tauri 眼里是应用自己的来源，能调用后端命令，**绝不能在它上面运行脚本**。
+  「浏览器」标签（`BrowserPane.tsx`）也是 iframe。Windows 的 WebView2 会把调用后端的钥匙注入每个子框架，所以那里的页面没有自己的
+  来源（`pageSandbox`），也不提供「浏览器」标签。
 - 从 Dock 启动的应用拿不到 shell 的 PATH，从登录 shell 读取，不挡着开窗口（`shell_env.rs`，见上面"环境变量"）。
 
 终端界面：
@@ -123,7 +129,7 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
 ## 扩展点
 
 - **守护进程 `duolod`**：把 `Engine` 搬进常驻进程，桌面应用和 TUI 通过 Unix socket 调用同样的方法；`duolo-pty` 无需改动。
-  拆分后退出应用不会结束 Agent，手机端也能连接。`duolo-host/src/view.rs` 的快照格式就是以后的协议基础。
+  拆分后退出应用，手机端也能连接、定时任务照常（Agent 不断已由保管进程做到，见上）。`duolo-host/src/view.rs` 的快照格式就是以后的协议基础。
 - **网页端**：`app/` 的界面只依赖 `lib/api.ts` 这一层，换成 WebSocket 实现即可复用。
 - **手机端**：iOS 和 Android 各用原生语言写，在 `mobile/`，见 [mobile.md](mobile.md)。
 - **对话和工具调用**：`duolo-agent` 的 `Watch` 在后台线程跟着 Agent 自己写的会话记录，引擎只取结果；

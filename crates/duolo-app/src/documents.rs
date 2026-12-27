@@ -2,8 +2,9 @@
 //! neither), reading it whole and saving it, making, renaming and removing files, and the `duolo-preview://` protocol
 //! that serves an HTML page, an image and what they refer to.
 //!
-//! A page can come from an agent or a stranger's repository. The UI shows it in a sandboxed frame without scripts;
-//! here only web file types inside the folder of a file the user opened are served, under a token nobody can guess.
+//! A page can come from an agent or a stranger's repository. This protocol counts as the app's own, so it never runs
+//! scripts: pages that do are served by `pages`. Only web file types inside the folder of a file the user opened are
+//! served, under a token nobody can guess.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -34,9 +35,9 @@ const PAGE_POLICY: &str = "default-src 'none'; \
     style-src duolo-preview: http://duolo-preview.localhost https: http: data: 'unsafe-inline'; \
     form-action 'none'";
 
-/// The folders served, each under its token.
+/// The folders served, each under its token, and the pages in them.
 #[derive(Debug, Clone, Default)]
-pub struct Previews(Arc<Mutex<Vec<(String, PathBuf)>>>);
+pub struct Previews(Arc<Mutex<Vec<(String, PathBuf)>>>, crate::pages::Pages);
 
 impl Previews {
     fn token(&self, folder: &Path) -> String {
@@ -79,8 +80,15 @@ impl Previews {
             // A distro's file goes by its Linux path, as the agent wrote it.
             distro.and_then(|_| duolo_host::wsl::from_unc(&full)).map_or(full, |(_, path)| path)
         });
-        let mut view =
-            DocumentView { path: shown, text: None, preview: None, token: None, file: None, version: String::new() };
+        let mut view = DocumentView {
+            path: shown,
+            text: None,
+            preview: None,
+            token: None,
+            file: None,
+            page: None,
+            version: String::new(),
+        };
         let meta = target.metadata()?;
         if !meta.is_file() {
             return Ok(view);
@@ -111,6 +119,7 @@ impl Previews {
         }
         if view.preview.is_some() {
             // A page in the task can use the task's files; any other only those next to it.
+            let in_task = root.is_some() && relative.is_some();
             let served = match (root, relative) {
                 (Some(root), Some(file)) => Some((root, file)),
                 _ => target
@@ -119,6 +128,10 @@ impl Previews {
                     .map(|(dir, name)| (dir.to_path_buf(), name.to_string_lossy().into_owned())),
             };
             if let Some((folder, file)) = served {
+                if view.preview == Some(Preview::Html) {
+                    let page = self.1.url(&folder, &file, in_task).inspect_err(|err| eprintln!("preview: {err}"));
+                    view.page = page.ok();
+                }
                 view.token = Some(self.token(&folder));
                 view.file = Some(file);
             }
@@ -308,7 +321,7 @@ pub fn trash(path: &str, worktree: &str, distro: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn serve(path: &Path, mime: &str, range: Option<&str>) -> io::Result<Response<Vec<u8>>> {
+pub(crate) fn serve(path: &Path, mime: &str, range: Option<&str>) -> io::Result<Response<Vec<u8>>> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
     let range = range.and_then(|h| byte_range(h, len));
@@ -340,7 +353,7 @@ fn serve(path: &Path, mime: &str, range: Option<&str>) -> io::Result<Response<Ve
 }
 
 /// The type of a file a page can use; `None` for all others (`.env`, keys, sources), which are not served.
-fn web_type(path: &Path) -> Option<&'static str> {
+pub(crate) fn web_type(path: &Path) -> Option<&'static str> {
     Some(match extension(path).as_str() {
         "html" | "htm" => "text/html",
         "xhtml" => "application/xhtml+xml",
@@ -354,7 +367,7 @@ fn web_type(path: &Path) -> Option<&'static str> {
     })
 }
 
-fn extension(path: &Path) -> String {
+pub(crate) fn extension(path: &Path) -> String {
     path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()
 }
 
@@ -364,7 +377,7 @@ fn slashed(path: &Path) -> Option<String> {
     parts.map(|p| p.join("/")).filter(|p| !p.is_empty())
 }
 
-fn status(code: StatusCode) -> Response<Vec<u8>> {
+pub(crate) fn status(code: StatusCode) -> Response<Vec<u8>> {
     let mut response = Response::new(Vec::new());
     *response.status_mut() = code;
     response

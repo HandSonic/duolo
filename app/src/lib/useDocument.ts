@@ -214,7 +214,7 @@ export function useDocument(options: DocumentOptions) {
         setDisk(null);
         setGone(true);
         // Removed, with changes that aren't saved: they are still here to save.
-        if (unsavedOf(place, path)) setFile({ path, text: null, preview: null, token: null, file: null, version: "" });
+        if (unsavedOf(place, path)) setFile({ path, text: null, preview: null, token: null, file: null, page: null, version: "" });
         else {
           setFile(null);
           if (told.current !== shown) latestOptions.current.onError(err);
@@ -417,6 +417,8 @@ export function useDocument(options: DocumentOptions) {
     fileUrl,
     // The same address until the file changes, so a page isn't loaded again each time the task changes something else.
     freshUrl: fileUrl && `${fileUrl}?v=${current?.version}-${refreshes}`,
+    /** The same for a page with its scripts running. */
+    pageUrl: current?.page ? `${current.page}?v=${current.version}-${refreshes}` : null,
     imageUrl,
     change,
     save,

@@ -5,6 +5,8 @@
 import { api, type Snapshot } from "./api";
 import { allTasks, isLive } from "./format";
 import { taskOn } from "./hosts";
+import { showsWebPages } from "./platform";
+import { browseBeside } from "./sidePanel";
 
 export const isSsh = (host: string | undefined | null): host is string => !!host?.startsWith("ssh:");
 
@@ -28,15 +30,22 @@ export function localPort(url: string): number | null {
   }
 }
 
-/** Opens a link from a task in the browser; one to `localhost` on a server, through a forwarded port. */
-export async function openTaskUrl(task: number, url: string): Promise<void> {
+/** Where a link from a task leads from here: one to `localhost` on a server, through a forwarded port. */
+export async function reachableUrl(task: number, url: string): Promise<string> {
   const host = taskOn(task)?.host;
   const port = isSsh(host) ? localPort(url) : null;
-  if (!isSsh(host) || port === null) return api.openUrl(url);
+  if (!isSsh(host) || port === null) return url;
   const near = await api.hostForward(host, port);
   const link = new URL(url);
   // The name is kept where it works here too: a dev server may check it.
   if (link.hostname !== "127.0.0.1") link.hostname = "localhost";
   link.port = String(near);
-  return api.openUrl(link.href);
+  return link.href;
+}
+
+/** Opens a link from a task: a page of a server on the task's own machine beside it, any other (or `outside`) in the
+ * browser. */
+export async function openTaskUrl(task: number, url: string, outside = false): Promise<void> {
+  if (!outside && showsWebPages && localPort(url) !== null && browseBeside(task, url)) return;
+  return api.openUrl(await reachableUrl(task, url));
 }

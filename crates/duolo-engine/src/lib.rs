@@ -28,6 +28,7 @@ pub mod home;
 pub mod hooks;
 pub mod hosted;
 pub mod install;
+pub mod kept;
 mod live;
 pub mod models;
 mod notes;

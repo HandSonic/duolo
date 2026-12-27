@@ -474,6 +474,8 @@ pub struct Sessions {
     pub pinned: bool,
     /// 同一个目录里别的 Agent 的会话，不会认成它的。
     pub others: Vec<String>,
+    /// The agent went on without anyone reading: from then on, not from now.
+    pub since: Option<SystemTime>,
 }
 
 /// In the background, follow an agent's transcript; dropping it stops the thread.
@@ -539,7 +541,7 @@ impl Watch {
         let (sender, entries) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let pace = Arc::new(Pace::default());
-        let mut reader = Reader::new(format, worktree, data, SystemTime::now());
+        let mut reader = Reader::new(format, worktree, data, sessions.since.unwrap_or_else(SystemTime::now));
         *reader.others.lock().unwrap_or_else(|p| p.into_inner()) = sessions.others;
         reader.own = sessions.own;
         let session = Arc::clone(&reader.session);
@@ -550,6 +552,9 @@ impl Watch {
         let spawned = thread::Builder::new().name("duolo-transcript".into()).spawn(move || {
             // Finding a resumed transcript can scan several directories; keep it off the caller's thread.
             reader.find_resumed();
+            if sessions.since.is_some() {
+                reader.catch_up();
+            }
             if sessions.pinned {
                 let pending = target_lock.lock().unwrap_or_else(|p| p.into_inner()).take();
                 if let Some(id) = pending {
@@ -752,6 +757,17 @@ impl Reader {
         });
     }
 
+    /// The session was written to while nobody read it: reads what is new by its time, near the file's end. Lines
+    /// without one can't be told apart, so those stay unread.
+    fn catch_up(&mut self) {
+        if !self.format.dated() {
+            return;
+        }
+        if let Some((path, from)) = &mut self.resumed {
+            *from = line_start(path, from.saturating_sub(CATCH_UP_BYTES)).unwrap_or(*from);
+        }
+    }
+
     fn locate(&mut self) -> Option<(PathBuf, Option<String>)> {
         let mut paths = Vec::new();
         for worktree in self.worktrees() {
@@ -896,6 +912,21 @@ impl Reader {
         }
         entries
     }
+}
+
+/// How much of a session's end is looked through for what was written while nobody read it.
+const CATCH_UP_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Where the first whole line from `offset` on starts.
+fn line_start(path: &Path, offset: u64) -> std::io::Result<u64> {
+    if offset == 0 {
+        return Ok(0);
+    }
+    let mut file = File::open(path)?;
+    // The byte before: at the start of a line already, that line is it.
+    file.seek(SeekFrom::Start(offset - 1))?;
+    let skipped = BufReader::new(file).skip_until(b'\n')?;
+    Ok(offset - 1 + skipped as u64)
 }
 
 /// 读上下文大小时最多读会话文件末尾多少。

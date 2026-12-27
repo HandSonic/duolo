@@ -769,11 +769,19 @@ export interface UsageSharing {
   available: boolean;
 }
 
+/** What quitting does with the agents (`duolo_core::OnQuit`): Duolo stays without a window, ends and leaves those in
+ * terminals running, or stops them all. */
+export type OnQuit = "background" | "leave" | "stop";
+
 /** What quitting does, and what would stop with it (`view::QuitOptionsView`). */
 export interface QuitOptions {
   live: number;
-  /** `true`: run in the background; `false`: stop everything and quit; `null`: ask. */
-  remembered: boolean | null;
+  /** How many of those go on when Duolo quits without stopping them. */
+  kept: number;
+  /** Agents in terminals can go on without Duolo on this computer. */
+  keeps: boolean;
+  /** `null`: ask. */
+  remembered: OnQuit | null;
   phones: number;
   /** Automations that are on. */
   automations: number;
@@ -1352,6 +1360,8 @@ export interface DocumentView {
   /** Where the file is served for its preview, see `previewUrl`. */
   token: string | null;
   file: string | null;
+  /** The address of an HTML page with its scripts running; null when it can only be shown without. */
+  page: string | null;
   /** Changes when the file does. */
   version: string;
 }
@@ -2145,6 +2155,8 @@ export const api = {
   },
   /** 用默认浏览器打开网址（只打开 http / https）。 */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  /** Whether the site can't be shown in a frame; fails when nothing answers there. */
+  refusesFrames: (url: string) => invoke<boolean>("refuses_frames", { url }),
   linkStatus: () => invoke<LinkStatus>("link_status"),
   linkPhones: () => invoke<PhoneView[]>("link_phones"),
   linkDecidePairing: (requestId: string, allow: boolean) => invoke<void>("link_decide_pairing", { requestId, allow }),
@@ -2181,13 +2193,14 @@ export const api = {
   /** 右侧正在显示的任务：窗口在前台时，这些任务不发系统通知。 */
   setViewing: (tasks: number[]) => invoke<void>("set_viewing", { tasks }),
   voiceFinish: () => invokeLocal<VoiceResult>("voice_finish"),
-  /** Stops every agent and quits; `remember` makes it the answer from now on. */
+  /** Quits as remembered, or asks with the system's dialog. */
   requestFullQuit: () => invoke<void>("request_full_quit"),
-  quit: (remember = false) => invoke<void>("quit", { remember }),
+  /** Quits; `stop`: every agent stops, otherwise those that can go on do. `remember` makes it the answer from now on. */
+  quit: (stop: boolean, remember = false) => invoke<void>("quit", { stop, remember }),
   quitOptions: (showDialog = false) => invoke<QuitOptions>("quit_options", { showDialog }),
   /** Keeps running in the background without a window; `remember` makes it the answer from now on. */
   goBackground: (remember = false) => invoke<void>("go_background", { remember }),
-  setQuitToBackground: (background: boolean | null) => invoke<void>("set_quit_to_background", { background }),
+  setOnQuit: (choice: OnQuit | null) => invoke<void>("set_on_quit", { choice }),
   backgroundSettings: () => invoke<BackgroundSettings>("background_settings"),
   /** Starts Duolo in the background at login (also records that we asked). */
   setLaunchAtLogin: (on: boolean) => invoke<void>("set_launch_at_login", { on }),

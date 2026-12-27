@@ -636,6 +636,8 @@ impl NewTask {
 /// 正在关闭的任务，见 [`Engine::begin_close`]。
 #[derive(Debug)]
 pub struct Closing {
+    /// Duolo's data folder.
+    root: PathBuf,
     task: Task,
     repo: Option<PathBuf>,
     /// The project's folder: a multi-repo task's links point into it.
@@ -652,6 +654,8 @@ impl Closing {
     pub fn run(&mut self) -> Result<Closed> {
         // Agent 都停下来之后再保存，免得保存之后又写进来新的改动。
         stop_all(std::mem::take(&mut self.sessions), std::mem::take(&mut self.chats), self.review.take());
+        // Closed by another process than the one that runs them, or while none is there.
+        crate::kept::end_task(&self.root, self.task.id);
         let task = &self.task;
         let mut closed = Closed::default();
         // Runs right in a folder: the user's own, nothing is touched. A quick task's own folder goes only when empty.
@@ -880,6 +884,9 @@ pub struct Engine {
     stamp: Option<Stamp>,
     /// 启动时发现、要告诉用户的问题（数据文件损坏、配置或插件写错了）。
     notices: Vec<UserError>,
+    /// Runs the programs in terminals so that they outlive this process (see `kept.rs`).
+    #[cfg(unix)]
+    pub(crate) holder: Option<duolo_pty::holder::Holder>,
     pub(crate) sessions: HashMap<AgentKey, Session>,
     /// 在聊天模式下运行的 Agent（见 `chat.rs`）。一个 Agent 只会在 `sessions`、`chats` 之一里。
     pub(crate) chats: HashMap<AgentKey, Chat>,
@@ -919,7 +926,7 @@ pub struct Engine {
     pub(crate) last_surface: Option<Surface>,
     pane: Size,
     /// 每个 Agent 终端自己的尺寸：分屏时两格宽度不同，不能共用一个。没有时用 `pane`。
-    sizes: HashMap<AgentKey, Size>,
+    pub(crate) sizes: HashMap<AgentKey, Size>,
     /// Terminals a phone shows at its own size (docs/mobile.md, "Terminal on the phone"): the watch that asked, and
     /// that size. Until it stops watching or the user types on the desktop, the desktop's resizes are only kept.
     phone_fit: HashMap<AgentKey, (u64, Size)>,
@@ -1041,6 +1048,8 @@ impl Engine {
             state,
             stamp,
             notices,
+            #[cfg(unix)]
+            holder: None,
             sessions: HashMap::new(),
             chats: HashMap::new(),
             authenticate: HashMap::new(),
@@ -1398,7 +1407,7 @@ impl Engine {
     }
 
     /// What an agent's terminal calls on new output: [`Engine::changes`], then the hook set above.
-    fn output_hook(&self) -> OutputHook {
+    pub(crate) fn output_hook(&self) -> OutputHook {
         let (changes, hook) = (self.changes.clone(), self.on_output.clone());
         std::sync::Arc::new(move || {
             changes.raise();
@@ -2096,7 +2105,8 @@ impl Engine {
         let sessions = self.sessions.extract_if(|key, _| key.task == id).map(|(_, session)| session).collect();
         let chats = self.chats.extract_if(|key, _| key.task == id).map(|(_, chat)| chat).collect();
         let own_folder = self.owns_folder(&task);
-        Ok(Closing { task, repo, project, own_folder, sessions, chats, review: self.reviews.remove(&id) })
+        let root = self.paths.root().to_path_buf();
+        Ok(Closing { root, task, repo, project, own_folder, sessions, chats, review: self.reviews.remove(&id) })
     }
 
     /// 关闭任务的最后一步：`result` 是 [`Closing::run`] 的结果，失败时任务照旧。
@@ -2857,7 +2867,7 @@ impl Engine {
         spec.env.extend(self.tool_session(key));
         self.launch_env.insert(key, spec.env.clone());
         self.trust_folder(key);
-        let session = Session::spawn(spec)?;
+        let session = self.start_session(key, spec)?;
         self.sessions.insert(key, session);
         self.changes.raise();
         self.forget_sent_images(key);
@@ -2897,8 +2907,7 @@ impl Engine {
         self.live.forms.remove(&key);
         self.live.typing.remove(&key);
         self.live.prompt.remove(&key);
-        self.session_ids.insert(key, self.next_session_id);
-        self.next_session_id += 1;
+        self.new_session_id(key);
         if resumed {
             self.resuming.insert(key);
             if keep_session {
@@ -2947,6 +2956,12 @@ impl Engine {
             self.share_sessions(key.task);
         }
         Ok(())
+    }
+
+    /// Another process of the agent's than the views know.
+    pub(crate) fn new_session_id(&mut self, key: AgentKey) {
+        self.session_ids.insert(key, self.next_session_id);
+        self.next_session_id += 1;
     }
 
     pub fn stop_agent(&mut self, key: AgentKey) {
@@ -3139,11 +3154,12 @@ impl Engine {
             + self.reviews.values().filter(|job| job.is_running()).count()
     }
 
-    /// What a restart would interrupt: turns under way, agents waiting for an answer, reviews, and commands running in
+    /// What a restart would interrupt (not agents a holder keeps): turns under way, agents waiting for an answer, reviews, and commands running in
     /// the user's shells. Agents between turns aren't: they resume where they were. One that never said what it is
     /// doing counts, since it can't be told.
     pub fn working_count(&mut self) -> usize {
-        let keys: Vec<AgentKey> = self.sessions.keys().chain(self.chats.keys()).copied().collect();
+        let interrupted = self.sessions.iter().filter(|(_, session)| !session.is_held()).map(|(key, _)| key);
+        let keys: Vec<AgentKey> = interrupted.chain(self.chats.keys()).copied().collect();
         let at_work = |engine: &mut Self, key: AgentKey| {
             let shell = engine.state.task(key.task).and_then(|t| t.agent(key.agent)).is_some_and(|a| a.kind.is_shell());
             let mut untold = false;
@@ -3219,6 +3235,12 @@ impl Engine {
     /// finished are saved first: their outcome may not have been collected yet. No agent starts from here on: a start
     /// waiting for the lock meanwhile would leave one running with nobody to stop it.
     pub fn take_shutdown(&mut self) -> impl FnOnce() + Send + 'static + use<> {
+        self.save_waiting_messages();
+        self.take_shutdown_keeping_messages()
+    }
+
+    /// The same, the waiting messages having been saved already.
+    pub(crate) fn take_shutdown_keeping_messages(&mut self) -> impl FnOnce() + Send + 'static + use<> {
         self.quitting = true;
         self.poll_reviews();
         let keep_waiting = self.close_waiting_messages();

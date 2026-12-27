@@ -4,6 +4,7 @@ import {
   FileDiff,
   FileSearch,
   Folder,
+  Globe,
   Maximize2,
   Minimize2,
   PanelBottom,
@@ -16,7 +17,7 @@ import {
 import { useT } from "../i18n";
 import type { Agent, Diff, Task, TaskAction, TaskPanel } from "../lib/api";
 import type { AgentOption, EnvStatus } from "../lib/agents";
-import { kbd } from "../lib/platform";
+import { kbd, showsWebPages } from "../lib/platform";
 import { pluginIcon } from "../lib/pluginIcons";
 import {
   isShellTab,
@@ -29,6 +30,7 @@ import {
 } from "../lib/sidePanel";
 import { AgentTerminal } from "./AgentTerminal";
 import { Popover } from "./AgentMenu";
+import { BrowserPane } from "./BrowserPane";
 import { ChangesPanel } from "./ChangesPanel";
 import type { ConfirmSpec } from "./Confirm";
 import { FilesPanel } from "./FilesPanel";
@@ -145,6 +147,7 @@ export function SidePanel({
       shortcut: kbd("⌃`"),
       icon: <SquareTerminal size={13} strokeWidth={1.7} />,
     },
+    ...(showsWebPages ? [{ id: "browser" as const, label: t("browser.title"), icon: <Globe size={13} strokeWidth={1.7} /> }] : []),
     ...(!task.inPlace
       ? [
           {
@@ -404,6 +407,17 @@ export function SidePanel({
             onCloseFiles={onCloseFiles}
             onRenameFiles={onRenameFiles}
             onConfirm={onConfirm}
+            onError={onError}
+          />
+        )}
+
+        {/* Stays while its tab is open: a page would start over each time it is shown again. */}
+        {openTabs.includes("browser") && (
+          <BrowserPane
+            key={`browser:${task.id}`}
+            task={task.id}
+            page={state.page ?? null}
+            hidden={!state.open || active !== "browser"}
             onError={onError}
           />
         )}

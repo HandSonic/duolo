@@ -28,19 +28,23 @@ fn the_phone_reads_the_desktops_engine_without_a_window() {
 
 #[test]
 fn quitting_protects_sessions_phones_and_automations_and_respects_remembered_choices() {
-    let mut options = QuitOptionsView { live: 0, phones: 0, automations: 0, remembered: None };
+    use duolo_core::OnQuit;
+    let none = QuitOptionsView { live: 0, kept: 0, keeps: true, phones: 0, automations: 0, remembered: None };
+    let mut options = none.clone();
     assert!(!options.needs_dialog());
     assert!(!options.confirm_full_quit());
     for (live, phones, automations) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
-        options = QuitOptionsView { live, phones, automations, remembered: None };
+        options = QuitOptionsView { live, phones, automations, ..none.clone() };
         assert!(options.needs_dialog());
         assert_eq!(options.confirm_full_quit(), live > 0);
-        options.remembered = Some(true);
+        options.remembered = Some(OnQuit::Background);
         assert!(!options.needs_dialog());
         assert_eq!(options.confirm_full_quit(), live > 0);
-        options.remembered = Some(false);
-        assert!(!options.needs_dialog());
-        assert!(!options.confirm_full_quit());
+        for choice in [OnQuit::Leave, OnQuit::Stop] {
+            options.remembered = Some(choice);
+            assert!(!options.needs_dialog());
+            assert!(!options.confirm_full_quit());
+        }
     }
 }
 

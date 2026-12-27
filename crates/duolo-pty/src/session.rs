@@ -15,7 +15,7 @@ use crate::status::{Message, Reported, Scanner, QUERY_REPLY};
 use crate::title::Title;
 
 /// The terminal parser, keeping the title the program set (see [`Title`]).
-type Terminal = vt100::Parser<Title>;
+pub(crate) type Terminal = vt100::Parser<Title>;
 
 /// 保留的回滚行数。
 const SCROLLBACK_LINES: usize = 5_000;
@@ -23,12 +23,15 @@ const SCROLLBACK_LINES: usize = 5_000;
 const DETECT_TAIL_LINES: usize = 14;
 
 /// 请 Agent 自己退出后等多久（它要保存会话），还不退出就强制结束。
-const GRACE: Duration = Duration::from_millis(800);
+pub(crate) const GRACE: Duration = Duration::from_millis(800);
 /// 强制结束后最长等多久。
-const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// How much the writer thread writes at a time (see [`spawn_writer`]).
-const WRITE_CHUNK: usize = 4 * 1024;
+pub(crate) const WRITE_CHUNK: usize = 4 * 1024;
 
+/// How long quitting waits for a holder to take what was last written to a terminal.
+#[cfg(unix)]
+const HANG_UP_WITHIN: Duration = Duration::from_millis(500);
 /// 不支持括号粘贴的 Agent，启动多久之后才当作准备好了。
 const PLAIN_READY_AFTER: Duration = Duration::from_secs(1);
 /// 报告"在工作"、画面上却停着确认框，要持续多久才当作在等用户（见 [`Session::state`]）。
@@ -47,12 +50,12 @@ impl Size {
     }
 
     /// vt100 要的非零行列数。`Size::new` 保证了下限，直接构造的 0 也按 1 处理。
-    fn dims(self) -> (std::num::NonZeroU16, std::num::NonZeroU16) {
+    pub(crate) fn dims(self) -> (std::num::NonZeroU16, std::num::NonZeroU16) {
         let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN);
         (nz(self.rows), nz(self.cols))
     }
 
-    fn to_pty(self) -> PtySize {
+    pub(crate) fn to_pty(self) -> PtySize {
         PtySize { rows: self.rows, cols: self.cols, pixel_width: 0, pixel_height: 0 }
     }
 }
@@ -112,7 +115,7 @@ pub struct Mirror {
 
 impl Mirror {
     /// The latest screen, also while the desktop looks back in the history (see [`Session::set_scrollback`]).
-    fn latest(parser: &mut Terminal) -> Self {
+    pub(crate) fn latest(parser: &mut Terminal) -> Self {
         let offset = parser.screen().scrollback();
         parser.screen_mut().set_scrollback(0);
         let mirror = Self::of(parser.screen());
@@ -189,6 +192,75 @@ impl std::fmt::Debug for SessionSpec {
     }
 }
 
+impl SessionSpec {
+    fn command(&self) -> Result<CommandBuilder> {
+        let spec = self;
+        let program = duolo_core::process::resolve(&spec.program);
+        let mut cmd = if let Some((node, script)) = duolo_core::process::npm_shim(&program) {
+            // An npm shim only runs node on the package's script: started directly, arguments with line breaks
+            // (an agent's instructions) get through, which cmd.exe cannot pass.
+            let mut cmd = CommandBuilder::new(node);
+            cmd.arg(script);
+            cmd.args(&spec.args);
+            cmd
+        } else if duolo_core::process::is_batch_file(&program) {
+            // Batch files on Windows (npm's claude.cmd) go to cmd.exe, which doesn't understand the quotes portable-pty
+            // puts around arguments: the whole command goes into a variable that cmd expands itself (see
+            // process::batch_command_line).
+            let line = duolo_core::process::batch_command_line(program.as_os_str(), &spec.args)
+                .context("arguments for a batch file cannot contain line breaks")?;
+            let mut cmd = CommandBuilder::new("cmd.exe");
+            cmd.args(["/d", "/c", "%DUOLO_LAUNCH%"]);
+            cmd.env("DUOLO_LAUNCH", line);
+            cmd
+        } else {
+            let mut cmd = CommandBuilder::new(program);
+            cmd.args(&spec.args);
+            cmd
+        };
+        cmd.cwd(&spec.cwd);
+        // Some programs find the project by PWD (see duolo_core::process::Prompted::in_dir).
+        cmd.env("PWD", &spec.cwd);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        // Always given: on Windows portable-pty would otherwise put the registry's PATH in place of Duolo's, losing
+        // what the one Duolo was started with has on top (a Node put first by the terminal it was started from).
+        if let Some(path) = duolo_core::process::search_path().or_else(|| std::env::var_os("PATH")) {
+            cmd.env("PATH", path);
+        }
+        // The login shell's variables read after startup (API keys, proxies); the spec's own still win.
+        let (vars, removed) = duolo_core::process::shell_env_vars();
+        for (key, value) in vars {
+            cmd.env(key, value);
+        }
+        for key in removed {
+            cmd.env_remove(key);
+        }
+        for key in &spec.env_remove {
+            cmd.env_remove(key);
+        }
+        for (key, value) in &spec.env {
+            cmd.env(key, value);
+        }
+        Ok(cmd)
+    }
+
+    /// The command for a holder to run as this process would, with this process's environment.
+    #[cfg(unix)]
+    fn launch(&self, label: serde_json::Value) -> Result<crate::holder::Launch> {
+        let cmd = self.command()?;
+        let text = |s: &std::ffi::OsStr| s.to_str().map(str::to_string).context("not UTF-8");
+        Ok(crate::holder::Launch {
+            argv: cmd.get_argv().iter().map(|arg| text(arg)).collect::<Result<_>>()?,
+            cwd: text(self.cwd.as_os_str())?,
+            env: cmd.iter_full_env_as_str().map(|(name, value)| (name.into(), value.into())).collect(),
+            rows: self.size.rows,
+            cols: self.size.cols,
+            label,
+        })
+    }
+}
+
 /// 进程退出信息。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exit {
@@ -232,11 +304,8 @@ pub struct Session {
     writer: Input,
     /// Set when stopping: the writer thread drops what it hasn't written yet.
     stopping: Arc<AtomicBool>,
-    /// None once closed: on Windows [`Session::stop`] closes the pseudo console first (see there).
-    master: Option<Box<dyn MasterPty + Send>>,
-    /// 停止后为 None。
-    child: Option<Box<dyn Child + Send + Sync>>,
-    tree: ProcessTree,
+    /// None once stopped, or left to its holder ([`Session::leave`]).
+    process: Option<Process>,
     pid: Option<u32>,
     started: Instant,
     size: Size,
@@ -246,6 +315,20 @@ pub struct Session {
     ran: Option<Duration>,
     /// 报告"在工作"、画面上停着确认框，从什么时候开始。
     dialog_since: Option<Instant>,
+}
+
+/// Who runs the program.
+enum Process {
+    /// This process: it ends when Duolo does.
+    Own {
+        /// None once closed: on Windows [`Session::stop`] closes the pseudo console first (see there).
+        master: Option<Box<dyn MasterPty + Send>>,
+        child: Box<dyn Child + Send + Sync>,
+        tree: ProcessTree,
+    },
+    /// A holder, which keeps it when Duolo ends (see [`crate::holder`]).
+    #[cfg(unix)]
+    Held(crate::holder::Link),
 }
 
 impl std::fmt::Debug for Session {
@@ -261,7 +344,7 @@ impl std::fmt::Debug for Session {
 /// Opens a pseudo terminal, trying again a few times. On macOS, opening one while others open and close in the same
 /// process (tasks starting and stopping at once) now and then fails with "Unknown error: -6": the kernel's internal
 /// EREDRIVEOPEN, which asks for the open to be done again and should never reach `openpty`'s caller.
-fn open_pty(size: PtySize) -> Result<portable_pty::PtyPair> {
+pub(crate) fn open_pty(size: PtySize) -> Result<portable_pty::PtyPair> {
     retried(|| native_pty_system().openpty(size), thread::sleep).context("cannot open a pseudo terminal")
 }
 
@@ -282,103 +365,125 @@ fn retried<T>(mut attempt: impl FnMut() -> Result<T>, mut pause: impl FnMut(Dura
 impl Session {
     pub fn spawn(spec: SessionSpec) -> Result<Self> {
         let pair = open_pty(spec.size.to_pty())?;
-
-        let program = duolo_core::process::resolve(&spec.program);
-        let mut cmd = if let Some((node, script)) = duolo_core::process::npm_shim(&program) {
-            // An npm shim only runs node on the package's script: started directly, arguments with line breaks
-            // (an agent's instructions) get through, which cmd.exe cannot pass.
-            let mut cmd = CommandBuilder::new(node);
-            cmd.arg(script);
-            cmd.args(&spec.args);
-            cmd
-        } else if duolo_core::process::is_batch_file(&program) {
-            // Windows 的批处理文件（npm 装的 claude.cmd）要交给 cmd.exe。portable-pty 会按普通程序的规则给参数加引号，
-            // cmd.exe 不认，所以把整条命令放进环境变量，让 cmd 自己展开（见 process::batch_command_line）。
-            let line = duolo_core::process::batch_command_line(program.as_os_str(), &spec.args)
-                .context("arguments for a batch file cannot contain line breaks")?;
-            let mut cmd = CommandBuilder::new("cmd.exe");
-            cmd.args(["/d", "/c", "%DUOLO_LAUNCH%"]);
-            cmd.env("DUOLO_LAUNCH", line);
-            cmd
-        } else {
-            let mut cmd = CommandBuilder::new(program);
-            cmd.args(&spec.args);
-            cmd
-        };
-        cmd.cwd(&spec.cwd);
-        // 有的程序按 PWD 找项目（见 duolo_core::process::Prompted::in_dir）。
-        cmd.env("PWD", &spec.cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        // Always given: on Windows portable-pty would otherwise put the registry's PATH in place of Duolo's, losing
-        // what the one Duolo was started with has on top (a Node put first by the terminal it was started from).
-        if let Some(path) = duolo_core::process::search_path().or_else(|| std::env::var_os("PATH")) {
-            cmd.env("PATH", path);
-        }
-        // The login shell's variables read after startup (API keys, proxies); the spec's own still win.
-        let (vars, removed) = duolo_core::process::shell_env_vars();
-        for (key, value) in vars {
-            cmd.env(key, value);
-        }
-        for key in removed {
-            cmd.env_remove(key);
-        }
-        for key in &spec.env_remove {
-            cmd.env_remove(key);
-        }
-        for (key, value) in &spec.env {
-            cmd.env(key, value);
-        }
         let child = pair
             .slave
-            .spawn_command(cmd)
+            .spawn_command(spec.command()?)
             .map_err(|_| duolo_core::UserError::CommandNotFound { program: spec.program.clone() })?;
-        // 子进程已持有从端，父进程这边关闭，进程退出时读端才能收到 EOF。
+        // The child has its end; with ours closed too, reading ends when the program exits.
         drop(pair.slave);
         let pid = child.process_id();
         let tree = process_tree(child.as_ref());
-
-        let terminal = Arc::new(Mutex::new(new_parser(spec.size)));
-        let activity = Arc::new(Activity { origin: Instant::now(), last_output_ms: AtomicU64::new(0) });
-        let tap = Arc::new(Mutex::new(Tap::default()));
-        let reported = Arc::new(Mutex::new(None));
-        let working_reports = Arc::new(AtomicU64::new(0));
-        let turn_over = Arc::new(AtomicBool::new(false));
         let reader = pair.master.try_clone_reader().context("cannot read from the pseudo terminal")?;
         let writer = pair.master.take_writer().context("cannot write to the pseudo terminal")?;
         let stopping = Arc::new(AtomicBool::new(false));
         let writer = spawn_writer(writer, Arc::clone(&stopping));
-        spawn_reader(
-            reader,
-            writer.clone(),
-            Arc::clone(&terminal),
-            Arc::clone(&tap),
-            Arc::clone(&activity),
-            (Arc::clone(&reported), Arc::clone(&working_reports), Arc::clone(&turn_over)),
-            spec.on_output,
-        );
+        let process = Process::Own { master: Some(pair.master), child, tree };
+        let session = Self::with(process, writer, stopping, pid, spec.size, spec.rules);
+        spawn_reader(reader, session.output(spec.on_output));
+        Ok(session)
+    }
 
-        Ok(Self {
-            terminal,
-            reported,
-            working_reports,
-            turn_over,
+    /// The same in a holder's hands: the program goes on when Duolo ends without [`Session::stop`], for a later one to
+    /// pick up ([`Session::attach_held`]). `label` goes with it for that one.
+    #[cfg(unix)]
+    pub fn spawn_held(spec: SessionSpec, holder: &crate::holder::Holder, label: serde_json::Value) -> Result<Self> {
+        let launch = spec.launch(label)?;
+        let (stream, opened) = holder.start(launch)?;
+        Self::over(stream, &opened, spec.rules, spec.on_output)
+    }
+
+    /// Picks up a terminal a holder kept, taking it over from another app still connected to it.
+    #[cfg(unix)]
+    pub fn attach_held(kept: &crate::holder::Kept, rules: Rules, on_output: Option<OutputHook>) -> Result<Self> {
+        let (stream, opened) = kept.connect()?;
+        Self::over(stream, &opened, rules, on_output)
+    }
+
+    #[cfg(unix)]
+    fn over(
+        stream: std::os::unix::net::UnixStream,
+        opened: &crate::holder::Opened,
+        rules: Rules,
+        on_output: Option<OutputHook>,
+    ) -> Result<Self> {
+        let stopping = Arc::new(AtomicBool::new(false));
+        let writer = spawn_link_writer(stream.try_clone()?, Arc::clone(&stopping));
+        let exit = Arc::new(Mutex::new(None));
+        let link = crate::holder::Link { exit: Arc::clone(&exit) };
+        let size = Size::new(opened.rows, opened.cols);
+        let mut session = Self::with(Process::Held(link), writer, stopping, opened.pid, size, rules);
+        let age = Duration::from_millis(opened.age);
+        session.started = session.started.checked_sub(age).unwrap_or(session.started);
+        *session.reported.lock().unwrap_or_else(|p| p.into_inner()) = opened.reported;
+        session.working_reports.store(opened.working_reports, Ordering::Relaxed);
+        if opened.note["turnOver"] == true {
+            session.turn_over.store(true, Ordering::Relaxed);
+            session.reports_at_turn_over.store(opened.working_reports, Ordering::Relaxed);
+        }
+        spawn_link_reader(stream, session.output(on_output), exit);
+        Ok(session)
+    }
+
+    fn with(
+        process: Process,
+        writer: Input,
+        stopping: Arc<AtomicBool>,
+        pid: Option<u32>,
+        size: Size,
+        rules: Rules,
+    ) -> Self {
+        Self {
+            terminal: Arc::new(Mutex::new(new_parser(size, SCROLLBACK_LINES))),
+            reported: Arc::default(),
+            working_reports: Arc::default(),
+            turn_over: Arc::default(),
             reports_at_turn_over: AtomicU64::new(0),
-            tap,
-            activity,
+            tap: Arc::default(),
+            activity: Arc::new(Activity { origin: Instant::now(), last_output_ms: AtomicU64::new(0) }),
             writer,
             stopping,
-            master: Some(pair.master),
-            child: Some(child),
-            tree,
+            process: Some(process),
             pid,
             started: Instant::now(),
-            size: spec.size,
-            rules: spec.rules,
+            size,
+            rules,
             exit: None,
             ran: None,
             dialog_since: None,
-        })
+        }
+    }
+
+    /// What its reader thread keeps up to date.
+    fn output(&self, hook: Option<OutputHook>) -> Output {
+        Output {
+            writer: self.writer.clone(),
+            terminal: Arc::clone(&self.terminal),
+            tap: Arc::clone(&self.tap),
+            activity: Arc::clone(&self.activity),
+            reported: Arc::clone(&self.reported),
+            working_reports: Arc::clone(&self.working_reports),
+            turn_over: Arc::clone(&self.turn_over),
+            hook,
+        }
+    }
+
+    /// A holder has it: it goes on when Duolo ends without [`Session::stop`].
+    pub fn is_held(&self) -> bool {
+        #[cfg(unix)]
+        return matches!(self.process, Some(Process::Held(_)));
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// Lets go of it without ending it, for the next Duolo to pick up. One that isn't held ([`Session::is_held`]) ends
+    /// like any session dropped.
+    pub fn leave(mut self) {
+        #[cfg(unix)]
+        if self.is_held() {
+            self.process = None;
+            self.writer.hang_up();
+        }
+        drop(self);
     }
 
     /// 把字节原样写给 Agent，例如按键编码。马上返回，Agent 暂时不读也不会卡住调用方。
@@ -412,8 +517,17 @@ impl Session {
         if size == self.size {
             return Ok(());
         }
-        if let Some(master) = &self.master {
-            master.resize(size.to_pty()).context("cannot resize the pseudo terminal")?;
+        match &self.process {
+            Some(Process::Own { master: Some(master), .. }) => {
+                master.resize(size.to_pty()).context("cannot resize the pseudo terminal")?;
+            }
+            #[cfg(unix)]
+            Some(Process::Held(_)) => {
+                let to = crate::holder::Resize { rows: size.rows, cols: size.cols };
+                let frame = crate::holder::json_frame(crate::holder::RESIZE, &to)?;
+                self.writer.frame(frame).context("the agent has exited")?;
+            }
+            _ => {}
         }
         let (rows, cols) = size.dims();
         self.screen().set_size(rows, cols);
@@ -519,10 +633,16 @@ impl Session {
     /// 检查进程是否已退出，退出后结果会被缓存。
     pub fn poll_exit(&mut self) -> Option<Exit> {
         if self.exit.is_none() {
-            if let Some(Ok(Some(status))) = self.child.as_mut().map(|c| c.try_wait()) {
-                self.exit = Some(Exit { code: status.exit_code(), success: status.success() });
-                self.ran = Some(self.started.elapsed());
-            }
+            self.exit = match &mut self.process {
+                Some(Process::Own { child, .. }) => match child.try_wait() {
+                    Ok(Some(status)) => Some(Exit { code: status.exit_code(), success: status.success() }),
+                    _ => None,
+                },
+                #[cfg(unix)]
+                Some(Process::Held(link)) => link.exit(),
+                None => None,
+            };
+            self.ran = self.exit.map(|_| self.started.elapsed());
         }
         self.exit
     }
@@ -558,6 +678,14 @@ impl Session {
             self.reports_at_turn_over.store(reports, Ordering::Relaxed);
         } else if was_over && self.reports_at_turn_over.load(Ordering::Relaxed) == reports {
             self.working_reports.fetch_add(1, Ordering::Relaxed);
+        }
+        // The next Duolo doesn't hear it from the hooks again.
+        #[cfg(unix)]
+        if over != was_over && self.is_held() {
+            let note = serde_json::json!({ "turnOver": over });
+            if let Ok(frame) = crate::holder::json_frame(crate::holder::NOTE, &note) {
+                let _ = self.writer.frame(frame);
+            }
         }
     }
 
@@ -608,7 +736,11 @@ impl Session {
     pub fn runs_a_job(&self) -> bool {
         #[cfg(unix)]
         {
-            let front = self.master.as_ref().and_then(|master| master.process_group_leader());
+            let front = match &self.process {
+                Some(Process::Own { master, .. }) => master.as_ref().and_then(|master| master.process_group_leader()),
+                Some(Process::Held(_)) => self.pid.and_then(duolo_core::proctree::foreground_group),
+                None => None,
+            };
             let shell = self.pid.and_then(|pid| i32::try_from(pid).ok());
             matches!((front, shell), (Some(front), Some(shell)) if front > 0 && front != shell)
         }
@@ -631,20 +763,12 @@ impl Session {
         !blank && (bracketed || self.started.elapsed() >= PLAIN_READY_AFTER)
     }
 
-    /// 结束 Agent 和它启动的所有进程，等它们真的消失。会等一会儿，不要拿着锁调用。
+    /// Ends the agent and everything it started, and waits until they are gone. Takes a moment: not under a lock.
     pub fn stop(&mut self) {
-        let Some(mut child) = self.child.take() else { return };
+        let Some(process) = self.process.take() else { return };
         self.stopping.store(true, Ordering::Relaxed);
-        let members = self.tree.members();
-        // Windows has no SIGHUP to send (`ProcessTree::hang_up` does nothing there). Closing the pseudo console is its
-        // hang-up: what runs in it gets CTRL_CLOSE_EVENT (Node takes it as SIGHUP) and can save and quit on its own
-        // before the tree is killed, instead of leaving half a turn or a `.git/index.lock` behind.
-        #[cfg(windows)]
-        drop(self.master.take());
-        stop_process(child.as_mut(), &self.tree, members, self.exit.is_some());
-        if let Ok(Some(status)) = child.try_wait() {
-            self.exit.get_or_insert(Exit { code: status.exit_code(), success: status.success() });
-        }
+        let exited = self.exit.is_some();
+        self.exit = self.exit.or(process.stop(&self.writer, exited));
     }
 
     fn lock(&self) -> MutexGuard<'_, Terminal> {
@@ -663,10 +787,39 @@ impl Drop for Session {
         if self.poll_exit().is_some() {
             return;
         }
-        let Some(mut child) = self.child.take() else { return };
+        let Some(process) = self.process.take() else { return };
         self.stopping.store(true, Ordering::Relaxed);
-        let tree = std::mem::replace(&mut self.tree, ProcessTree::empty());
-        thread::spawn(move || stop_process(child.as_mut(), &tree, tree.members(), false));
+        let writer = self.writer.clone();
+        thread::spawn(move || process.stop(&writer, false));
+    }
+}
+
+impl Process {
+    /// Ends it, how it `exited` if it has not yet.
+    fn stop(self, writer: &Input, exited: bool) -> Option<Exit> {
+        match self {
+            Self::Own { master, mut child, tree } => {
+                let members = tree.members();
+                // Windows has no SIGHUP to send (`ProcessTree::hang_up` does nothing there). Closing the pseudo console
+                // is its hang-up: what runs in it gets CTRL_CLOSE_EVENT (Node takes it as SIGHUP) and can save and quit
+                // on its own before the tree is killed, instead of leaving half a turn or a `.git/index.lock` behind.
+                #[cfg(windows)]
+                drop(master);
+                stop_process(child.as_mut(), &tree, members, exited);
+                #[cfg(not(windows))]
+                drop(master);
+                let status = child.try_wait().ok().flatten()?;
+                Some(Exit { code: status.exit_code(), success: status.success() })
+            }
+            #[cfg(unix)]
+            Self::Held(link) => {
+                let _ = writer.frame(crate::holder::frame(crate::holder::STOP, &[]));
+                // The holder ends it as above. Should it hang, the app doesn't.
+                let exit = link.wait_exit(GRACE + 2 * STOP_TIMEOUT);
+                writer.hang_up();
+                exit
+            }
+        }
     }
 }
 
@@ -696,12 +849,12 @@ fn wait_exit(child: &mut (dyn Child + Send + Sync), timeout: Duration) -> bool {
 }
 
 #[cfg(unix)]
-fn process_tree(child: &(dyn Child + Send + Sync)) -> ProcessTree {
+pub(crate) fn process_tree(child: &(dyn Child + Send + Sync)) -> ProcessTree {
     child.process_id().map_or_else(ProcessTree::empty, ProcessTree::of_pid)
 }
 
 #[cfg(windows)]
-fn process_tree(child: &(dyn Child + Send + Sync)) -> ProcessTree {
+pub(crate) fn process_tree(child: &(dyn Child + Send + Sync)) -> ProcessTree {
     child.as_raw_handle().map_or_else(ProcessTree::empty, ProcessTree::of_handle)
 }
 
@@ -717,30 +870,91 @@ struct Input {
     unwritten: Arc<AtomicU64>,
     /// The writer thread has stopped: bytes still counted in `unwritten` will never be written.
     closed: Arc<AtomicBool>,
+    /// The writer thread writes to a holder, in frames.
+    #[cfg(unix)]
+    framed: bool,
 }
 
 impl Input {
     fn send(&self, bytes: Vec<u8>) -> std::result::Result<(), mpsc::SendError<Vec<u8>>> {
         self.unwritten.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        #[cfg(unix)]
+        if self.framed {
+            return self.sender.send(crate::holder::frame(crate::holder::INPUT, &bytes));
+        }
         self.sender.send(bytes)
     }
+
+    /// Something else for the holder, after what was sent before.
+    #[cfg(unix)]
+    fn frame(&self, frame: Vec<u8>) -> std::result::Result<(), mpsc::SendError<Vec<u8>>> {
+        self.sender.send(frame)
+    }
+
+    /// Ends the connection to the holder, once it has what was sent before. Waits for that, but not for a holder that
+    /// hangs.
+    #[cfg(unix)]
+    fn hang_up(&self) {
+        if self.sender.send(Vec::new()).is_err() {
+            return;
+        }
+        let deadline = Instant::now() + HANG_UP_WITHIN;
+        while !self.closed.load(Ordering::Relaxed) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Marks the writer closed however its thread ends.
+struct Closed(Arc<AtomicBool>);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Writes frames to a holder. What the program took of them the holder says (see [`spawn_link_reader`]).
+#[cfg(unix)]
+fn spawn_link_writer(mut stream: std::os::unix::net::UnixStream, stopping: Arc<AtomicBool>) -> Input {
+    let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+    let closed = Arc::new(AtomicBool::new(false));
+    let input = Input { sender, unwritten: Arc::default(), closed: Arc::clone(&closed), framed: true };
+    thread::Builder::new()
+        .name("duolo-pty-writer".into())
+        .spawn(move || {
+            let _closed = Closed(closed);
+            for frame in receiver {
+                // See `Input::hang_up`.
+                if frame.is_empty() {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                // Nothing more for the program, but the word to stop it.
+                let dropped = stopping.load(Ordering::Relaxed) && frame.first() == Some(&crate::holder::INPUT);
+                if !dropped && stream.write_all(&frame).is_err() {
+                    return;
+                }
+            }
+        })
+        .expect("cannot spawn writer thread");
+    input
 }
 
 fn spawn_writer(mut writer: Box<dyn Write + Send>, stopping: Arc<AtomicBool>) -> Input {
     let (sender, receiver) = mpsc::channel::<Vec<u8>>();
     let unwritten = Arc::new(AtomicU64::new(0));
     let closed = Arc::new(AtomicBool::new(false));
-    let input = Input { sender, unwritten: Arc::clone(&unwritten), closed: Arc::clone(&closed) };
+    let input = Input {
+        sender,
+        unwritten: Arc::clone(&unwritten),
+        closed: Arc::clone(&closed),
+        #[cfg(unix)]
+        framed: false,
+    };
     thread::Builder::new()
         .name("duolo-pty-writer".into())
         .spawn(move || {
-            /// Marks the writer closed however the thread ends.
-            struct Closed(Arc<AtomicBool>);
-            impl Drop for Closed {
-                fn drop(&mut self) {
-                    self.0.store(true, Ordering::Relaxed);
-                }
-            }
             let _closed = Closed(closed);
             for bytes in receiver {
                 for chunk in bytes.chunks(WRITE_CHUNK) {
@@ -774,21 +988,101 @@ impl std::ops::DerefMut for ScreenGuard<'_> {
     }
 }
 
-fn spawn_reader(
-    mut reader: Box<dyn Read + Send>,
+/// What a session's reader thread keeps up to date.
+struct Output {
     writer: Input,
     terminal: Arc<Mutex<Terminal>>,
     tap: Arc<Mutex<Tap>>,
     activity: Arc<Activity>,
-    (reported, working_reports, turn_over): (Arc<Mutex<Option<Reported>>>, Arc<AtomicU64>, Arc<AtomicBool>),
-    on_output: Option<OutputHook>,
-) {
+    reported: Arc<Mutex<Option<Reported>>>,
+    working_reports: Arc<AtomicU64>,
+    turn_over: Arc<AtomicBool>,
+    hook: Option<OutputHook>,
+}
+
+impl Output {
+    fn report(&self, state: Option<Reported>) {
+        if state == Some(Reported::Working) {
+            self.working_reports.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut reported = self.reported.lock().unwrap_or_else(|p| p.into_inner());
+        *reported = state;
+        // Its own word that the work ended: what it reports next is another turn.
+        if state != Some(Reported::Working) {
+            self.turn_over.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Shows what was printed, in the parser and to whoever watches.
+    fn show(&self, bytes: &[u8]) {
+        let mut parser = self.terminal.lock().unwrap_or_else(|p| p.into_inner());
+        process_or_reset(&mut parser, bytes, SCROLLBACK_LINES);
+        self.tap.lock().unwrap_or_else(|p| p.into_inner()).push(bytes);
+    }
+
+    fn news(&self) {
+        self.activity.touch();
+        if let Some(hook) = &self.hook {
+            hook();
+        }
+    }
+}
+
+/// Reads what a holder says of a terminal: what the program printed, how far it took what was written to it, and how
+/// it ended. A connection that ends without that lost its holder, and the program with it.
+#[cfg(unix)]
+fn spawn_link_reader(mut stream: std::os::unix::net::UnixStream, output: Output, exit: Arc<Mutex<Option<Exit>>>) {
+    use crate::holder::{receive, Ended, EXIT, OUTPUT, PAST, WRITTEN};
+    thread::Builder::new()
+        .name("duolo-pty-reader".into())
+        .spawn(move || {
+            let mut status = Scanner::default();
+            let mut ended = None;
+            while let Ok((kind, body)) = receive(&mut stream) {
+                match kind {
+                    // Its reports are old, and what it asked was answered.
+                    PAST => {
+                        output.show(&body);
+                        if let Some(hook) = &output.hook {
+                            hook();
+                        }
+                    }
+                    OUTPUT => {
+                        for message in status.scan(&body) {
+                            // The holder answers a query.
+                            if let Message::Report(state) = message {
+                                output.report(state);
+                            }
+                        }
+                        output.show(&body);
+                        output.news();
+                    }
+                    WRITTEN => {
+                        let count = body.try_into().map(u32::from_be_bytes).unwrap_or(0);
+                        output.writer.unwritten.fetch_sub(u64::from(count), Ordering::Relaxed);
+                    }
+                    EXIT => {
+                        ended = serde_json::from_slice::<Ended>(&body).ok().map(Exit::from);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            output.writer.closed.store(true, Ordering::Relaxed);
+            *exit.lock().unwrap_or_else(|p| p.into_inner()) = Some(ended.unwrap_or(Exit { code: 1, success: false }));
+            output.news();
+        })
+        .expect("cannot spawn reader thread");
+}
+
+fn spawn_reader(mut reader: Box<dyn Read + Send>, output: Output) {
     thread::Builder::new()
         .name("duolo-pty-reader".into())
         .spawn(move || {
             let mut buf = [0u8; 16 * 1024];
-            // Windows 的伪终端（ConPTY）一启动先问光标在哪，得到回答之前什么都不输出。没有界面订阅的任务没人回答，
-            // 所以由我们回答，也不再交给界面，免得它又回答一次、变成发给 Agent 的输入。
+            // Windows' pseudo console first asks where the cursor is, and prints nothing until told. A task no UI is
+            // subscribed to has nobody to answer, so it is answered here, and not passed on: the UI would answer
+            // again, as input for the agent.
             let mut asks_cursor = cfg!(windows);
             let mut status = Scanner::default();
             loop {
@@ -799,46 +1093,28 @@ fn spawn_reader(
                         if asks_cursor {
                             if let Some(rest) = without_cursor_query(&bytes) {
                                 asks_cursor = false;
-                                let _ = writer.send(b"\x1b[1;1R".to_vec());
+                                let _ = output.writer.send(b"\x1b[1;1R".to_vec());
                                 bytes = std::borrow::Cow::Owned(rest);
                             }
                         }
                         for message in status.scan(&bytes) {
                             match message {
-                                // 回答了它才会报告；界面上的终端不认识这个询问，不会再答一次。
+                                // It only reports once this is answered; the UI's terminal doesn't know the question,
+                                // so it isn't answered twice.
                                 Message::Query => {
-                                    let _ = writer.send(QUERY_REPLY.to_vec());
+                                    let _ = output.writer.send(QUERY_REPLY.to_vec());
                                 }
-                                Message::Report(state) => {
-                                    if state == Some(Reported::Working) {
-                                        working_reports.fetch_add(1, Ordering::Relaxed);
-                                    }
-                                    let mut reported = reported.lock().unwrap_or_else(|p| p.into_inner());
-                                    *reported = state;
-                                    // Its own word that the work ended: what it reports next is another turn.
-                                    if state != Some(Reported::Working) {
-                                        turn_over.store(false, Ordering::Relaxed);
-                                    }
-                                }
+                                Message::Report(state) => output.report(state),
                             }
                         }
-                        let mut parser = terminal.lock().unwrap_or_else(|p| p.into_inner());
-                        process_or_reset(&mut parser, &bytes);
-                        tap.lock().unwrap_or_else(|p| p.into_inner()).push(&bytes);
-                        drop(parser);
-                        activity.touch();
-                        if let Some(hook) = &on_output {
-                            hook();
-                        }
+                        output.show(&bytes);
+                        output.news();
                     }
                 }
             }
             // The end of its output is news too: it may take a moment to be reaped, so whoever watches looks again
             // soon (as after output) rather than at an idle pace.
-            activity.touch();
-            if let Some(hook) = &on_output {
-                hook();
-            }
+            output.news();
         })
         .expect("cannot spawn reader thread");
 }
@@ -850,21 +1126,21 @@ fn without_cursor_query(bytes: &[u8]) -> Option<Vec<u8>> {
     Some([&bytes[..at], &bytes[at + QUERY.len()..]].concat())
 }
 
-/// 新的 VT 解析器。
-fn new_parser(size: Size) -> Terminal {
+/// A terminal parser keeping `scrollback` lines above the screen.
+pub(crate) fn new_parser(size: Size, scrollback: usize) -> Terminal {
     let (rows, cols) = size.dims();
-    vt100::Parser::new_with_callbacks(rows, cols, SCROLLBACK_LINES, Title::default())
+    vt100::Parser::new_with_callbacks(rows, cols, scrollback, Title::default())
 }
 
-/// 把一段输出交给解析器。解析器 panic 时换一个同样大小的空白解析器接着用：
-/// 读线程不能死，它一死就没人读 Agent 的输出，Agent 写满缓冲区后会一直卡住。
-/// 这一段输出和之前的画面会丢掉，Agent 下次重绘时画面就回来了。
-fn process_or_reset(parser: &mut Terminal, bytes: &[u8]) {
+/// Feeds output to the parser. One that panics is replaced by an empty one of the same size: the thread reading the
+/// agent's output mustn't die, or the agent would wait forever once the buffer is full. The screen so far is lost until
+/// the agent draws it again.
+pub(crate) fn process_or_reset(parser: &mut Terminal, bytes: &[u8], scrollback: usize) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(bytes)));
     if result.is_err() {
         let (rows, cols) = parser.screen().size();
         eprintln!("duolo-pty: terminal parser panicked at {rows}x{cols}; screen reset");
-        *parser = new_parser(Size::new(rows.get(), cols.get()));
+        *parser = new_parser(Size::new(rows.get(), cols.get()), scrollback);
     }
 }
 
@@ -1034,12 +1310,12 @@ mod tests {
     /// Fed to an empty terminal of its size, a mirror shows the same screen and keeps the scrollback above it.
     #[test]
     fn a_mirror_redraws_the_screen_with_its_scrollback() {
-        let mut parser = new_parser(Size::new(4, 20));
+        let mut parser = new_parser(Size::new(4, 20), SCROLLBACK_LINES);
         let lines: String = (1..=10).map(|n| format!("\x1b[31mline {n}\x1b[m\r\n")).collect();
         parser.process(format!("{lines}> typed").as_bytes());
         let mirror = Mirror::latest(&mut parser);
         assert_eq!(mirror.size, Size::new(4, 20));
-        let mut copy = new_parser(mirror.size);
+        let mut copy = new_parser(mirror.size, SCROLLBACK_LINES);
         copy.process(&mirror.bytes);
         assert_eq!(copy.screen().contents(), parser.screen().contents());
         assert_eq!(copy.screen().cursor_position(), parser.screen().cursor_position());
@@ -1051,22 +1327,22 @@ mod tests {
     /// Looking back on the desktop doesn't change what a mirror shows, nor where the desktop looks.
     #[test]
     fn a_mirror_shows_the_latest_screen_while_the_desktop_looks_back() {
-        let mut parser = new_parser(Size::new(3, 20));
+        let mut parser = new_parser(Size::new(3, 20), SCROLLBACK_LINES);
         parser.process((1..=9).map(|n| format!("line {n}\r\n")).collect::<String>().as_bytes());
         parser.screen_mut().set_scrollback(4);
         let mirror = Mirror::latest(&mut parser);
         assert_eq!(parser.screen().scrollback(), 4);
-        let mut copy = new_parser(mirror.size);
+        let mut copy = new_parser(mirror.size, SCROLLBACK_LINES);
         copy.process(&mirror.bytes);
         assert!(copy.screen().contents().starts_with("line 8\nline 9"));
     }
 
     #[test]
     fn a_mirror_of_a_full_screen_program_switches_to_its_screen() {
-        let mut parser = new_parser(Size::new(3, 20));
+        let mut parser = new_parser(Size::new(3, 20), SCROLLBACK_LINES);
         parser.process(b"before\r\n\x1b[?1049hmenu");
         let mirror = Mirror::latest(&mut parser);
-        let mut copy = new_parser(mirror.size);
+        let mut copy = new_parser(mirror.size, SCROLLBACK_LINES);
         copy.process(&mirror.bytes);
         assert!(copy.screen().alternate_screen());
         assert_eq!(copy.screen().contents(), "menu");
