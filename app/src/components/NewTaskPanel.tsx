@@ -35,6 +35,7 @@ import {
   api,
   type AgentAccount,
   type Check as EnvCheck,
+  type DirectBranch,
   type IssueDraft,
   type NewTaskOptions,
   type Permission,
@@ -87,11 +88,8 @@ interface Props {
   defaults: AgentChoice | null;
   /** 重新检查环境（用户可能刚装好 Agent）。 */
   onRefreshEnv(): void;
-  /**
-   * Resolves to whether the task was created (a failure is reported by the caller). `keepOpen`: the panel stays for
-   * another task ("Create another").
-   */
-  onCreate(project: string, prompt: string, opts: NewTaskOptions, keepOpen: boolean): Promise<boolean>;
+  /** Resolves to whether the task was created (a failure is reported by the caller). */
+  onCreate(project: string, prompt: string, opts: NewTaskOptions): Promise<boolean>;
   /** Opens Add project. */
   onAddProject(): void;
   onError(err: unknown): void;
@@ -128,9 +126,9 @@ function rememberModel(key: string, model: ModelChoice | null) {
 
 /**
  * `scope`: the repositories the task changes; `manage`: adding them to the project; `base:<path>`: the branch one of
- * them starts from.
+ * them starts from, back to the repositories once picked; `branch`: the same for the task's only repository, from its row.
  */
-type Menu = "project" | "scope" | "manage" | "writer" | "issue" | `base:${string}` | null;
+type Menu = "project" | "scope" | "branch" | "manage" | "writer" | "issue" | `base:${string}` | null;
 
 
 /**
@@ -168,10 +166,8 @@ export function NewTaskPanel(props: Props) {
     setPrompt((had) => (had.trim() ? `${had}\n${seed.text}` : seed.text));
   }, [props.seed]);
   const [creating, setCreating] = useState(false);
-  // "Create another": the panel stays while the task is made, for the next one.
-  const [again, setAgain] = useState(false);
   const [more, setMore] = useState(false);
-  const visible = (props.visible ?? true) && !(creating && !again);
+  const visible = (props.visible ?? true) && !creating;
   // New tasks without a worktree of their own (Settings → General): there is no repository or branch to pick.
   const [worktreeOn, setWorktreeOn] = useState<boolean | null>(null);
   useEffect(() => {
@@ -226,7 +222,13 @@ export function NewTaskPanel(props: Props) {
   // The branch each repository starts from, chosen here; unchosen, the project's default for it (applied by the
   // engine, shown here), else the one checked out in it. Kept by repository, so reordering them keeps each one's.
   const [chosenBases, setBases] = useState<Record<string, string>>({});
-  useEffect(() => setBases({}), [project]);
+  // The repository to work right on that branch of, instead of making one from it. For a task of only that one.
+  const [directRepo, setDirectRepo] = useState<string | null>(null);
+  useEffect(() => {
+    setBases({});
+    setDirectRepo(null);
+  }, [project]);
+  const direct = chosen.length === 1 && directRepo === repo;
   const bases: Record<string, string> = {
     ...Object.fromEntries((repos ?? []).filter((r) => r.base).map((r) => [r.path, r.base!])),
     ...chosenBases,
@@ -299,8 +301,8 @@ export function NewTaskPanel(props: Props) {
       if (request === issueRequest.current) setLoadingIssue(false);
     }
   };
-  // A quick task has no branch to name.
-  const branch = useBranchName(prompt, issue !== null || quick || !namingEnabled || worktreeOn === false, visible);
+  // A quick task has no branch to name, nor has one that works on a branch already there.
+  const branch = useBranchName(prompt, issue !== null || quick || direct || !namingEnabled || worktreeOn === false, visible);
 
   const draft = (project: string): NewTaskDraft => ({
     project,
@@ -477,14 +479,14 @@ export function NewTaskPanel(props: Props) {
         props.onError(err);
         return;
       }
-      const keepOpen = again;
       created = await onCreate(target, prompt.trim(), {
         repo: quick ? null : repo,
         repos: extra,
         bases: Object.fromEntries(extra.filter((p) => chosenBases[p]).map((p) => [p, chosenBases[p]])),
         dir: quick ? dir : null,
         base: repo ? chosenBases[repo] ?? null : null,
-        branch: branch.value,
+        branch: direct ? null : branch.value,
+        onBase: direct,
         ...choice,
         surface: chosen,
         issue: issuesEnabled ? issue?.issue ?? null : null,
@@ -495,18 +497,10 @@ export function NewTaskPanel(props: Props) {
         model: picksModel ? model?.id ?? null : null,
         // Taken off the draft: the panel closing doesn't delete them.
         images,
-      }, keepOpen);
+      });
       if (created) {
         rememberChoice(choice);
         if (picksModel && modelKey && picked !== undefined) rememberModel(modelKey, model);
-        if (keepOpen) {
-          // Ready for the next task: the request and its issue go, where and who stay.
-          filled.current = null;
-          savedIssue.current = null;
-          setIssue(null);
-          setPrompt("");
-          branch.set("");
-        }
       }
     } finally {
       if (!created) {
@@ -589,9 +583,9 @@ export function NewTaskPanel(props: Props) {
   );
   const baseSlot = (
     <button
-      className={`chip mono ${open === "scope" ? "is-open" : ""}`}
-      title={t("newTask.baseBranch")}
-      onClick={() => toggle("scope")}
+      className={`chip mono base-chip ${open === "branch" ? "is-open" : ""}`}
+      title={t(direct ? "newTask.branchToWorkOn" : "newTask.baseBranch")}
+      onClick={() => toggle("branch")}
     >
       <GitBranch size={12} strokeWidth={1.75} />
       {repo && <BranchName repo={repo} project={project!} base={base} />}
@@ -599,6 +593,46 @@ export function NewTaskPanel(props: Props) {
     </button>
   );
   const branchSlot = <BranchField branch={branch} namingEnabled={namingEnabled} auto={autoBranch} slot="where" />;
+  // Whether the task gets a new branch or works right on the one picked: chosen where the branch is.
+  const branchMode = chosen.length === 1 && (
+    <div className="segmented branch-mode" role="group">
+      <button className={direct ? "" : "is-on"} aria-pressed={!direct} onClick={() => setDirectRepo(null)}>
+        {t("newTask.newBranch")}
+      </button>
+      <button
+        className={direct ? "is-on" : ""}
+        aria-pressed={direct}
+        title={t("newTask.workDirectlyHint")}
+        onClick={() => setDirectRepo(repo)}
+      >
+        {t("newTask.workDirectly")}
+      </button>
+    </div>
+  );
+  const baseMenu = (path: string, done: () => void) => project && (
+    <RepoBranchMenu
+      repo={path}
+      project={project}
+      title={direct ? t("newTask.branchToWorkOn") : undefined}
+      mode={branchMode}
+      selected={bases[path] ?? null}
+      onPick={(b) => {
+        setBases((had) => ({ ...had, [path]: b }));
+        done();
+      }}
+      onClose={() => setOpen(null)}
+    />
+  );
+  // The branch it starts from (with several repositories, shown where they are) and the new one, or the one it works
+  // right on.
+  const branchRow = (withBase: boolean) => (
+    <>
+      {(withBase || direct) && baseSlot}
+      {withBase && !direct && <span className="dim field-arrow">→</span>}
+      {!direct && branchSlot}
+      {open === "branch" && repo && baseMenu(repo, refocus)}
+    </>
+  );
   const folderSlot = (
     <>
       <button
@@ -639,6 +673,7 @@ export function NewTaskPanel(props: Props) {
           branch={branch}
           namingEnabled={namingEnabled}
           autoBranch={autoBranch}
+          direct={direct}
           onToggle={toggleRepo}
           onOrder={choose}
           onBase={(path) => setOpen(`base:${path}`)}
@@ -646,21 +681,7 @@ export function NewTaskPanel(props: Props) {
           onClose={() => setOpen(null)}
         />
       )}
-      {open?.startsWith("base:") && project && (() => {
-        const path = open.slice("base:".length);
-        return (
-          <RepoBranchMenu
-            repo={path}
-            project={project}
-            selected={bases[path] ?? null}
-            onPick={(b) => {
-              setBases((had) => ({ ...had, [path]: b }));
-              setOpen("scope");
-            }}
-            onClose={() => setOpen(null)}
-          />
-        );
-      })()}
+      {open?.startsWith("base:") && baseMenu(open.slice("base:".length), () => setOpen("scope"))}
     </>
   );
   // Not in a row: adding or taking off a repository changes which rows there are, and it would open again from the start.
@@ -697,17 +718,10 @@ export function NewTaskPanel(props: Props) {
       : !repos
       ? []
       : repos.length === 0
-        ? [[t("newTask.fieldGit"), <>{setupSlot}{scopeMenus}</>]]
+        ? [[t("newTask.fieldGit"), setupSlot]]
         : repos.length === 1
-          ? [[t("newTask.fieldBranch"), (
-            <>
-              {baseSlot}
-              <span className="dim field-arrow">→</span>
-              {branchSlot}
-              {scopeMenus}
-            </>
-          )]]
-          : [[t("newTask.fieldRepos"), <>{reposSlot}{scopeMenus}</>], [t("newTask.fieldBranch"), branchSlot]];
+          ? [[t("newTask.fieldBranch"), branchRow(true)]]
+          : [[t("newTask.fieldRepos"), <>{reposSlot}{scopeMenus}</>], [t("newTask.fieldBranch"), branchRow(false)]];
 
   // Who: the agent and its model; the rest folded under the settings at the row's end, summed up there.
   const showSurface = chatCapable && !chatOnly;
@@ -823,6 +837,9 @@ export function NewTaskPanel(props: Props) {
               {value}
             </Field>
           ))}
+          {direct && !quick && worktreeOn !== false && repo && project && (
+            <DirectNote repo={repo} project={project} branch={base} />
+          )}
           <Field label={t("newTask.fieldAgent")}>
             <AgentPicker
               agents={agents}
@@ -971,10 +988,6 @@ export function NewTaskPanel(props: Props) {
             </div>
           )}
           <span className="grow" />
-          <button className="again-toggle" role="switch" aria-checked={again} title={t("newTask.againHint")} onClick={() => setAgain(!again)}>
-            <span className={`switch ${again ? "is-on" : ""}`} />
-            {t("newTask.again")}
-          </button>
           <button
             className="send-btn"
             title={prompt.trim() ? t("newTask.start") : t("newTask.startBlank")}
@@ -1139,6 +1152,34 @@ function useBranchName(prompt: string, fixed: boolean, visible: boolean): Branch
   };
 }
 
+/**
+ * What working right on `branch` (null: the one checked out) means: in a folder of its own, or, checked out in the
+ * repository's folder, there and without the changes; one checked out elsewhere can't be worked on.
+ */
+function DirectNote({ repo, project, branch }: { repo: string; project: string; branch: string | null }) {
+  const t = useT();
+  const [found, setFound] = useState<DirectBranch | null>(null);
+  useEffect(() => {
+    let live = true;
+    setFound(null);
+    api.directBranch(repo, project, branch).then((b) => live && setFound(b), () => {});
+    return () => {
+      live = false;
+    };
+  }, [repo, project, branch]);
+  if (!found) return <div className="branch-note">…</div>;
+  const { name, here, folder } = found;
+  return (
+    <div className={`branch-note ${!name || folder ? "is-warning" : ""}`}>
+      {!name
+        ? t("newTask.directNoBranch")
+        : folder
+          ? t("newTask.directInUse", { branch: name, path: folder })
+          : t(here ? "newTask.directHere" : "newTask.directNote", { branch: name })}
+    </div>
+  );
+}
+
 /** The new branch's name: the AI's (animated while it names it); a click lets the user change it. */
 function BranchField({ branch, auto, namingEnabled, slot }: {
   branch: BranchNameState;
@@ -1283,6 +1324,7 @@ function ScopeMenu({
   branch,
   namingEnabled,
   autoBranch,
+  direct,
   onToggle,
   onOrder,
   onBase,
@@ -1298,6 +1340,8 @@ function ScopeMenu({
   branch: BranchNameState;
   namingEnabled: boolean;
   autoBranch: string | null;
+  /** The task works right on the branch picked: there is no new one to name. */
+  direct: boolean;
   onToggle(path: string): void;
   onOrder(paths: string[]): void;
   /** Opens the menu of the branch `path` starts from. */
@@ -1418,10 +1462,14 @@ function ScopeMenu({
           {/* Dropped after the last chosen one. */}
           {dragging && dragging.before === null && <div className="scope-drop-end" />}
         </div>
-        <div className="menu-title">{t("newTask.taskBranch")}</div>
-        <div className="scope-branch">
-          <BranchField branch={branch} namingEnabled={namingEnabled} auto={autoBranch} slot="scope" />
-        </div>
+        {!direct && (
+          <>
+            <div className="menu-title">{t("newTask.taskBranch")}</div>
+            <div className="scope-branch">
+              <BranchField branch={branch} namingEnabled={namingEnabled} auto={autoBranch} slot="scope" />
+            </div>
+          </>
+        )}
         {chosen.length > 1 && (
           <div className="menu-hint">{t("newTask.scopeResult", { repos: listOf(locale, names) })}</div>
         )}

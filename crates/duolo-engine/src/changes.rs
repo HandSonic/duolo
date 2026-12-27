@@ -38,6 +38,15 @@ fn task_place(engine: &Mutex<Engine>, id: TaskId) -> Result<(PathBuf, String)> {
     Ok((task.worktree.clone(), task.base.clone()))
 }
 
+/// Fails for a task that works right on a branch with no other to go into (`Task::base_is_commit`): a pull request
+/// would push its commits straight to the remote's default branch.
+fn check_merge_target(engine: &Mutex<Engine>, id: TaskId) -> Result<()> {
+    match lock(engine).state().task(id).filter(|t| t.base_is_commit()) {
+        Some(task) => Err(UserError::NoMergeTarget { name: task.branch.clone() }.into()),
+        None => Ok(()),
+    }
+}
+
 /// The local branches the task can be based on: its repository's, other than its own.
 pub fn task_branches(engine: &Mutex<Engine>, id: TaskId) -> Result<Vec<String>> {
     let (worktree, _) = task_place(engine, id)?;
@@ -415,6 +424,9 @@ pub fn merge_task(
 ) -> Result<MergeResult> {
     let checkouts = task_checkouts(engine, id)?;
     let into = into.map(str::trim).filter(|b| !b.is_empty());
+    if into.is_none() {
+        check_merge_target(engine, id)?;
+    }
     if let [(None, worktree, base)] = checkouts.as_slice() {
         let target = match into {
             Some(into) => {
@@ -565,6 +577,7 @@ pub fn push_merge(engine: &Mutex<Engine>, id: TaskId, into: Option<&str>) -> Res
 /// local git only, without the lock. A multi-repo task's repositories together: anything to merge or commit in any,
 /// their conflicts (a companion's under its name), and a remote only when every one has one.
 pub fn merge_check(engine: &Mutex<Engine>, id: TaskId) -> Result<(String, MergeCheck)> {
+    check_merge_target(engine, id)?;
     let checkouts = task_checkouts(engine, id)?;
     let mut all = MergeCheck { ahead: false, uncommitted: false, conflicts: Vec::new(), has_remote: true };
     for (name, worktree, base) in &checkouts {
@@ -582,6 +595,7 @@ pub fn merge_check(engine: &Mutex<Engine>, id: TaskId) -> Result<(String, MergeC
 
 /// PR 能合并到远程的哪些分支、默认哪个（要问远程，几秒）。
 pub fn pr_target(engine: &Mutex<Engine>, id: TaskId) -> Result<PrTarget> {
+    check_merge_target(engine, id)?;
     let (worktree, base) = task_place(engine, id)?;
     duolo_git::pr_target(&worktree, &base)
 }
@@ -637,6 +651,7 @@ pub fn pull_request(
     base: Option<&str>,
     draft: bool,
 ) -> Result<Vec<PullRequest>> {
+    check_merge_target(engine, id)?;
     let checkouts = task_checkouts(engine, id)?;
     if let [(None, worktree, task_base)] = checkouts.as_slice() {
         let base = match base {

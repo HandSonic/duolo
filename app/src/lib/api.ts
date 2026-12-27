@@ -213,6 +213,8 @@ export interface Task {
   permission: Permission | null;
   /** 直接在项目文件夹里运行（没有用 git）：没有分支，看改动、审阅、合并、分出新任务都用不了。 */
   inPlace: boolean;
+  /** It works right on a branch that was there before it; absent from an older host. */
+  existingBranch?: boolean;
   /** How many resources of each plugin the task may use (plugin id → count), for the toolbar's `task.grants`. */
   grants: Record<string, number>;
   /** 最近一次记下的改动统计（不现跑 git）；还没改过时为 null。 */
@@ -1553,6 +1555,16 @@ export interface BaseBranch {
   remote: boolean;
 }
 
+/** What a new task working right on a branch would work on, as `commands.rs` `DirectBranchView` says it. */
+export interface DirectBranch {
+  /** The local branch; null when what was picked can't be worked on directly. */
+  name: string | null;
+  /** Checked out in the repository's own folder: the task runs there. */
+  here: boolean;
+  /** The other folder that has it checked out: a task can't work on it meanwhile. */
+  folder: string | null;
+}
+
 /** One of a multi-repo task's repositories. */
 export interface Checkout {
   name: string;
@@ -1587,6 +1599,8 @@ export interface NewTaskOptions {
   repos?: string[];
   /** The base branch of each of `repos` where chosen (by path). */
   bases?: Record<string, string>;
+  /** Work right on `base` (the repository's current branch without one) instead of a new branch made from it. */
+  onBase?: boolean;
 }
 
 export interface VoiceStatus {
@@ -1723,6 +1737,7 @@ export const api = {
       dir: opts.dir ?? null,
       repos: opts.repos?.length ? opts.repos : null,
       bases: opts.bases && Object.keys(opts.bases).length ? opts.bases : null,
+      onBase: opts.onBase || null,
     }),
   taskEvents: (task: number, after: number) => invoke<TaskEvent[]>("task_events", { task, after }),
   execute: (command: RemoteCommand) => invoke<CommandResult>("execute", { command }),
@@ -1788,6 +1803,8 @@ export const api = {
   /** The branches a task can start from: local ones (the current one first), then remote ones with no local twin.
    *  `project` is the repository's project: a remote host's repository is read on that host. */
   branches: (repo: string, project: string) => invoke<BaseBranch[]>("branches", { repo, project }),
+  directBranch: (repo: string, project: string, base: string | null) =>
+    invoke<DirectBranch>("direct_branch", { repo, project, base }),
   /** `branches` after fetching the remotes (seconds; the earlier fetch's when it fails). */
   reviewBases: (repo: string, project: string) => invoke<ReviewBase[]>("review_bases", { repo, project }),
   fetchBranches: (repo: string, project: string) => invoke<BaseBranch[]>("fetch_branches", { repo, project }),

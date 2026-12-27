@@ -1306,9 +1306,9 @@ export function App() {
           env={env}
           defaults={agentDefaults}
           onRefreshEnv={refreshEnv}
-          onCreate={async (project, prompt, opts, keepOpen) => {
+          onCreate={async (project, prompt, opts) => {
             const created = await createTask(project, prompt, opts);
-            if (created && !keepOpen) setPanel((current) => current?.key === panel.key ? null : current);
+            if (created) setPanel((current) => current?.key === panel.key ? null : current);
             return created;
           }}
           onAddProject={openAddProject}

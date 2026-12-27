@@ -279,6 +279,10 @@ pub struct Task {
     /// 关闭任务时也不动这个文件夹。
     #[serde(default)]
     pub in_place: bool,
+    /// Its branch was there before it: the user chose to work right on it. Never renamed, nor deleted with a task that
+    /// couldn't be made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub existing_branch: bool,
     /// Database grants from before the database was a plugin (connection id → `read` / `write`, `None`: may
     /// not use); now in `plugin_grants`. Kept as they were for older versions.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -971,6 +975,13 @@ impl Task {
             self.keep_earlier(old);
         }
         self.review = Some(review);
+    }
+
+    /// The task works right on a branch with no other to go into (the default one): its base is the commit it started
+    /// at (`duolo_git::base_for_branch`), until the user picks a branch.
+    pub fn base_is_commit(&self) -> bool {
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        self.existing_branch && self.base.len() >= 10 && self.base.bytes().all(hex)
     }
 
     /// Before the base changes: rounds from before `Review::base` was recorded get the base they had (the task's,

@@ -168,11 +168,12 @@ pub async fn create_task(
     dir: Option<String>,
     repos: Option<Vec<String>>,
     bases: Option<std::collections::BTreeMap<String, String>>,
+    on_base: Option<bool>,
 ) -> Res<u64> {
     blocking(app, move |state| {
         host::create_task(
             state, project, prompt, repo, base, branch, writer, reviewer, surface, issue, permission, images, account,
-            model, dir, repos, bases,
+            model, dir, repos, bases, on_base,
         )
     })
     .await
@@ -723,6 +724,11 @@ pub async fn branches(app: AppHandle, repo: String) -> Res<Vec<host::BranchView>
 #[tauri::command]
 pub async fn review_bases(app: AppHandle, repo: String) -> Res<Vec<view::ReviewBase>> {
     blocking(app, move |state| host::review_bases(&state.host, repo)).await
+}
+
+#[tauri::command]
+pub async fn direct_branch(app: AppHandle, repo: String, base: Option<String>) -> Res<host::DirectBranchView> {
+    blocking(app, move |state| host::direct_branch(&state.host, repo, base)).await
 }
 
 #[tauri::command]

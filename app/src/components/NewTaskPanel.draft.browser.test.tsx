@@ -54,7 +54,12 @@ beforeEach(async () => {
         return "/work/a/new";
       }
       if (cmd === "agent_defaults") return { writer: "shell", reviewer: "", surface: "terminal" };
-      if (cmd === "branches" || cmd === "fetch_branches") return [{ name: "main" }, { name: "release" }];
+      if (cmd === "branches" || cmd === "fetch_branches") return [{ name: "main" }, { name: "release" }, { name: "busy" }];
+      if (cmd === "direct_branch") {
+        const { base } = args as { base: string | null };
+        if (base === "detached") return { name: null, here: false, folder: null };
+        return { name: base ?? "main", here: base === null, folder: base === "busy" ? "/work/busy" : null };
+      }
       return undefined;
     },
     { shouldMockEvents: true },
@@ -268,7 +273,7 @@ describe("new task panel draft", () => {
     await act(async () => {});
     expect(create.mock.calls[0]).toMatchObject(["b", "Keep this draft", {
       repo: "/work/b", account: "b", model: "custom", surface: "chat", images: [image],
-    }, false]);
+    }]);
   });
 
   it("keeps the mounted form and in-flight images while hidden and after a failed creation", async () => {
@@ -337,7 +342,7 @@ describe("new task panel draft", () => {
     await act(async () => {});
     expect(create.mock.calls[0]).toMatchObject(["a", "Keep this", {
       account: "b", model: "fast", surface: "chat", images: [image], branch: "custom-branch",
-    }, false]);
+    }]);
     expect(host.querySelector(".draft-image img")).toBeTruthy();
     expect(discard).not.toHaveBeenCalled();
     enter(host);
@@ -413,7 +418,7 @@ describe("new task panel draft", () => {
     expect(chip(host)).toContain("#42");
     enter(host);
     await act(async () => {});
-    expect(onCreate.mock.calls[0]).toMatchObject(["a", issue.prompt, { repo: "/work/a", issue: issue.issue }, false]);
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", issue.prompt, { repo: "/work/a", issue: issue.issue }]);
   });
 
   it("isn't another project's that had the same id", async () => {
@@ -455,7 +460,7 @@ describe("new task panel draft", () => {
     await act(async () => await new Promise((r) => setTimeout(r, 150)));
     enter(host);
     await act(async () => {});
-    expect(onCreate.mock.calls[0]).toMatchObject(["b", "", { repo: "/work/b" }, false]);
+    expect(onCreate.mock.calls[0]).toMatchObject(["b", "", { repo: "/work/b" }]);
   });
 
   it("keeps the project's repositories open while adding one turns one repository into several", async () => {
@@ -522,7 +527,7 @@ describe("new task panel draft", () => {
     act(() => row("api").querySelector<HTMLButtonElement>(".scope-check")!.click());
     enter(host);
     await act(async () => {});
-    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/web", repos: ["/work/a/api"], base: null, bases: {} }, false]);
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/web", repos: ["/work/a/api"], base: null, bases: {} }]);
   });
 
   it("keeps each repository's branch when the order changes", async () => {
@@ -538,7 +543,7 @@ describe("new task panel draft", () => {
     act(() => row("web").querySelector<HTMLButtonElement>(".scope-up")!.click());
     enter(host);
     await act(async () => {});
-    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/web", repos: ["/work/a/api"], base: "release", bases: {} }, false]);
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/web", repos: ["/work/a/api"], base: "release", bases: {} }]);
   });
 
   it("selects every repository at once and clears them back to the main one", async () => {
@@ -566,7 +571,7 @@ describe("new task panel draft", () => {
     enter(host);
     await act(async () => {});
     expect(onCreate.mock.calls[0]).toMatchObject([
-      "a", "", { repo: "/work/a/web", repos: ["/work/a/api", "/work/a/docs", "/work/a/cli", "/work/a/sdk"] }, false,
+      "a", "", { repo: "/work/a/web", repos: ["/work/a/api", "/work/a/docs", "/work/a/cli", "/work/a/sdk"] },
     ]);
   });
 
@@ -614,7 +619,7 @@ describe("new task panel draft", () => {
     expect([...pills].map((p) => p.firstChild!.textContent)).toEqual(["r1"]);
     enter(host);
     await act(async () => {});
-    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/r1", repos: [] }, false]);
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/r1", repos: [] }]);
   });
 
   it("keeps repository pills on one line when their names are long", async () => {
@@ -636,20 +641,78 @@ describe("new task panel draft", () => {
     expect(slot.scrollWidth).toBeLessThanOrEqual(slot.clientWidth);
   });
 
-  it("stays open for another task with the request cleared", async () => {
-    const onCreate = vi.fn(async () => true);
+  it("works right on the branch picked, or on a new one from it", async () => {
+    const onCreate = vi.fn(async () => false);
     const host = await open(onCreate);
-    act(() => host.querySelector<HTMLButtonElement>(".again-toggle")!.click());
-    type(host, "First task");
+    const wait = () => act(async () => await new Promise((r) => setTimeout(r, 20)));
+    const mode = (name: string) =>
+      act(() => [...host.querySelectorAll<HTMLButtonElement>(".branch-mode button")].find((m) => m.textContent === name)!.click());
+    const note = () => host.querySelector(".branch-note")?.textContent ?? null;
+    const base = () => host.querySelector<HTMLButtonElement>(".base-chip")!;
+    const pickBranch = (name: string) =>
+      act(() => [...host.querySelectorAll<HTMLButtonElement>(".menu-item.mono")].find((m) => m.textContent === name)!.click());
+    expect(host.querySelector(".branch-chip")).toBeTruthy();
+    act(() => base().click());
+    await wait();
+    mode("Work directly");
+    await wait();
+    // The one checked out in the repository's folder: there, as it is.
+    expect(host.querySelector(".branch-chip")).toBeNull();
+    expect(note()).toContain("main is checked out in the repository's own folder");
+    pickBranch("release");
+    await wait();
+    expect(base().textContent).toBe("release");
+    expect(note()).toBe("Works right on release; no new branch is made.");
     enter(host);
     await act(async () => {});
-    expect(onCreate.mock.calls[0]).toMatchObject(["a", "First task", { repo: "/work/a" }, true]);
-    expect(host.querySelector(".new-task")).toBeTruthy();
-    expect(input(host).value).toBe("");
-    type(host, "Second task");
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a", base: "release", branch: null, onBase: true }]);
+    act(() => base().click());
+    await wait();
+    pickBranch("busy");
+    await wait();
+    expect(note()).toContain("already checked out in /work/busy");
+    act(() => base().click());
+    await wait();
+    mode("New branch");
+    pickBranch("release");
+    expect(note()).toBeNull();
+    expect(host.querySelector(".branch-chip")).toBeTruthy();
     enter(host);
     await act(async () => {});
-    expect(onCreate.mock.calls[1]).toMatchObject(["a", "Second task", { repo: "/work/a" }, true]);
+    expect(onCreate.mock.calls[1]).toMatchObject(["a", "", { base: "release", onBase: false }]);
+  });
+
+  it("makes a new branch whenever several repositories are changed", async () => {
+    reposA = ["/work/a/api", "/work/a/web"];
+    const onCreate = vi.fn(async () => false);
+    const host = await open(onCreate);
+    const wait = () => act(async () => await new Promise((r) => setTimeout(r, 20)));
+    const check = (name: string) =>
+      act(() => [...host.querySelectorAll<HTMLButtonElement>(".scope-check")].find((c) => c.textContent === name)!.click());
+    const openScope = () =>
+      act(() => host.querySelector<HTMLButtonElement>(".new-task-fields .chip[title='Repositories to change']")!.click());
+    openScope();
+    act(() => host.querySelector<HTMLButtonElement>(".scope-base")!.click());
+    await wait();
+    expect(host.querySelector(".branch-mode")).toBeNull();
+    act(() => [...host.querySelectorAll<HTMLButtonElement>(".menu-item.mono")].find((m) => m.textContent === "release")!.click());
+    check("web");
+    act(() => host.querySelector<HTMLButtonElement>(".scope-base")!.click());
+    await wait();
+    act(() => host.querySelectorAll<HTMLButtonElement>(".branch-mode button")[1].click());
+    await wait();
+    expect(host.querySelector(".branch-note")).toBeTruthy();
+    act(() => [...host.querySelectorAll<HTMLButtonElement>(".menu-item.mono")].find((m) => m.textContent === "release")!.click());
+    check("web");
+    expect(host.querySelector(".branch-note")).toBeNull();
+    // Nor for the other repository on its own: it was chosen for api.
+    check("api");
+    expect(host.querySelector(".branch-note")).toBeNull();
+    check("api");
+    act(() => host.querySelector<HTMLButtonElement>(".scope-up")!.click());
+    enter(host);
+    await act(async () => {});
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repos: ["/work/a/web"], base: "release", onBase: false }]);
   });
 
   it("uses the repo of the project picked, whatever arrives late", async () => {
@@ -660,6 +723,6 @@ describe("new task panel draft", () => {
     await act(async () => await new Promise((r) => setTimeout(r, 150)));
     enter(host);
     await act(async () => {});
-    expect(onCreate.mock.calls[0]).toMatchObject(["b", "", { repo: "/work/b" }, false]);
+    expect(onCreate.mock.calls[0]).toMatchObject(["b", "", { repo: "/work/b" }]);
   });
 });
