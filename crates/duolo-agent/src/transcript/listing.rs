@@ -33,7 +33,7 @@ pub(crate) fn run(
     pace: &super::Pace,
 ) {
     let started = now_ms().saturating_sub(2_000);
-    let dirs = [Some(worktree.clone()), worktree.canonicalize().ok()];
+    let dirs = [Some(worktree.clone()), duolo_core::paths::real(&worktree)];
     while !stop.load(Ordering::Relaxed) {
         // With the agent's own variables: the list is of the sessions it keeps where they point.
         let mut cmd = match Prompted::new(&command, None) {
@@ -70,7 +70,7 @@ pub(crate) fn list_history(
     spec: &SessionListSpec,
     cwd: &Path,
 ) -> anyhow::Result<Vec<super::HistoricalSession>> {
-    let real = cwd.canonicalize().ok();
+    let real = duolo_core::paths::real(cwd);
     let here =
         |dir: &Path| [Some(cwd), real.as_deref()].into_iter().flatten().any(|d| duolo_core::paths::same_folder(d, dir));
     Ok(list_history_all(command, spec, cwd)?.into_iter().filter(|(dir, _)| here(dir)).map(|(_, row)| row).collect())

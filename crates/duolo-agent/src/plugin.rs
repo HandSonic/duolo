@@ -1118,7 +1118,7 @@ impl Plugin {
         let missing = |path: &Path| {
             format.session_path(&data, path, session).is_some_and(|file| matches!(file.try_exists(), Ok(false)))
         };
-        missing(worktree) && worktree.canonicalize().is_ok_and(|real| real == worktree || missing(&real))
+        missing(worktree) && duolo_core::paths::real(worktree).is_some_and(|real| real == worktree || missing(&real))
     }
 
     /// How large session `session`'s context is now. A window the record doesn't say is the declared one: by the model
@@ -1202,7 +1202,7 @@ impl Plugin {
             transcript::indexed_history(spec.format, &data, cwd, wanted)?
         } else if let Some((id, file)) = database {
             // Looked up by id: its command lists only the newest sessions.
-            let real = cwd.canonicalize().ok();
+            let real = duolo_core::paths::real(cwd);
             let here = |dir: &Path| [Some(cwd), real.as_deref()].into_iter().flatten().any(|d| same_folder(d, dir));
             let found = transcript::session_database_one(&file, id)?;
             found.filter(|(dir, _)| here(dir)).map(|(_, row)| row).into_iter().collect()

@@ -376,7 +376,7 @@ fn end_where(root: &Path, within: Duration, matches: impl Fn(&Label) -> bool) ->
 
 #[cfg(test)]
 mod tests {
-    use duolo_core::Paths;
+    use duolo_core::{AgentKind, Paths};
 
     use super::*;
     use crate::live::tests::engine;
@@ -516,7 +516,7 @@ mod tests {
         // Records its session as Claude Code does: one line at once, one when `go` is there.
         let script = r#"while [ $# -gt 0 ] && [ "$1" != --session-id ]; do shift; done
             for up in .. ../.. ../../.. ../../../..; do
-                [ -d "$up/user-home" ] && SESSIONS="$up/user-home/.claude/projects/$( (pwd -W 2>/dev/null || pwd -P) | sed 's/[^A-Za-z0-9]/-/g')"
+                [ -d "$up/user-home" ] && SESSIONS=$(echo "$up"/user-home/.claude/projects/*)
             done
             file="$SESSIONS/$2.jsonl"
             say() { printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$file"; }
@@ -524,13 +524,9 @@ mod tests {
         let (dir, mut engine, project) = engine(script);
         let task = engine.create_task(&project, "Export orders").unwrap();
         let key = engine.writer_key(task).unwrap();
-        let folder = engine.state.task(task).unwrap().folder().canonicalize().unwrap();
-        let folder = folder.to_string_lossy();
-        let folder: String = folder
-            .trim_start_matches(r"\\?\")
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
+        let folder = duolo_core::paths::real(engine.state.task(task).unwrap().folder()).unwrap();
+        let folder: String =
+            folder.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let user_home = dir.path().join("user-home");
         let sessions = user_home.join(".claude/projects").join(folder);
         std::fs::create_dir_all(&sessions).unwrap();
@@ -581,6 +577,10 @@ mod tests {
     fn a_task_closed_or_handed_over_meanwhile_ends_its_agent() {
         let (_dir, mut engine, project) = engine("exec sleep 300");
         let paths = engine.paths().clone();
+        // The agent one is handed to must be installed: Codex isn't everywhere the tests run.
+        let config = paths.root().join("config.toml");
+        let agents = std::fs::read_to_string(&config).unwrap() + "\n[agents.codex]\ncommand = \"sh\"\n";
+        std::fs::write(&config, agents).unwrap();
         run_holder(paths.root());
         let tasks = [(); 3].map(|()| engine.create_task(&project, "Export orders").unwrap());
         let keys = tasks.map(|task| engine.writer_key(task).unwrap());
@@ -597,14 +597,7 @@ mod tests {
         let cli = Mutex::new(Engine::open(paths.clone()).unwrap());
         crate::ops::close_task(&cli, tasks[0]).unwrap();
         assert!(!alive(pids[0]), "before its folder is saved and deleted");
-        let other = {
-            let cli = lock(&cli);
-            let current = cli.plugin_of(keys[1]).unwrap().kind();
-            let other =
-                cli.agents().iter().map(|plugin| plugin.kind()).find(|kind| *kind != current && !kind.is_shell());
-            other.unwrap()
-        };
-        lock(&cli).switch_writer(tasks[1], other).unwrap();
+        lock(&cli).switch_writer(tasks[1], AgentKind("codex".into())).unwrap();
         assert!(alive(pids[1]));
         end_replaced(&cli);
         assert!(!alive(pids[1]) && alive(pids[2]));

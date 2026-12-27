@@ -759,10 +759,10 @@ impl Reader {
         }
     }
 
-    /// 最近写过的、不是别的 Agent 的会话文件和它的编号。
-    /// Agent 记的可能是解析过链接的真实路径（macOS 上 /var 是 /private/var 的链接），两个都找。
+    /// The folder as Duolo has it and as it really is: agents may record either (/var on macOS is a link to
+    /// /private/var; a folder on Windows may be behind a junction or a short name, `RUNNER~1`).
     fn worktrees(&self) -> Vec<PathBuf> {
-        let real = self.worktree.canonicalize().ok().filter(|real| *real != self.worktree);
+        let real = duolo_core::paths::real(&self.worktree).filter(|real| *real != self.worktree);
         [Some(self.worktree.clone()), real].into_iter().flatten().collect()
     }
 
@@ -961,7 +961,7 @@ pub(crate) fn context_of(
     worktree: &Path,
     id: &str,
 ) -> Option<(Context, Option<String>)> {
-    let real = worktree.canonicalize().ok();
+    let real = duolo_core::paths::real(worktree);
     let path = [Some(worktree), real.as_deref()].into_iter().flatten().find_map(|w| format.find(data, w, id))?;
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -1378,16 +1378,25 @@ mod tests {
         assert_eq!(r.poll(), vec![Entry::User("after".into())]);
     }
 
-    /// Agent 记的是解析过链接的真实路径，Duolo 手里的是带链接的。
-    #[cfg(unix)]
+    /// The agent recorded the real path, Duolo has the one with a link in it.
     #[test]
     fn finds_sessions_recorded_under_the_real_path() {
         let data = tempfile::tempdir().unwrap();
         let place = tempfile::tempdir().unwrap();
-        let real = place.path().canonicalize().unwrap().join("real");
+        let real = duolo_core::paths::real(place.path()).unwrap().join("real");
         fs::create_dir(&real).unwrap();
         let link = place.path().join("link");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&real, &link).unwrap();
+        // A junction: a symbolic link needs rights most Windows users don't have.
+        #[cfg(windows)]
+        assert!(duolo_core::process::command("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &real])
+            .output()
+            .unwrap()
+            .status
+            .success());
         let dir = data.path().join("projects").join(claude::dir_name(&real));
         fs::create_dir_all(&dir).unwrap();
         let line = format!(r#"{{"type":"user","timestamp":"{}Z","message":{{"content":"hello"}}}}"#, soon());
