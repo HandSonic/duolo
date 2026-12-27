@@ -290,6 +290,21 @@ host_commands! {
         Ok(duolo_git::base_branches(&PathBuf::from(repo))?.into_iter().map(BranchView::from).collect())
     }
 
+    /// What a new task working right on `base` (none: the branch checked out) would work on, and where.
+    fn direct_branch(_host, repo: String, base: Option<String>) -> DirectBranchView {
+        Ok(match duolo_git::direct_branch(Path::new(&repo), base.as_deref())? {
+            None => DirectBranchView::default(),
+            Some(branch) => DirectBranchView {
+                name: Some(branch.name),
+                here: branch.place == duolo_git::BranchPlace::Here,
+                folder: match branch.place {
+                    duolo_git::BranchPlace::Elsewhere(at) => Some(at.display().to_string()),
+                    _ => None,
+                },
+            },
+        })
+    }
+
     /// [`branches`] after fetching the remotes' branches, which takes seconds and the network; when that fails, the
     /// ones fetched before.
     fn fetch_branches(_host, repo: String) -> Vec<BranchView> {
@@ -751,6 +766,7 @@ host_commands! {
         dir: Option<String>,
         repos: Option<Vec<String>>,
         bases: Option<std::collections::BTreeMap<String, String>>,
+        on_base: Option<bool>,
     ) -> u64 {
         check_project_access(&project_root(host, &project)?)?;
         launches();
@@ -771,6 +787,7 @@ host_commands! {
             dir: dir.map(PathBuf::from),
             repos: repos.unwrap_or_default().into_iter().map(PathBuf::from).collect(),
             bases: bases.unwrap_or_default().into_iter().map(|(repo, base)| (PathBuf::from(repo), base)).collect(),
+            on_base: on_base.unwrap_or_default(),
         };
         Ok(ops::create_task(&host.engine, &ProjectId(project), &prompt, &opts)?.0)
     }
@@ -1158,6 +1175,17 @@ impl From<duolo_git::BaseBranch> for BranchView {
     fn from(branch: duolo_git::BaseBranch) -> Self {
         Self { name: branch.name, remote: branch.remote }
     }
+}
+
+/// What working right on a branch picked for a new task means, see `duolo_git::direct_branch`.
+#[derive(Debug, Default, Serialize)]
+pub struct DirectBranchView {
+    /// The local branch; none when what was picked can't be worked on directly.
+    name: Option<String>,
+    /// Checked out in the repository's own folder: the task runs there.
+    here: bool,
+    /// The other folder that has it checked out: a task can't work on it meanwhile.
+    folder: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

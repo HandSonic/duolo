@@ -437,6 +437,7 @@ fn main() {
             commands::rename_task,
             commands::branches,
             commands::fetch_branches,
+            commands::direct_branch,
             commands::review_bases,
             commands::github_issue,
             commands::discover_repos,

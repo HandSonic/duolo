@@ -571,8 +571,72 @@ pub fn find_repos(roots: &[PathBuf], limit: usize) -> Vec<PathBuf> {
     found.into_iter().take(limit).map(|(_, path)| path).collect()
 }
 
-/// 基于 `base` 新建分支 `branch`，并在 `path` 创建 worktree。
+/// Makes the branch `branch` from `base`, checked out in a new worktree at `path`.
 pub fn add_worktree(root: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
+    worktree_add(root, path, &["-b", branch], base)
+}
+
+/// Checks out the local branch `branch`, there already, in a new worktree at `path`. Git refuses one checked out
+/// somewhere else (see [`direct_branch`]), also in a folder deleted since: only then is it told to go ahead, which
+/// leaves what it recorded of that folder alone.
+pub fn add_worktree_on(root: &Path, path: &Path, branch: &str) -> Result<()> {
+    let holders = merge::holders(root, branch)?;
+    let gone = !holders.is_empty() && holders.iter().all(|(_, there)| !there);
+    worktree_add(root, path, if gone { &["--force"] } else { &[] }, branch)
+}
+
+/// A branch a task can work right on, as [`direct_branch`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectBranch {
+    /// The local branch; made by [`track_remote_branch`] from `remote` when it isn't there yet.
+    pub name: String,
+    /// The remote-tracking branch picked that it follows: brought up to date with it first.
+    pub remote: Option<String>,
+    pub place: BranchPlace,
+}
+
+/// Where a branch is checked out: git keeps it in one folder at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchPlace {
+    /// Nowhere: it can have a worktree.
+    Free,
+    /// In the repository's own folder.
+    Here,
+    /// In another folder, or in one that is rebasing it.
+    Elsewhere(PathBuf),
+}
+
+/// The local branch a task would work right on when `picked` is chosen in `root` (None: the one checked out), and where
+/// that is checked out. A remote one (`origin/topic`) is the local `topic` that tracks it, tracks nothing, or isn't there
+/// yet. None when no branch is meant: a detached HEAD, a name that isn't a branch, or a local `topic` that tracks
+/// something else. Only looks: nothing is fetched or changed.
+pub fn direct_branch(root: &Path, picked: Option<&str>) -> Result<Option<DirectBranch>> {
+    let checked_out = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+    let picked = picked.map(str::trim).filter(|b| !b.is_empty());
+    let Some(wanted) = picked.map(String::from).or_else(|| checked_out.clone()) else { return Ok(None) };
+    let (name, remote) = if picked.is_none() || branch_exists(root, &wanted) {
+        (wanted, None)
+    } else {
+        let Some(name) = tracking_name(root, &wanted) else { return Ok(None) };
+        let upstream = local_upstreams(root)?.into_iter().find(|(local, _)| *local == name).map(|(_, up)| up);
+        match upstream.as_deref() {
+            Some("") => (name, None),
+            Some(up) if up != format!("refs/remotes/{wanted}") => return Ok(None),
+            _ => (name, Some(wanted)),
+        }
+    };
+    let place = match merge::holders(root, &name)?.into_iter().find(|(_, there)| *there) {
+        None => BranchPlace::Free,
+        // Rebasing it there, the folder is on no branch.
+        Some((at, _)) if duolo_core::paths::same_folder(&at, root) && checked_out.as_ref() == Some(&name) => {
+            BranchPlace::Here
+        }
+        Some((at, _)) => BranchPlace::Elsewhere(at),
+    };
+    Ok(Some(DirectBranch { name, remote, place }))
+}
+
+fn worktree_add(root: &Path, path: &Path, options: &[&str], from: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -580,7 +644,7 @@ pub fn add_worktree(root: &Path, path: &Path, branch: &str, base: &str) -> Resul
     let turn = worktrees_turn(root);
     std::thread::scope(|scope| {
         let turn = turn.lock().unwrap_or_else(|p| p.into_inner());
-        let adding = scope.spawn(|| git(root, &["worktree", "add", "-b", branch, path_str, base]));
+        let adding = scope.spawn(|| git(root, &[&["worktree", "add"], options, &[path_str, from]].concat()));
         while !adding.is_finished() && !is_recorded(path) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1173,6 +1237,22 @@ pub fn base_ref(worktree: &Path, base: &str) -> String {
         .chain(["main", "master", "origin/main", "origin/master"].map(String::from))
         .find(|name| exists(name))
         .unwrap_or_else(|| base.to_string())
+}
+
+/// What a task working right on the local branch `branch` is compared with and merged into: the repository's default
+/// branch (`origin/HEAD`'s, or main / master, there locally or on origin). The default branch itself, or a repository
+/// with no such branch, has nothing to go into: then the commit `branch` is at now, so what the task adds still shows.
+pub fn base_for_branch(root: &Path, branch: &str) -> Result<String> {
+    let head = git(root, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).ok();
+    let default = head
+        .iter()
+        .filter_map(|name| name.strip_prefix("origin/"))
+        .chain(["main", "master"])
+        .find(|name| branch_exists(root, name) || ref_exists(root, &format!("refs/remotes/origin/{name}")));
+    match default {
+        Some(name) if name != branch => Ok(name.to_string()),
+        _ => git(root, &["rev-parse", "--short=10", &format!("refs/heads/{branch}^{{commit}}")]),
+    }
 }
 
 /// How many commits on the branch aren't in `base` yet, and how many files are uncommitted (modified or new, not ignored).

@@ -105,6 +105,9 @@ impl Engine {
         if task.in_place {
             if task.agents.iter().chain(&task.retired).any(|a| a.imported) {
                 text.push_str("\nContinue in the existing folder and preserve any unrelated changes.");
+            } else if task.worktree.join(".git").exists() {
+                // In the repository's own folder: what is uncommitted may be the user's too.
+                text.push_str("\nRun `git status`, `git diff` and `git log` to see how far the work got.");
             } else {
                 // Run in the project folder itself (not a git repository): no branch to compare with.
                 text.push_str("\nThis folder is not a git repository: look at its files to see how far the work got.");

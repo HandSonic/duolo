@@ -150,6 +150,17 @@ pub struct TaskOptions {
     pub repos: Vec<PathBuf>,
     /// The branch each of `repos` starts from, where chosen; otherwise the branch checked out in it.
     pub bases: Vec<(PathBuf, String)>,
+    /// Works right on `base` instead of making a branch from it (`branch` then means nothing): in a worktree of its
+    /// own, or in the repository's folder when that has the branch checked out. For a task of one repository; with
+    /// `repos` a new branch is made as usual.
+    pub on_base: bool,
+}
+
+impl TaskOptions {
+    /// The task works right on its base branch, see `on_base`.
+    pub(crate) fn works_on_base(&self) -> bool {
+        self.on_base && self.repos.is_empty()
+    }
 }
 
 /// For a multi-repo task's reviewer (prompts are in English, docs/i18n.md): the other repositories the task changes,
@@ -366,6 +377,8 @@ enum Place {
     Folder { folder: PathBuf, skip_setup: bool },
     /// In worktrees of its repositories, the main one and `others`, each from its base.
     Worktree { repo: PathBuf, base: String, others: Vec<(PathBuf, String)> },
+    /// In a worktree of `repo` on `branch`, a local branch there already.
+    Branch { repo: PathBuf, branch: String, base: String },
 }
 
 impl TaskGround {
@@ -414,7 +427,8 @@ impl TaskGround {
         if let Some(repo) = committed {
             // The name the user chose: one git refuses, or that exists (in any of the task's repositories), is said
             // at once.
-            if let Some(name) = opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            let named = opts.branch.as_deref().filter(|_| !opts.works_on_base());
+            if let Some(name) = named.map(str::trim).filter(|b| !b.is_empty()) {
                 if !duolo_git::is_valid_branch_name(repo, name) {
                     return Err(UserError::InvalidBranch { name: name.into() }.into());
                 }
@@ -451,6 +465,23 @@ impl TaskGround {
             Some(base) => Ok(base.to_string()),
             None => duolo_git::current_branch(repo),
         };
+        if opts.works_on_base() {
+            let found = duolo_git::direct_branch(&repo, opts.base.as_deref())?;
+            // No branch at all (a detached HEAD), or a remote one no local one could be made for.
+            let Some(branch) = found.filter(|b| duolo_git::branch_exists(&repo, &b.name)) else {
+                return Err(UserError::BaseNotUsable { name: base_of(&repo, opts.base.as_deref())? }.into());
+            };
+            let place = match branch.place {
+                duolo_git::BranchPlace::Free => {
+                    let base = duolo_git::base_for_branch(&repo, &branch.name)?;
+                    Place::Branch { repo, branch: branch.name, base }
+                }
+                // Where it is, as it is, as with new tasks' worktrees switched off.
+                duolo_git::BranchPlace::Here => Place::Folder { folder: repo, skip_setup: true },
+                duolo_git::BranchPlace::Elsewhere(at) => return Err(branch_in_use(branch.name, &at)),
+            };
+            return Ok(LookedTask { ground: self, place });
+        }
         let base = base_of(&repo, opts.base.as_deref())?;
         let others = companion_repos(Some(&repo), &opts.repos)
             .into_iter()
@@ -462,6 +493,10 @@ impl TaskGround {
             .collect::<Result<_>>()?;
         Ok(LookedTask { ground: self, place: Place::Worktree { repo, base, others } })
     }
+}
+
+pub(crate) fn branch_in_use(name: String, at: &Path) -> anyhow::Error {
+    UserError::BranchInUse { name, path: at.display().to_string() }.into()
 }
 
 /// Files at the top of a folder of repositories that agents read for instructions: a multi-repo task's folder links
@@ -528,6 +563,13 @@ fn is_our_link(path: &Path, project: Option<&Path>) -> bool {
 pub(crate) fn take_back_task(task: &Task, made: &[bool], fork: bool, project: Option<&Path>) {
     for (checkout, _) in task.checkouts().iter().zip(made).filter(|(_, made)| **made) {
         if let Some(repo) = checkout.repo {
+            // The branch is the user's, there before the task: only the worktree goes.
+            if task.existing_branch {
+                if let Err(err) = duolo_git::remove_worktree(repo, checkout.worktree, false) {
+                    eprintln!("kept {} of a task that wasn't added: {err:#}", checkout.worktree.display());
+                }
+                continue;
+            }
             crate::ops::take_back(repo, checkout.worktree, checkout.branch, fork);
         }
     }
@@ -578,9 +620,16 @@ impl NewTask {
             Some(from) => duolo_git::snapshot_commit(from, crate::switch::FORK_MESSAGE).and_then(|snapshot| {
                 duolo_git::add_worktree_like(&self.repo, &self.task.worktree, &self.task.branch, &snapshot)
             }),
+            None if self.task.existing_branch => {
+                duolo_git::add_worktree_on(&self.repo, &self.task.worktree, &self.task.branch)
+            }
             None => duolo_git::add_worktree(&self.repo, &self.task.worktree, &self.task.branch, &self.task.base),
         };
         if let Err(err) = main {
+            // A checkout hook that fails leaves the worktree: it would keep the user's branch from being used elsewhere.
+            if self.task.existing_branch && self.task.worktree.exists() {
+                take_back_task(&self.task, &[true], false, None);
+            }
             if let Some(root) = &self.task.root {
                 remove_task_folder(root, self.linked_from());
             }
@@ -1749,6 +1798,7 @@ impl Engine {
         // The reviewer is kept on the task only when one was chosen; otherwise it is decided when needed (the one
         // called last time, the configured default), see `reviewer_of`.
         let reviewer = opts.reviewer.clone();
+        let mut existing = None;
         let (repo, base, others) = match looked.place {
             Place::Quick => return self.prepare_quick(&project, prompt, writer, reviewer, opts),
             Place::Folder { folder, skip_setup } => {
@@ -1757,8 +1807,12 @@ impl Engine {
                 return Ok(new);
             }
             Place::Worktree { repo, base, others } => (repo, base, others),
+            Place::Branch { repo, branch, base } => {
+                existing = Some(branch);
+                (repo, base, Vec::new())
+            }
         };
-        let chosen = opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
+        let chosen = existing.as_deref().or(opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()));
         // 先占住编号再建 worktree，别的进程不会拿到同一个。
         let id = self.update(|state| Ok(state.allocate_task_id()))?;
         let title = title_of(prompt, opts);
@@ -1822,6 +1876,7 @@ impl Engine {
             issue: opts.issue.clone(),
             permission: opts.permission,
             in_place: false,
+            existing_branch: existing.is_some(),
             databases: Default::default(),
             plugin_grants: Default::default(),
             origin: opts.origin.clone(),
@@ -1877,6 +1932,7 @@ impl Engine {
             issue: opts.issue.clone(),
             permission: opts.permission,
             in_place: true,
+            existing_branch: false,
             databases: Default::default(),
             plugin_grants: Default::default(),
             origin: opts.origin.clone(),
@@ -1979,14 +2035,15 @@ impl Engine {
             return Ok(());
         }
         let title = derive_title(prompt);
-        let in_place = task.in_place;
+        // A branch there before the task is the user's: it keeps its name.
+        let keeps_branch = task.in_place || task.existing_branch;
         let wanted = branch
             .map(str::trim)
             .filter(|b| duolo_git::is_valid_branch_name(&task.worktree, b))
             .map(String::from)
             .unwrap_or_else(|| format!("duolo/{}-{}", id, slug(&title)));
         let mut renamed = None;
-        if !in_place && wanted != task.branch {
+        if !keeps_branch && wanted != task.branch {
             renamed = rename_checkouts(task, &wanted).ok();
         }
         self.update(|state| {
@@ -2007,11 +2064,12 @@ impl Engine {
         Ok(())
     }
 
-    /// 换掉任务自动起的分支名（`duolo/` 开头的）。用户自己定过的分支名不动；新名字不合法时忽略，重名时加序号。
+    /// Replaces the branch name Duolo gave the task (one starting with `duolo/`); with a suffix when it is taken. A name
+    /// the user chose, or a branch there before the task (another task's `duolo/…` as well), stays.
     pub fn rename_branch(&mut self, id: TaskId, wanted: &str) -> Result<()> {
         let task = self.state.task(id).ok_or(UserError::TaskNotFound)?;
         let wanted = wanted.trim();
-        if !task.branch.starts_with("duolo/") || wanted == task.branch {
+        if task.existing_branch || !task.branch.starts_with("duolo/") || wanted == task.branch {
             return Ok(());
         }
         if !duolo_git::is_valid_branch_name(&task.worktree, wanted) {

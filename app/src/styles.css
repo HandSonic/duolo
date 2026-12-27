@@ -4172,6 +4172,38 @@ body.is-dragging-pane * {
   padding: 0 2px;
   font-size: 12px;
 }
+/* Whether the task gets a new branch or works right on the one picked. */
+.segmented.branch-mode {
+  display: flex;
+  margin: 2px 6px 6px;
+}
+.branch-mode > button {
+  flex: 1;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.branch-mode > button:hover {
+  color: var(--text);
+}
+.branch-mode > button.is-on {
+  background: var(--active);
+  color: var(--text);
+}
+.branch-note {
+  grid-column: 2;
+  padding: 0 6px 6px;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.branch-note.is-warning {
+  color: var(--need-text);
+}
 .new-task-fields .field-value .repos-chip {
   gap: 6px;
   padding: 0 4px;
@@ -4264,9 +4296,6 @@ body.is-dragging-pane * {
   padding: 8px 10px 10px 10px;
   border-top: 1px solid var(--line);
 }
-.new-task-foot .again-toggle {
-  margin-right: 10px;
-}
 .new-task-foot .tool-btn {
   width: 28px;
   height: 28px;
@@ -4276,16 +4305,6 @@ body.is-dragging-pane * {
 .send-key {
   font: 11px var(--sans);
   opacity: 0.55;
-}
-.again-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--dim);
-  font-size: 12px;
-}
-.again-toggle:hover {
-  color: var(--text);
 }
 .switch {
   position: relative;
