@@ -281,6 +281,7 @@ fn retried<T>(mut attempt: impl FnMut() -> Result<T>, mut pause: impl FnMut(Dura
 
 impl Session {
     pub fn spawn(spec: SessionSpec) -> Result<Self> {
+        duolo_core::paths::check_run_dir(&spec.cwd)?;
         let pair = open_pty(spec.size.to_pty())?;
 
         let program = duolo_core::process::resolve(&spec.program);

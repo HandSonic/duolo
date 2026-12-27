@@ -625,6 +625,8 @@ host_commands! {
             || ops::start_agent(&host.engine, key(task, agent)),
             [&still_read, &crate::agent_path::refresh_path],
         )
+        // For the log: the window shows it, but it isn't there any more when someone looks into it later.
+        .inspect_err(|err| eprintln!("task {task} agent {agent}: cannot start: {err:#}"))
     }
 
     /// Runs the writing agent another way, `terminal` or `chat`, continuing the same session.

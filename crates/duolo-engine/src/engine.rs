@@ -2873,6 +2873,7 @@ impl Engine {
         let keep_session = self.keep_session.remove(&key);
         self.require_task_plugin(key.task)?;
         self.check_open(key.task)?;
+        self.ready_folder(key)?;
         let spec = self.state.task(key.task).and_then(|task| task.agent(key.agent)).cloned();
         if let Some(agent) = &spec {
             let plugin = self.available_agent(&agent.kind)?;
@@ -4180,6 +4181,51 @@ pub(crate) mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Said as what it is, not as a missing program, and nothing runs in the home folder in its place.
+    #[test]
+    fn an_agent_does_not_start_without_its_folder() {
+        for surface in [Surface::Terminal, Surface::Chat] {
+            let (_dir, mut engine, project) = engine_with_repo();
+            engine.set_default_surface(surface);
+            let id = engine.create_task(&project, "Fix").unwrap();
+            let key = engine.state().task(id).unwrap().key(0);
+            assert_eq!(engine.surface_of(key), surface);
+            let folder = engine.state().task(id).unwrap().worktree.clone();
+            std::fs::remove_dir_all(&folder).unwrap();
+            let err = engine.start_agent(key).unwrap_err();
+            let gone = UserError::FolderGone { path: folder.display().to_string() };
+            assert_eq!(err.downcast_ref(), Some(&gone), "{surface:?}: {err:#}");
+            assert!(!folder.exists() && !engine.is_running(key));
+        }
+    }
+
+    /// What runs isn't stopped for a restart that can't work, nor is the choice kept. (Windows doesn't delete a folder
+    /// a program runs in.)
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_goes_on_when_its_folder_is_gone_and_it_is_to_restart() {
+        let (_dir, mut engine, project) = engine_with_repo();
+        engine.set_default_surface(Surface::Terminal);
+        let id = engine.create_task(&project, "Fix").unwrap();
+        let key = engine.state().task(id).unwrap().key(0);
+        engine.start_agent(key).unwrap();
+        let session = engine.session_id(key);
+        std::fs::remove_dir_all(&engine.state().task(id).unwrap().worktree).unwrap();
+        let gone = |result: Result<()>| {
+            let err = result.unwrap_err();
+            assert!(matches!(err.downcast_ref(), Some(UserError::FolderGone { .. })), "{err:#}");
+        };
+        let permission = engine.permission_of(id).unwrap();
+        gone(engine.set_surface(id, Surface::Chat));
+        gone(engine.set_task_permission(id, Some(duolo_core::Permission::Full), true));
+        gone(engine.relaunch(key));
+        gone(engine.restart_now(key));
+        assert!(session.is_some() && engine.session_id(key) == session && engine.is_running(key));
+        assert_eq!((engine.surface_of(key), engine.default_surface()), (Surface::Terminal, Surface::Terminal));
+        assert_eq!(engine.permission_of(id).unwrap(), permission);
+        engine.shutdown();
     }
 
     #[test]

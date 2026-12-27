@@ -725,6 +725,7 @@ impl Chat {
     }
 
     fn start(spec: Spec, deliver: Box<ContextDelivery>, list_only: bool) -> Result<Self> {
+        duolo_core::paths::check_run_dir(&spec.cwd)?;
         let mut args = spec.args.clone();
         match &spec.session {
             Some(id) => args.extend(spec.resume_session_args.iter().map(|a| a.replace("{session}", id))),
