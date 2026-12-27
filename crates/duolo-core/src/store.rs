@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::model::State;
+use crate::FileLock;
 
 /// 等别的进程放开锁的最长时间。正常情况下只占用几毫秒。
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -26,18 +27,10 @@ pub struct Store {
     path: PathBuf,
 }
 
-/// 独占 `state.json`，丢弃时放开。
+/// Keeps other processes from writing the file, until dropped. Holds nothing where the file system has no locks.
 #[derive(Debug)]
-pub struct StoreLock(Option<File>);
-
-impl Drop for StoreLock {
-    fn drop(&mut self) {
-        // A concurrent child launch may still hold a duplicate until exec. Release the lock explicitly so a
-        // nonblocking writer can acquire it as soon as this guard goes out of scope.
-        if let Some(file) = &self.0 {
-            let _ = file.unlock();
-        }
-    }
+pub struct StoreLock {
+    _lock: Option<FileLock>,
 }
 
 /// 打开时读到的内容。
@@ -98,12 +91,12 @@ impl Store {
         let deadline = Instant::now() + timeout;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(StoreLock(Some(file)))),
+                Ok(()) => return Ok(Some(StoreLock { _lock: Some(FileLock::held(file)) })),
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
                 Err(TryLockError::WouldBlock) => return Ok(None),
                 // 有的文件系统（例如某些网络盘）不支持文件锁，只能不加锁。
                 Err(TryLockError::Error(err)) if err.kind() == io::ErrorKind::Unsupported => {
-                    return Ok(Some(StoreLock(None)));
+                    return Ok(Some(StoreLock { _lock: None }));
                 }
                 Err(TryLockError::Error(err)) => {
                     return Err(err).with_context(|| format!("cannot lock {}", path.display()));

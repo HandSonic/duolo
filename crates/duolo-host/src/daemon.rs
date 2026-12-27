@@ -15,7 +15,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use duolo_core::{Paths, UserError};
+use duolo_core::{FileLock, Paths, UserError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -62,13 +62,13 @@ impl Place {
     }
 
     /// The daemon's lock, held as long as it runs; `None` when another holds it.
-    fn lock(&self) -> io::Result<Option<File>> {
+    fn lock(&self) -> io::Result<Option<FileLock>> {
         let file = self.lock_file()?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(FileLock::held(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             // Some network file systems have no locks; the socket still tells of a daemon on this machine.
-            Err(TryLockError::Error(err)) if err.kind() == io::ErrorKind::Unsupported => Ok(Some(file)),
+            Err(TryLockError::Error(err)) if err.kind() == io::ErrorKind::Unsupported => Ok(Some(FileLock::held(file))),
             Err(TryLockError::Error(err)) => Err(err),
         }
     }
