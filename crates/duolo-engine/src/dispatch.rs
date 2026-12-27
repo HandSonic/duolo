@@ -1521,6 +1521,18 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_changed_twice_at_the_same_time_is_read_again() {
+        let (_dir, engine, _) = engine_with_repo();
+        let settings = engine.paths().settings_file();
+        let at = std::time::SystemTime::now();
+        for on in [false, true, false] {
+            duolo_core::Settings::update(&settings, |s| s.dispatch_enabled = Some(on)).unwrap();
+            std::fs::File::options().write(true).open(&settings).unwrap().set_modified(at).unwrap();
+            assert_eq!(engine.dispatch_enabled(), on);
+        }
+    }
+
+    #[test]
     fn the_bot_lives_in_its_own_folder_and_is_created_once() {
         let (dir, mut engine, _) = engine_with_repo();
         let bot = engine.open_bot_in(dir.path()).unwrap();

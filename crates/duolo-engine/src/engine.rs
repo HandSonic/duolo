@@ -987,9 +987,9 @@ pub struct Engine {
     agent_packages: Box<dyn Fn(&str) -> bool + Send + Sync>,
     /// Whether voice input is on, read from the settings file again only when the file changed (the terminal UI
     /// asks on every frame).
-    voice: std::sync::Mutex<(Option<std::time::SystemTime>, bool)>,
+    voice: std::sync::Mutex<(Option<duolo_core::store::Stamp>, bool)>,
     /// The dispatch bot's switch, cached like `voice`.
-    dispatch: std::sync::Mutex<(Option<std::time::SystemTime>, bool)>,
+    dispatch: std::sync::Mutex<(Option<duolo_core::store::Stamp>, bool)>,
     on_output: Option<OutputHook>,
     /// Raised whenever something the views show may have changed (see [`Engine::changes`]).
     pub(crate) changes: std::sync::Arc<duolo_core::wake::Signal>,
@@ -1167,16 +1167,17 @@ impl Engine {
     }
 
     /// A switch in the settings file, read again only after the file changed (the terminal UI asks every frame).
+    /// Its size tells too: two changes within one tick of the file system's clock have the same time.
     fn switch(
         &self,
-        cache: &std::sync::Mutex<(Option<std::time::SystemTime>, bool)>,
+        cache: &std::sync::Mutex<(Option<duolo_core::store::Stamp>, bool)>,
         read: fn(&Settings) -> bool,
     ) -> bool {
         let file = self.paths.settings_file();
-        let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let stamp = duolo_core::store::Store::new(&file).stamp();
         let mut cached = cache.lock().unwrap_or_else(|p| p.into_inner());
-        if cached.0 != modified {
-            *cached = (modified, Settings::load(&file).as_ref().map(read).unwrap_or(true));
+        if cached.0 != stamp {
+            *cached = (stamp, Settings::load(&file).as_ref().map(read).unwrap_or(true));
         }
         cached.1
     }
