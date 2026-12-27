@@ -31,6 +31,8 @@ fn machine() -> Machine {
         {"id":"wsl:Ubuntu","name":"Ubuntu","launch":{"kind":"wsl","distro":"Ubuntu"}},
         {"id":"wsl:Debian","name":"Debian","launch":{"kind":"wsl","distro":"Debian"}}]}"#;
     std::fs::write(desktop.join("hosts.json"), hosts).unwrap();
+    // Whatever this computer's language is: what it says is checked.
+    std::fs::write(desktop.join("settings.json"), r#"{"language":"en"}"#).unwrap();
     // `wsl.exe -d <distro> --exec <program> <args>…`: the program in the distro, with its home and not Windows'
     // environment.
     let wsl = dir.path().join("wsl.exe");

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { AtSign, ArrowUpRight, ChevronLeft, ChevronRight, Columns3, Download, KeyRound, ListFilter, Minus, PanelRight, Plus, RefreshCw } from "lucide-react";
 import { errorMessage, useT } from "../../i18n";
 import { composing, kbd, matches } from "../../lib/platform";
@@ -13,7 +13,7 @@ import { asTable, Grid, type Cell, type GridRow } from "./Grid";
 import { CellValue } from "./Pager";
 import { gridRows } from "./ResultView";
 import {
-  changesSql, countEdits, countSql, editsRows, isBinary, isText, NO_EDITS, OPERATORS, pageSql, plainSchema, rowKey, takesValue, without,
+  changesSql, countEdits, countSql, editsRows, isBinary, isText, movedRows, NO_EDITS, OPERATORS, pageSql, plainSchema, rowKey, takesValue, without,
   type Column, type Edits, type Filter, type Operator,
 } from "./sql";
 
@@ -135,11 +135,17 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
     const { key, state } = rows[row];
     if (key === null || state === "removed") return;
     if (state === "added") return change({ ...edits, added: edits.added.map((r) => (r.id === key ? { ...r, values: { ...r.values, [column]: to } } : r)) });
+    const read = page!.result.rows[row][at(column)];
     const mine = { ...edits.changed[key], [column]: to };
+    const was = { ...edits.was[key], [column]: read };
     // Back to what it was: nothing to save.
-    if (page!.result.rows[row][at(column)] === to) delete mine[column];
+    if (read === to) {
+      delete mine[column];
+      delete was[column];
+    }
     const { [key]: _, ...others } = edits.changed;
-    change({ ...edits, changed: Object.keys(mine).length ? { ...others, [key]: mine } : others });
+    const { [key]: __, ...othersWas } = edits.was;
+    change({ ...edits, ...(Object.keys(mine).length ? { changed: { ...others, [key]: mine }, was: { ...othersWas, [key]: was } } : { changed: others, was: othersWas }) });
   };
   const typed = (row: number, column: Column, text: string) => set(row, column.name, text === "" && column.nullable && !isText(column.type) ? null : text);
   const canEdit = ({ row, column }: Cell) => {
@@ -173,7 +179,8 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
       return [];
     }
   }, [columns, count, driver, name, edits]);
-  /** One statement after another: what is saved leaves the grid's changes, and the first that fails stops the rest. */
+  /** One statement after another: what is saved leaves the grid's changes, and the first that fails stops the rest. A
+   *  row somebody else changed since it was read is left out, with its changes still waiting. */
   const save = async () => {
     if (!statements.length || saving) return;
     setSaving(true);
@@ -181,12 +188,15 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
     let left = edits;
     let done = 0;
     try {
+      const moved = await movedRows(driver, name, columns!, edits, (sql) => db.run(connection.id, { action: "query", sql, offset: 0 }));
       for (const statement of statements) {
+        if (statement.kind === "changed" && moved.has(statement.key)) continue;
         const { affected } = await db.run(connection.id, { action: "execute", sql: statement.sql });
         if (affected === 0) throw t("db.rowGone");
         left = without(left, statement);
         done++;
       }
+      if (moved.size) throw t("db.rowGone");
       setReviewing(false);
       await load(starts, columns!);
     } catch (e) {
@@ -197,6 +207,17 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
       update({ edits: left });
       setSaving(false);
     }
+  };
+  const latestSave = useRef(save);
+  latestSave.current = save;
+  /** With what is still being typed, in a cell or in the row's details: leaving its box makes it a change. */
+  const saveTyped = () => {
+    const box = document.activeElement;
+    if (box instanceof HTMLElement && box.matches(".db-cell-box, .db-inspector *")) {
+      flushSync(() => box.blur());
+      root.current?.querySelector<HTMLElement>(".db-grid")?.focus({ preventScroll: true });
+    }
+    void latestSave.current();
   };
   const countRows = async () => {
     const mine = ticket.current;
@@ -254,7 +275,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
   const key = (e: React.KeyboardEvent) => {
     if (composing(e.nativeEvent)) return;
     if (matches(e.nativeEvent, "⌘F") && !doc.structure) setFiltering(true);
-    else if (matches(e.nativeEvent, "⌘S")) void save();
+    else if (matches(e.nativeEvent, "⌘S")) saveTyped();
     else if (matches(e.nativeEvent, "⌘R")) refresh();
     else return;
     e.preventDefault();

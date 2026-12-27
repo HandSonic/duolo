@@ -111,11 +111,11 @@ const EXTRA_SHORTCUTS: [string, string][] = [
 
 /**
  * While the keyboard is in the text editor these are its own: select the next match, move a line, find. On Windows and
- * Linux the app's ⌘D and ⌘F take Shift too, so they don't clash.
+ * Linux the app's ⌘D takes Shift too, so it doesn't clash.
  */
-const EDITOR_KEYS = isMac ? ["⌘D", "⌥↓", "⌘F"] : ["⌥↓"];
-/** In a plugin's page these are the page's: run a statement that writes, move between rows. */
-const PAGE_KEYS = ["⌘⇧↵", "⌥↓"];
+const EDITOR_KEYS = isMac ? ["⌘D", "⌥↓", "⌘F"] : ["⌥↓", "⌘F"];
+/** In a plugin's page these are the page's, not the task's beside it: run a statement that writes, move between rows, find. */
+const PAGE_KEYS = ["⌘⇧↵", "⌥↓", "⌘F"];
 const inPage = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".plugin-page");
 const inEditor = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".cm-editor");
 
@@ -1440,9 +1440,9 @@ export function App() {
           env={env}
           defaults={agentDefaults}
           onRefreshEnv={refreshEnv}
-          onCreate={async (project, prompt, opts, keepOpen) => {
+          onCreate={async (project, prompt, opts) => {
             const created = await createTask(project, prompt, opts);
-            if (created && !keepOpen) setPanel((current) => current?.key === panel.key ? null : current);
+            if (created) setPanel((current) => current?.key === panel.key ? null : current);
             return created;
           }}
           onAddProject={openAddProject}

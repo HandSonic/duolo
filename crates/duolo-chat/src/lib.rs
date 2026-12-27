@@ -607,6 +607,8 @@ struct Inner {
     permission: Permission,
     /// Applied by the driver between turns. A later choice supersedes one still waiting.
     pending_model: Option<ModelSelection>,
+    /// The driver is applying a choice it took from there: `in_use` is still the one before.
+    applying_model: bool,
     /// The session may use different defaults from the account's model catalog.
     model_defaults: ModelSelection,
     /// What the session runs on, as the agent says itself or was told for each turn.
@@ -723,6 +725,7 @@ impl Chat {
     }
 
     fn start(spec: Spec, deliver: Box<ContextDelivery>, list_only: bool) -> Result<Self> {
+        duolo_core::paths::check_run_dir(&spec.cwd)?;
         let mut args = spec.args.clone();
         match &spec.session {
             Some(id) => args.extend(spec.resume_session_args.iter().map(|a| a.replace("{session}", id))),
@@ -1046,7 +1049,7 @@ impl Chat {
         self.driver.look_up_in_use(&self.link);
         let in_use = {
             let inner = self.link.inner();
-            if inner.pending_model.is_some() {
+            if inner.pending_model.is_some() || inner.applying_model {
                 return None;
             }
             inner.in_use.clone()
@@ -1384,9 +1387,11 @@ fn drive(link: &Link, driver: &dyn Driver, spec: &Spec) {
                 }
                 if !inner.signing_in && !inner.rewinding {
                     if let Some(choice) = inner.pending_model.take() {
+                        inner.applying_model = true;
                         // Leave queued prompts cancellable while the driver checks the choice.
                         drop(inner);
                         driver.set_model(link, choice);
+                        link.inner().applying_model = false;
                         link.changed();
                         inner = link.inner();
                         continue;

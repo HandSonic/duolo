@@ -10,6 +10,8 @@ Environment=NODE_ENV=production PORT=8787
 Environment=DUOLO_LOCALES_DIR=/opt/duolo/current/app/locales DUOLO_SITE_DIR=/opt/duolo/current/app/site
 EnvironmentFile=/opt/duolo/shared/.env.production
 EnvironmentFile=/opt/duolo/shared/node.env
+# The name the log rules go by (deploy/README.md, "Log retention").
+SyslogIdentifier=duolo-server
 ExecStart=/opt/duolo/current/node --no-warnings dist/main.js
 Restart=on-failure
 RestartSec=3

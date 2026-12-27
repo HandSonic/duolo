@@ -238,6 +238,7 @@ carry over, so you get this handoff instead."
         let repo = parent.repo.clone().unwrap_or_else(|| project_root.clone());
         let request = request.trim();
         let title = if request.is_empty() { parent.title.clone() } else { derive_title(request) };
+        let on_commit = parent.base_is_commit();
         let new_id = self.update(|state| Ok(state.allocate_task_id()))?;
         // A multi-repo task's fork has all its repositories, the branch name free in each.
         let repos: Vec<&std::path::Path> =
@@ -271,7 +272,8 @@ carry over, so you get this handoff instead."
             title,
             prompt: parent.prompt,
             branch,
-            base: parent.base,
+            // A branch of its own now, it goes into the one its parent works right on.
+            base: if on_commit { parent.branch } else { parent.base },
             worktree,
             created_at: now_secs(),
             agents: vec![writer],
@@ -286,6 +288,7 @@ carry over, so you get this handoff instead."
             issue: parent.issue,
             permission: parent.permission,
             in_place: false,
+            existing_branch: false,
             databases: Default::default(),
             plugin_grants: Default::default(),
             origin: None,
@@ -818,8 +821,12 @@ mod tests {
         assert!(text.contains(&format!("duolo log {id} --before ")), "{text}");
         assert!(text.len() <= 8_000 * 4 + 2_000, "{}", text.len());
         assert!(text.contains("git merge-base HEAD main"), "{text}");
-        // Run in the project folder, not a git repository: nothing to run git on.
+        // Run in the repository's own folder: git shows the work, with no branch to compare with.
         let in_place = Task { in_place: true, base: String::new(), ..task.clone() };
+        let here = engine.handoff_text(&in_place, TAKEOVER_INTRO).unwrap();
+        assert!(!here.contains("git merge-base") && here.contains("`git diff`") && !here.contains("not a git"));
+        // Run in the project folder, not a git repository: nothing to run git on.
+        let in_place = Task { worktree: std::path::PathBuf::from("/nowhere"), ..in_place };
         let plain = engine.handoff_text(&in_place, TAKEOVER_INTRO).unwrap();
         assert!(
             !plain.contains("git merge-base") && !plain.contains("git diff") && plain.contains("not a git"),

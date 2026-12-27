@@ -33,6 +33,9 @@ pub struct Record {
     /// [`crate::build`]
     pub version: String,
     pub os: String,
+    /// [`crate::system::version`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
     pub arch: String,
     pub program: Program,
     /// The commands run before it, latest last: their names in the source, never what they were given.
@@ -48,6 +51,7 @@ impl Record {
         Self {
             version: crate::build().into(),
             os: std::env::consts::OS.into(),
+            system: crate::system::version().map(Into::into),
             arch: std::env::consts::ARCH.into(),
             program,
             actions: Vec::new(),
@@ -203,6 +207,8 @@ static ACTIONS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// Records this process's errors from now on. Panics still print to stderr as before. Only the first call counts.
 pub fn install(paths: &Paths, program: Program) {
+    // Now, so that the panic hook finds it read.
+    crate::system::version();
     if RECORDER.set(Recorder::new(paths, program)).is_err() {
         return;
     }

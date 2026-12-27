@@ -199,6 +199,9 @@ pub enum UserError {
     InvalidCloneUrl { url: String },
     #[error("{path} is not a folder")]
     NotAFolder { path: String },
+    /// What was to run in this folder can't: it was moved or deleted, or its drive isn't connected.
+    #[error("the folder {path} is gone")]
+    FolderGone { path: String },
     /// The folder new tasks and projects go to (see [`crate::storage`]) can't be made or written to.
     #[error("cannot create files in {path}, where new tasks and projects are stored")]
     StorageUnavailable { path: String },
@@ -227,6 +230,12 @@ pub enum UserError {
     InvalidBranch { name: String },
     #[error("branch \"{name}\" already exists")]
     BranchExists { name: String },
+    /// The task works right on a branch with no other to go into, see `Task::base_is_commit`.
+    #[error("the task works right on \"{name}\": there is no branch to merge it into")]
+    NoMergeTarget { name: String },
+    /// A task can't work right on a branch another folder has checked out: git allows one at a time.
+    #[error("branch \"{name}\" is already checked out in {path}")]
+    BranchInUse { name: String, path: String },
     #[error("\"{name}\" can't be this task's base branch")]
     BaseNotUsable { name: String },
     /// The task's branch can't be made next to the local branch that tracks its remote base (`topic/fix` next to
@@ -555,11 +564,14 @@ impl UserError {
             Self::ProjectAccessDenied { .. } => "projectAccessDenied",
             Self::ProjectTooBroad { .. } => "projectTooBroad",
             Self::NotAFolder { .. } => "notAFolder",
+            Self::FolderGone { .. } => "folderGone",
             Self::StorageUnavailable { .. } => "storageUnavailable",
             Self::NoRepository => "noRepository",
             Self::NeedsGit => "needsGit",
             Self::InvalidBranch { .. } => "invalidBranch",
             Self::BranchExists { .. } => "branchExists",
+            Self::NoMergeTarget { .. } => "noMergeTarget",
+            Self::BranchInUse { .. } => "branchInUse",
             Self::BaseNotUsable { .. } => "baseNotUsable",
             Self::BranchBesideBase { .. } => "branchBesideBase",
             Self::NestedRepo { .. } => "nestedRepo",
@@ -775,6 +787,7 @@ impl UserError {
                 params.insert("url", url.clone());
             }
             Self::NotAFolder { path }
+            | Self::FolderGone { path }
             | Self::StorageUnavailable { path }
             | Self::CannotOpenFile { path }
             | Self::FileChanged { path }
@@ -788,10 +801,15 @@ impl UserError {
                 params.insert("name", name.clone());
                 params.insert("base", base.clone());
             }
+            Self::BranchInUse { name, path } => {
+                params.insert("name", name.clone());
+                params.insert("path", path.clone());
+            }
             Self::InvalidFileName { name }
             | Self::InvalidBranch { name }
             | Self::BranchExists { name }
-            | Self::BaseNotUsable { name } => {
+            | Self::BaseNotUsable { name }
+            | Self::NoMergeTarget { name } => {
                 params.insert("name", name.clone());
             }
             Self::NothingToMerge { base }
@@ -1037,6 +1055,7 @@ mod tests {
             UserError::PathExists { path: "/x".into() },
             UserError::InvalidCloneUrl { url: "u".into() },
             UserError::NotAFolder { path: "/x".into() },
+            UserError::FolderGone { path: "/x".into() },
             UserError::StorageUnavailable { path: "/x".into() },
             UserError::CannotOpenFile { path: "/x".into() },
             UserError::FileChanged { path: "/x".into() },
@@ -1050,6 +1069,8 @@ mod tests {
             UserError::NeedsGit,
             UserError::InvalidBranch { name: "n".into() },
             UserError::BranchExists { name: "n".into() },
+            UserError::NoMergeTarget { name: "n".into() },
+            UserError::BranchInUse { name: "n".into(), path: "p".into() },
             UserError::BaseNotUsable { name: "n".into() },
             UserError::BranchBesideBase { name: "n".into(), base: "b".into() },
             UserError::NestedRepo { path: "/x".into() },

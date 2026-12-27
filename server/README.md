@@ -49,7 +49,8 @@ Production runs in Docker behind APISIX and the host Nginx. The deploy script an
 | `DOUBAO_ASR_RESOURCE_ID` / `DOUBAO_ASR_URL` | Doubao streaming recognition resource and address | `volc.seedasr.sauc.duration` / `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async` |
 | `VOICE_DAILY_MINUTES` / `VOICE_ANONYMOUS_DAILY_MINUTES` | Minutes of voice input per user per day, for signed-in and anonymous users | `120` / `30` |
 | `REPORTS_ADMIN_TOKEN` | Opens the developers' endpoints for error reports and logs (`GET /v1/reports/groups`, `GET /v1/diagnostics/:id`). Empty: they answer 404 | empty |
-| `REPORTS_WEBHOOK_URL` | Gets `{ "text": "…" }` when an error is seen for the first time or is suddenly common. Empty: nobody is told | empty |
+| `REPORTS_WEBHOOK_URL` | Told when an error is seen for the first time or is suddenly common: a Feishu custom bot, or anything that takes `{ "text": "…" }`, such as Slack. Empty: nobody is told | empty |
+| `REPORTS_WEBHOOK_SECRET` | The secret of the Feishu bot's signature check, if it is on | empty |
 | `VOICE_ORGANIZE_BASE_URL` / `VOICE_ORGANIZE_API_KEY` / `VOICE_ORGANIZE_MODEL` | The model that turns what was said into a clean instruction (an OpenAI-compatible API; the address ends at `/v1`). If any is empty, nothing is cleaned up | empty |
 | `VOICE_ORGANIZE_TIMEOUT_MS` | How long to wait for the clean-up before using what was said | `4000` |
 | `APNS_KEY_P8` / `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_TOPIC` | iPhone push notifications: the APNs key (.p8 contents; newlines may be written as `\n`), its key ID, your Apple team ID, and the app's bundle ID (`io.duolo.app`). If any is empty, nothing is sent to iPhones | empty |

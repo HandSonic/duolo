@@ -30,6 +30,7 @@ pub mod reports;
 pub mod settings;
 pub mod storage;
 pub mod store;
+pub mod system;
 pub mod text;
 pub mod tokens;
 pub mod tools;

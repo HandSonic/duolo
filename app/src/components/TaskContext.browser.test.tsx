@@ -1042,8 +1042,10 @@ describe("references from the page", () => {
     await act(async () => [...document.querySelectorAll<HTMLElement>(".db-tools .menu-item")].find((x) => x.textContent!.startsWith("devices"))!.querySelector("input")!.click());
     await press("Add 1 row to message");
     await click(".ctx-chip-label");
-    expect(one(".ctx-preview").textContent).toContain("Monday");
-    expect(one(".ctx-preview").textContent).not.toMatch(/Tuesday|devices|29/);
+    // Without the time it was read at, which can have a 29 of its own.
+    const preview = one(".ctx-preview").textContent!.replace(/\d+:\d+:\d+/, "");
+    expect(preview).toContain("Monday");
+    expect(preview).not.toMatch(/Tuesday|devices|29/);
   });
 
   it("asks which task when it covers the area, then opens that one with the reference", async () => {

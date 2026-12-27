@@ -62,8 +62,8 @@ final class CrashReceiver: NSObject, MXMetricManagerSubscriber, @unchecked Senda
             let day = ErrorReport.day(payload.timeStampEnd)
             for crash in payload.crashDiagnostics ?? [] {
                 let record = ErrorReport.crash(
-                    version: crash.applicationVersion, arch: crash.metaData.platformArchitecture, signal: crash.signal?.intValue,
-                    exceptionType: crash.exceptionType?.intValue, callStacks: crash.callStackTree.jsonRepresentation())
+                    version: crash.applicationVersion, system: crash.metaData.osVersion, arch: crash.metaData.platformArchitecture,
+                    signal: crash.signal?.intValue, exceptionType: crash.exceptionType?.intValue, callStacks: crash.callStackTree.jsonRepresentation())
                 Task { await queue.add(record, day: day) }
             }
         }

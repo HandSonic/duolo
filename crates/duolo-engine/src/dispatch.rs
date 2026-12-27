@@ -226,6 +226,7 @@ impl Engine {
     }
 
     fn save_previous_conversation(&self, bot: TaskId) -> Result<()> {
+        self.make_own_folder(bot)?;
         let folder = self.state().task(bot).map(|t| t.worktree.clone()).ok_or(UserError::TaskNotFound)?;
         let events = self.live.log.since(bot, 0)?;
         std::fs::write(folder.join(PREVIOUS_CONVERSATION), previous_conversation(&events))?;
@@ -1534,6 +1535,22 @@ mod tests {
         engine.name_task(bot, "Split the export work", None).unwrap();
         assert_eq!(engine.state().task(bot).unwrap().title, title);
         assert!(engine.instructions(bot).is_none_or(|i| i.contains("dispatch bot")));
+    }
+
+    /// Deleted by the user or a cleaning tool, its folder is made again: for its next start and its next conversation.
+    #[test]
+    fn the_bots_folder_is_made_again_when_it_is_gone() {
+        let (dir, mut engine, _) = engine_with_repo();
+        let bot = engine.open_bot_in(dir.path()).unwrap();
+        let key = engine.writer_key(bot).unwrap();
+        let folder = dir.path().join(BOT_FOLDER);
+        std::fs::remove_dir_all(&folder).unwrap();
+        engine.new_bot_conversation().unwrap();
+        assert!(folder.join(PREVIOUS_CONVERSATION).is_file());
+        std::fs::remove_dir_all(&folder).unwrap();
+        engine.start_agent(key).unwrap();
+        assert!(folder.is_dir());
+        engine.shutdown();
     }
 
     #[test]

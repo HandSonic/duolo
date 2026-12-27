@@ -26,6 +26,8 @@ data class ErrorReport(val day: String, val count: Int, val record: Record) {
         val name: String? = null,
         val exception: String? = null,
         val frames: List<Frame> = emptyList(),
+        /** The version of Android. */
+        val system: String? = null,
     )
 
     companion object {
@@ -40,8 +42,11 @@ data class ErrorReport(val day: String, val count: Int, val record: Record) {
         /** The architecture as the server takes it: `arm64-v8a` has a dash. */
         private fun arch(abi: String) = abi.replace('-', '_').take(20)
 
+        /** Android's version as the server takes it: a number, which a preview's name is not. */
+        private fun number(system: String) = system.takeIf { it.matches(Regex("[0-9][0-9.]{0,19}")) }
+
         /** An exception nothing caught: its class and where it came from, without its message. */
-        fun uncaught(error: Throwable, version: String, abi: String): Record {
+        fun uncaught(error: Throwable, version: String, system: String, abi: String): Record {
             // What the others were wrapped around; a cause may lead back to itself.
             val root = generateSequence(error) { it.cause }.take(20).last()
             val frames = root.stackTrace.take(MAX_FRAMES).map {
@@ -50,12 +55,13 @@ data class ErrorReport(val day: String, val count: Int, val record: Record) {
             return Record(
                 version, "android", arch(abi), "phone", "ui", source = "uncaught",
                 name = root.javaClass.name.substringAfterLast('.').take(MAX_NAME), frames = frames,
+                system = number(system),
             )
         }
 
         /** The app ended by the system: `ANR`, or a crash in native code. */
-        fun ended(exception: String, version: String, abi: String) =
-            Record(version, "android", arch(abi), "phone", "native", exception = exception)
+        fun ended(exception: String, version: String, system: String, abi: String) =
+            Record(version, "android", arch(abi), "phone", "native", exception = exception, system = number(system))
     }
 }
 

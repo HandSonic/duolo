@@ -35,6 +35,9 @@ it("reuses a blank task only when it was made the way the worktree switch makes 
   expect(reusableTask(project, "", opts, null)).toBe(blank);
   expect(reusableTask({ ...project, tasks: [inPlace] }, "", opts, true)).toBeUndefined();
   expect(reusableTask({ ...project, tasks: [inPlace] }, "", opts, false)).toBe(inPlace);
+  // One that works right on a branch there before it is not a new task on a branch of its own, nor the other way round.
+  expect(reusableTask({ ...project, tasks: [{ ...blank, existingBranch: true }] }, "", opts, true)).toBeUndefined();
+  expect(reusableTask(project, "", { ...opts, onBase: true }, true)).toBeUndefined();
   // Without a repository chosen (no git in the project), the switch decides nothing.
   expect(reusableTask({ ...project, tasks: [inPlace] }, "", {}, true)).toBe(inPlace);
 });

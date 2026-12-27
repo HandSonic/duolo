@@ -255,6 +255,8 @@ pub struct TaskView {
     pub permission: Option<Permission>,
     /// 直接在项目文件夹里运行（没有用 git）：没有分支，看改动、审阅、合并、分出新任务都用不了。
     pub in_place: bool,
+    /// It works right on a branch that was there before it, see `Task::existing_branch`.
+    pub existing_branch: bool,
     /// How many resources of each plugin the task may use (plugin id → count), for the toolbar's `task.grants`.
     pub grants: BTreeMap<String, usize>,
     /// 最近一次记下的改动统计（事件摘要里的，不现跑 git）；还没改过时为 null。侧边栏每行的第二行用。
@@ -1573,6 +1575,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
         issue: task.issue.as_ref().map(Into::into),
         permission: task.permission,
         in_place: task.in_place,
+        existing_branch: task.existing_branch,
         plan: task.plan,
         diff: digest.diff.map(|(files, insertions, deletions)| DiffView { files, insertions, deletions }),
         last: digest.last,
