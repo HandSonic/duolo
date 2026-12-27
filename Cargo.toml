@@ -80,6 +80,7 @@ missing_debug_implementations = "warn"
 all = { level = "warn", priority = -1 }
 
 [profile.release]
-lto = "thin"
+# "thin" links faster, but the programs come out a third bigger.
+lto = "fat"
 codegen-units = 1
 strip = true
