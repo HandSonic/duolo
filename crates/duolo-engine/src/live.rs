@@ -6776,6 +6776,43 @@ mod tests {
         engine.shutdown();
     }
 
+    /// The model and level shown for a terminal are its last reply's, also when changed there; a new start has said
+    /// nothing yet.
+    #[test]
+    fn a_terminal_tells_the_model_it_works_with() {
+        let (dir, mut engine, project) = engine_with("cat", "session_id_args = []\n");
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        assert_eq!(engine.model_in_use(key), None);
+        let worktree = engine.state().task(task).unwrap().worktree.display().to_string();
+        let folder: String =
+            worktree.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+        let sessions = dir.path().join("user-home/.claude/projects").join(folder);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let mut record = String::new();
+        for (model, effort) in [("claude-opus-5-5", "medium"), ("claude-opus-5-6", "high")] {
+            record += &format!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"2100-01-01T00:00:00Z\",\"effort\":\"{effort}\",\
+                 \"message\":{{\"model\":\"{model}\",\"content\":[]}}}}\n"
+            );
+            std::fs::write(sessions.join("aaaa-1.jsonl"), &record).unwrap();
+            let want = Some((model.to_string(), Some(effort.to_string())));
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while engine.model_in_use(key) != want {
+                assert!(Instant::now() < deadline, "{:?}", engine.model_in_use(key));
+                engine.poll_events();
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        assert_eq!(engine.chosen_model(key), None, "only told, not chosen for the task");
+        engine.stop_agent(key);
+        assert_eq!(engine.model_in_use(key), None);
+        engine.start_agent(key).unwrap();
+        assert_eq!(engine.model_in_use(key), None);
+        engine.shutdown();
+    }
+
     /// 同一个 worktree 里两个同种的 Agent（终端里审阅的那个后启动）：各认各的会话。
     #[test]
     fn agents_in_one_folder_keep_their_own_sessions() {

@@ -609,6 +609,8 @@ struct Inner {
     pending_model: Option<ModelSelection>,
     /// The session may use different defaults from the account's model catalog.
     model_defaults: ModelSelection,
+    /// What the session runs on, as the agent says itself or was told for each turn.
+    in_use: ModelSelection,
     /// 最近一次出错（一轮对话失败）时 Agent 说的原因。
     error: Option<String>,
     /// It refused to work until the user signs in: the ways it offers.
@@ -1036,6 +1038,20 @@ impl Chat {
     pub fn model_defaults(&self) -> (Option<String>, Option<String>) {
         let defaults = &self.link.inner().model_defaults;
         (defaults.model.clone(), defaults.effort.clone())
+    }
+
+    /// The model (as the agent names it in full) and level the session runs on; None until the agent said so, or
+    /// while another choice is still to be applied.
+    pub fn model_in_use(&self) -> Option<(String, Option<String>)> {
+        self.driver.look_up_in_use(&self.link);
+        let in_use = {
+            let inner = self.link.inner();
+            if inner.pending_model.is_some() {
+                return None;
+            }
+            inner.in_use.clone()
+        };
+        Some((in_use.model?, in_use.effort))
     }
 
     /// Schedule a model change without interrupting a turn or waiting for protocol requests.
@@ -1496,6 +1512,8 @@ trait Driver: Send + Sync {
     }
     /// The same for how full its context is ([`Link::context`]).
     fn look_up_context(&self, _link: &Link) {}
+    /// The same for what it runs on ([`Inner::in_use`]).
+    fn look_up_in_use(&self, _link: &Link) {}
     /// It can go back to before a message.
     fn goes_back(&self) -> bool {
         false

@@ -53,6 +53,16 @@ pub struct Context {
     pub window: Option<u64>,
 }
 
+/// What the session was answered with last ([`Format::in_use`]): its settings as they are, whoever changed them (the
+/// user in its terminal, too).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InUse {
+    /// The full id, as the record names it.
+    pub model: String,
+    /// The reasoning level; None when the record doesn't say.
+    pub effort: Option<String>,
+}
+
 /// The tokens one reply used ([`Format::usage`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Usage {
@@ -141,6 +151,11 @@ pub(crate) trait Format: std::fmt::Debug + Send + Sync {
 
     /// The model a line with a context ([`Format::context`]) was answered by, when the record says.
     fn model(&self, _line: &Value) -> Option<String> {
+        None
+    }
+
+    /// The model and level a line says the session runs on; None from lines that don't say, or are a subagent's.
+    fn in_use(&self, _line: &Value) -> Option<InUse> {
         None
     }
 
@@ -465,6 +480,7 @@ pub struct Sessions {
 #[derive(Debug)]
 pub struct Watch {
     entries: Receiver<Entry>,
+    in_use: Arc<Mutex<Option<InUse>>>,
     session: Arc<Mutex<Option<String>>>,
     target: Arc<Mutex<Option<String>>>,
     others: Arc<Mutex<Vec<String>>>,
@@ -527,6 +543,7 @@ impl Watch {
         *reader.others.lock().unwrap_or_else(|p| p.into_inner()) = sessions.others;
         reader.own = sessions.own;
         let session = Arc::clone(&reader.session);
+        let in_use = Arc::clone(&reader.in_use);
         let target = Arc::new(Mutex::new(None));
         let others = Arc::clone(&reader.others);
         let (stopped, paced, target_lock) = (Arc::clone(&stop), Arc::clone(&pace), Arc::clone(&target));
@@ -558,6 +575,7 @@ impl Watch {
                     LOCATE_EVERY
                 };
                 let session = reader.session.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                let in_use = reader.in_use.lock().unwrap_or_else(|p| p.into_inner()).clone();
                 let found = if sessions.pinned { reader.poll_pinned(locate) } else { reader.poll_locating(locate) };
                 let new = !found.is_empty();
                 for entry in found {
@@ -565,8 +583,12 @@ impl Watch {
                         return;
                     }
                 }
-                // New entries, or the session it reads changed (its id is kept for resuming): tell the owner now.
-                if new || *reader.session.lock().unwrap_or_else(|p| p.into_inner()) != session {
+                // New entries, the session it reads changed (its id is kept for resuming), or what it runs on: tell
+                // the owner now.
+                if new
+                    || *reader.session.lock().unwrap_or_else(|p| p.into_inner()) != session
+                    || *reader.in_use.lock().unwrap_or_else(|p| p.into_inner()) != in_use
+                {
                     paced.raise();
                 }
                 let nudged = paced.nudged.swap(false, Ordering::Relaxed);
@@ -581,7 +603,7 @@ impl Watch {
         if let Ok(handle) = spawned {
             let _ = pace.thread.set(handle.thread().clone());
         }
-        Self { entries, session, target, others, stop, pace }
+        Self { entries, in_use, session, target, others, stop, pace }
     }
 
     /// 不读会话记录，只用 Agent 自己的命令列出会话、认出会话编号（见 `listing`）。
@@ -604,12 +626,19 @@ impl Watch {
         if let Ok(handle) = spawned {
             let _ = pace.thread.set(handle.thread().clone());
         }
-        Self { entries, session, target: Arc::new(Mutex::new(None)), others, stop, pace }
+        let (in_use, target) = (Arc::default(), Arc::default());
+        Self { entries, in_use, session, target, others, stop, pace }
     }
 
     /// 上次之后新写进会话记录的内容，马上返回。
     pub fn take(&self) -> Vec<Entry> {
         self.entries.try_iter().collect()
+    }
+
+    /// What the session was answered with last, since the agent started; None before its first reply, or when its
+    /// records don't say.
+    pub fn in_use(&self) -> Option<InUse> {
+        self.in_use.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Raise `changes` whenever new entries come in or the session changes, so whoever takes them needn't keep asking.
@@ -678,6 +707,8 @@ struct Reader {
     resumed: Option<(PathBuf, u64)>,
     /// 正在读的会话的编号。
     session: Arc<Mutex<Option<String>>>,
+    /// See [`Watch::in_use`].
+    in_use: Arc<Mutex<Option<InUse>>>,
 }
 
 impl Reader {
@@ -700,6 +731,7 @@ impl Reader {
             others: Arc::new(Mutex::new(Vec::new())),
             resumed: None,
             session: Arc::new(Mutex::new(None)),
+            in_use: Arc::default(),
         }
     }
 
@@ -845,7 +877,8 @@ impl Reader {
         self.partial.push_str(&buf);
         let Some(end) = self.partial.rfind('\n') else { return Vec::new() };
         let complete: String = self.partial.drain(..=end).collect();
-        complete
+        let mut in_use = None;
+        let entries = complete
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter(|v| {
@@ -855,8 +888,13 @@ impl Reader {
                         .and_then(Value::as_str)
                         .is_some_and(|t| t.get(..19).unwrap_or(t) >= &self.since[..])
             })
+            .inspect(|v| in_use = self.format.in_use(v).or(in_use.take()))
             .flat_map(|v| self.format.parse(&v))
-            .collect()
+            .collect();
+        if in_use.is_some() {
+            *self.in_use.lock().unwrap_or_else(|p| p.into_inner()) = in_use;
+        }
+        entries
     }
 }
 
@@ -977,6 +1015,11 @@ pub(crate) fn tool_target(input: &Value) -> String {
         Value::Array(parts) => short(&parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
         _ => input["description"].as_str().map(short).unwrap_or_default(),
     }
+}
+
+/// A field of a record that says something: a string, not empty.
+fn said(field: &Value) -> Option<String> {
+    field.as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 /// 第一行，最多 160 个字符。
@@ -1161,6 +1204,19 @@ mod tests {
             vec![Entry::Agent("Looking.".into()), Entry::Tool { tool: "Edit".into(), target: "src/guard.ts".into() }]
         );
         assert!(r.poll().is_empty());
+        let in_use = || r.in_use.lock().unwrap().clone().map(|u| (u.model, u.effort));
+        assert_eq!(in_use(), None, "a reply that doesn't say");
+        // The last reply counts: the user changed both in the terminal. Not a subagent's, nor a made-up one.
+        let mut say = |model: &str, effort: &str, side: bool| {
+            writeln!(f, r#"{{"type":"assistant","isSidechain":{side},"timestamp":"{now}Z","effort":"{effort}","message":{{"model":"{model}"}}}}"#).unwrap();
+        };
+        say("claude-opus-5-5", "medium", false);
+        say("claude-opus-5-6", "high", false);
+        say("claude-haiku-5-5", "low", true);
+        say("<synthetic>", "low", false);
+        assert!(r.poll().is_empty());
+        let in_use = r.in_use.lock().unwrap().clone().unwrap();
+        assert_eq!((in_use.model.as_str(), in_use.effort.as_deref()), ("claude-opus-5-6", Some("high")));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use super::{modified, tool_target, Entry, Format};
+use super::{modified, said, tool_target, Entry, Format, InUse};
 
 const FILE: &str = "chat_history.jsonl";
 
@@ -66,6 +66,13 @@ impl Format for Grok {
             }
             _ => Vec::new(),
         }
+    }
+
+    fn in_use(&self, v: &Value) -> Option<InUse> {
+        if v["type"] != "assistant" {
+            return None;
+        }
+        Some(InUse { model: said(&v["model_id"])?, effort: said(&v["reasoning_effort"]) })
     }
 
     fn dated(&self) -> bool {
@@ -201,5 +208,13 @@ mod tests {
         let found = Grok.find(data.path(), Path::new("/w/shop/1-export"), "s1").unwrap();
         assert_eq!(Grok.session_id(&found).as_deref(), Some("s1"));
         assert_eq!(decode("%E4%BB%BB%E5%8A%A1"), Some("任务".into()));
+    }
+
+    #[test]
+    fn a_reply_names_its_model_and_level() {
+        let reply = json!({"type": "assistant", "content": "Hi", "model_id": "grok-x", "reasoning_effort": "high"});
+        assert_eq!(Grok.in_use(&reply), Some(InUse { model: "grok-x".into(), effort: Some("high".into()) }));
+        assert_eq!(Grok.in_use(&json!({"type": "assistant", "content": "Hi"})), None);
+        assert_eq!(Grok.in_use(&json!({"type": "user", "model_id": "grok-x"})), None);
     }
 }

@@ -177,6 +177,63 @@ it("uses the active session's defaults without pinning its model", async () => {
   expect(save).toHaveBeenCalledWith(9, 2, null, "low", false);
 });
 
+it("shows what the running agent says it works with, whatever the task was set to", async () => {
+  const found = { ...catalog, models: catalog.models.map((m) => ({ ...m, resolved: `demo-${m.id}-1` })) };
+  const inUse = (over: object, model?: string): Task => ({
+    ...task, model, modelControls: { ...controls, live: false, effort: null, ...over },
+  });
+  const shown = () => [one(".foot-model .model-name").textContent, document.querySelector(".foot-model .effort-name")?.textContent];
+  // Not started or nothing said yet: the default, with its own level.
+  const { draw } = await render(inUse({}), terminal, found);
+  expect(shown()).toEqual(["Model One", "Medium"]);
+  // By its full id, as its records name it.
+  await draw(inUse({ modelInUse: "demo-two-1", effortInUse: "xhigh" }));
+  expect(shown()).toEqual(["Model Two", "Extra high"]);
+  expect(one(".foot-model").title).toContain("Model Two");
+  // Changed in the terminal after one was chosen for the task.
+  await draw(inUse({ modelInUse: "demo-one-1", effortInUse: "low" }, "two"));
+  expect(shown()).toEqual(["Model One", "Low"]);
+  // One the list doesn't have, and no level said: none is made up.
+  await draw(inUse({ modelInUse: "demo-next-2" }));
+  expect(shown()).toEqual(["demo-next-2", undefined]);
+});
+
+it("keeps the name of the chosen variant that the agent's records leave out", async () => {
+  const plain = { ...catalog.models[0], resolved: "demo-one-1" };
+  const wide = { ...plain, id: "one[1m]", name: "Model One (1M)", resolved: "demo-one-1[1m]", default: false };
+  const on = (modelInUse: string, model?: string): Task => ({ ...task, model, modelControls: { ...controls, modelInUse } });
+  const name = () => one(".foot-model .model-name").textContent;
+  const { draw } = await render(on("demo-one-1", "one[1m]"), terminal, { ...catalog, models: [plain, wide] });
+  expect(name()).toBe("Model One (1M)");
+  await draw(on("demo-one-1"));
+  expect(name()).toBe("Model One");
+  // An agent that does tell it.
+  await draw(on("demo-one-1[1m]"));
+  expect(name()).toBe("Model One (1M)");
+});
+
+it("goes back to the task's own choice after the model was changed in the terminal", async () => {
+  const found = { ...catalog, models: catalog.models.map((m) => ({ ...m, resolved: `demo-${m.id}-1` })) };
+  const moved = { ...task, modelControls: { ...controls, live: false, effort: null, modelInUse: "demo-two-1", effortInUse: "low" } };
+  const { confirm, save, draw } = await render(moved, terminal, found);
+  // The level is of the model that runs; choosing it keeps that model.
+  await click(".foot-model");
+  expect([slider().max, slider().value]).toEqual(["1", "0"]);
+  await click(".foot-model");
+  await openModels();
+  expect(one(".task-models .menu-item[aria-pressed=true]").textContent).toContain("Model Two");
+  await item(1);
+  await click(".effort-done");
+  await act(async () => { await confirm.mock.lastCall![0].run(); });
+  expect(save).toHaveBeenLastCalledWith(9, 2, null, null, true);
+  // Nothing changed: nothing to restart for.
+  confirm.mockClear();
+  await draw({ ...moved, modelControls: { ...moved.modelControls, modelInUse: "demo-one-1", effortInUse: "medium" } });
+  await openModels();
+  await item(1);
+  expect(confirm).not.toHaveBeenCalled();
+});
+
 it("shows the fallback and allows clearing a refused model", async () => {
   const { save } = await render({ ...task, model: "missing", modelNote: { agent: "demo", seq: 5, model: "missing" } });
   expect(one(".foot-model .model-name").textContent).toBe("Model One");

@@ -240,6 +240,9 @@ export interface Task {
     effort: string | null;
     defaultModel?: string | null;
     defaultEffort?: string | null;
+    /** What the running agent really works with, as it says itself: the model's full id, and the level. */
+    modelInUse?: string;
+    effortInUse?: string;
   };
   /** The writer was last started without the model chosen for the task, on its own default: said at the top until closed. */
   modelNote: ModelNote | null;
@@ -1226,6 +1229,8 @@ export interface ModelInfo {
   /** The agent's name for it; left out when it gives none. */
   name?: string;
   description?: string;
+  /** The full id behind an alias, as the agent's records name it; left out when it doesn't say. */
+  resolved?: string;
   /** The one it uses when none is chosen; left out when not. */
   default?: boolean;
   /** Valid for a manually entered id, omitted from suggestions. */
