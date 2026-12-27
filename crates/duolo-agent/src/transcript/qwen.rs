@@ -9,7 +9,9 @@ use std::time::SystemTime;
 use duolo_core::tokens::Tokens;
 use serde_json::Value;
 
-use super::{claude::dir_name, recent_sessions, tool_target, user_text, Context, Entry, Format, Usage, UsageState};
+use super::{
+    claude::dir_name, recent_sessions, said, tool_target, user_text, Context, Entry, Format, InUse, Usage, UsageState,
+};
 
 #[derive(Debug)]
 pub(super) struct Qwen;
@@ -51,6 +53,14 @@ impl Format for Qwen {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// Its records don't say the reasoning level.
+    fn in_use(&self, v: &Value) -> Option<InUse> {
+        if v["type"] != "assistant" || v["isSidechain"] == true {
+            return None;
+        }
+        Some(InUse { model: said(&v["model"])?, effort: None })
     }
 
     fn context(&self, v: &Value) -> Option<Context> {
@@ -116,5 +126,12 @@ mod tests {
         assert_eq!(Qwen.context(&reply), Some(Context { tokens: 18460, window: Some(1048576) }));
         let context_file = json!({"type": "user", "provenance": "system", "message": {"parts": [{"text": "rules"}]}});
         assert!(Qwen.parse(&context_file).is_empty());
+    }
+
+    #[test]
+    fn a_reply_names_its_model() {
+        let reply = json!({"type": "assistant", "model": "qwen-x", "message": {"parts": []}});
+        assert_eq!(Qwen.in_use(&reply), Some(InUse { model: "qwen-x".into(), effort: None }));
+        assert_eq!(Qwen.in_use(&json!({"type": "system", "model": "qwen-x"})), None);
     }
 }

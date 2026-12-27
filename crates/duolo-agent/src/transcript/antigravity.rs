@@ -12,7 +12,7 @@ use duolo_core::tokens::Tokens;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
-use super::{modified, short, tool_target, user_text, Context, Entry, Format, Usage, UsageState};
+use super::{modified, said, short, tool_target, user_text, Context, Entry, Format, InUse, Usage, UsageState};
 
 #[derive(Debug)]
 pub(super) struct Antigravity;
@@ -61,6 +61,14 @@ impl Format for Antigravity {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The level is part of the model's id (`…-high`).
+    fn in_use(&self, v: &Value) -> Option<InUse> {
+        if v["type"] != "PLANNER_RESPONSE" {
+            return None;
+        }
+        Some(InUse { model: said(&v["model"])?, effort: None })
     }
 
     fn context(&self, v: &Value) -> Option<Context> {
@@ -381,5 +389,12 @@ mod tests {
         assert_eq!(folder("a"), Some(PathBuf::from("/wt/my shop")));
         assert_eq!(folder("b"), folder("a"), "a subagent's");
         assert_eq!((folder("c"), folder("gone")), (None, None));
+    }
+
+    #[test]
+    fn a_reply_names_its_model() {
+        let reply = json!({"type": "PLANNER_RESPONSE", "source": "MODEL", "model": "gemini-x-high"});
+        assert_eq!(Antigravity.in_use(&reply), Some(InUse { model: "gemini-x-high".into(), effort: None }));
+        assert_eq!(Antigravity.in_use(&json!({"type": "PLANNER_RESPONSE"})), None);
     }
 }

@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Cpu, Infinity as InfinityIcon, RotateCcw, Zap } from "lucide-react";
 
 import { useT, type MessageKey, type Translate } from "../i18n";
-import { api, type Agent, type Task } from "../lib/api";
+import { api, type Agent, type ModelInfo, type Task } from "../lib/api";
 import { isLive } from "../lib/format";
 import { composing } from "../lib/platform";
 import { Popover } from "./AgentMenu";
@@ -25,6 +25,17 @@ function effortName(t: Translate, level?: string | null) {
   if (!level) return t("model.default");
   const key = levels.get(level);
   return key ? t(key) : level;
+}
+
+/** An id without the variant some agents add in brackets (Claude's `[1m]`), which their records leave out. */
+const base = (id?: string | null) => id?.replace(/\[[^[\]]*\]$/, "");
+
+/** The model of `list` an agent means by `id`; `chosen` when it can be that one: a record doesn't tell its variant. */
+function listed(id: string, chosen: ModelInfo | undefined, list: ModelInfo[]) {
+  const exact = (m: ModelInfo) => m.id === id || m.resolved === id;
+  const close = (m: ModelInfo) => base(m.id) === base(id) || base(m.resolved) === base(id);
+  if (chosen && (exact(chosen) || (base(id) === id && close(chosen)))) return chosen;
+  return list.find(exact) ?? list.find(close);
 }
 
 interface PanelProps {
@@ -207,12 +218,25 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
     return info ? modelName(info) : key ?? controls.defaultModel ?? t("model.default");
   };
   const defaultLevel = (key: string | null) => (!key ? controls.defaultEffort : null) ?? find(key)?.defaultEffort ?? null;
-  const available = options(id);
-  const effort = !task.modelNote && controls.effort && available.includes(controls.effort) ? controls.effort : null;
-  const name = nameOf(id);
+  // What the running agent says it works with comes first: it may have been changed in its own terminal.
+  const { modelInUse, effortInUse } = controls;
+  const inUse = modelInUse ? listed(modelInUse, find(id), list) : null;
+  const name = modelInUse ? (inUse ? modelName(inUse) : modelInUse) : nameOf(id);
+  const chosen = !task.modelNote && controls.effort && options(id).includes(controls.effort) ? controls.effort : null;
+  // Changed in its own terminal since: the menu starts from what runs, and the task's own choice is a change again.
+  const otherModel = !!modelInUse && inUse !== find(id);
+  const otherEffort = !!effortInUse && effortInUse !== (chosen ?? defaultLevel(id)) && options(id).includes(effortInUse);
+  const moved = otherModel || otherEffort;
+  const current = otherModel ? inUse?.id ?? modelInUse : id;
+  const available = options(current);
+  const effort = !moved ? chosen : effortInUse && available.includes(effortInUse) ? effortInUse : null;
+  const unchanged = (model: string | null, next: string | null) =>
+    model === (otherModel ? current : requested) && next === (moved ? effort : controls.effort ?? null);
   const hasEffort = !modelLocked && available.length > 0;
-  const level = menu && !restart && menu.model === id ? menu.effort : effort;
-  const label = hasEffort ? effortName(t, level ?? defaultLevel(id)) : null;
+  const level = menu && !restart && menu.model === current ? menu.effort : effort;
+  // Without a level from the agent, the one set for the task says nothing of another model.
+  const label = effortInUse ? effortName(t, effortInUse)
+    : hasEffort && !otherModel ? effortName(t, level ?? defaultLevel(id)) : null;
   const title = modelLocked ? t("model.fromSettings")
     : [t(hasEffort ? "model.effort.choose" : "model.title"), name, label].filter(Boolean).join(" · ");
   const choices = menu ? options(menu.model) : [];
@@ -223,7 +247,7 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
   const apply = (model: string | null, next: string | null) => {
     const keepOpen = menu?.page === "effort" && !restart;
     if (!keepOpen) close();
-    if (requested === model && (keepOpen ? menu.effort : controls.effort) === next) return;
+    if (keepOpen ? model === menu.model && next === menu.effort : unchanged(model, next)) return;
     const run = () => api.setTaskModel(task.id, agent.id, model, next, restart);
     if (restart) {
       onConfirm({
@@ -244,9 +268,11 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
   const selectModel = (model: string | null) => {
     if (!menu) return;
     const supported = options(model);
-    const next = menu.effort && supported.includes(menu.effort) ? menu.effort : null;
+    // A level set in the agent's terminal goes with the model there; another model gets the one chosen here.
+    const kept = moved && model !== current && menu.effort === effort ? chosen : menu.effort;
+    const next = kept && supported.includes(kept) ? kept : null;
     // Pick both settings before asking to restart a running terminal.
-    if (supported.length && (restart || requested === model)) {
+    if (supported.length && (restart || (otherModel ? current : requested) === model)) {
       setMenu({ ...menu, page: "effort", model, effort: next });
     } else {
       apply(model, next);
@@ -281,11 +307,11 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
           catalog.onOpen();
           const button = e.currentTarget;
           const right = button.getBoundingClientRect().right - button.closest("footer")!.getBoundingClientRect().left;
-          setMenu({ page: hasEffort ? "effort" : "model", right, keyboard: !e.detail, model: id, effort });
+          setMenu({ page: hasEffort ? "effort" : "model", right, keyboard: !e.detail, model: current, effort });
         }}
       >
         <Cpu size={14} strokeWidth={1.75} />
-        <span className="model-name ellipsis">{modelLocked ? t("model.title") : name}</span>
+        <span className="model-name ellipsis">{modelLocked && !modelInUse ? t("model.title") : name}</span>
         {label && <span className="effort-name ellipsis">{label}</span>}
       </button>
       {menu && (
@@ -299,7 +325,7 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
               options={choices}
               keyboard={menu.keyboard}
               level={menu.effort ?? defaultLevel(menu.model)}
-              pending={restart && menu.model !== requested}
+              pending={restart && menu.model !== (otherModel ? current : requested)}
               onModels={() => setMenu({ ...menu, page: "model" })}
               onPick={(choice) => apply(menu.model, choice)}
               onDone={() => apply(menu.model, menu.effort)}
@@ -307,7 +333,7 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
           ) : (
             <ModelOptions
               catalog={catalog}
-              list={list.filter((m) => !m.hidden)}
+              list={list}
               selected={menu.model ?? undefined}
               pick={(m) => selectModel(m?.id ?? null)}
               hint={t(effortLocked ? "model.fromSettings" : controls.live ? "model.nextTurn" : "model.taskHint")}

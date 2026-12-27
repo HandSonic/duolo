@@ -1571,12 +1571,77 @@ fn claude_lists_its_models_and_refuses_one_it_does_not_have() {
     let spec = Spec { protocol: Protocol::Claude, model: Some("nope".into()), ..Spec::default() };
     let mut c = chat("models-claude.txt", spec);
     let updates = until(&mut c, "the refusal", |_, u| !refused(u).is_empty());
-    // Its own "default" entry is left out: the one it stands for is marked.
-    assert_eq!(models_of(&updates), [("opus".into(), true), ("haiku".into(), false)]);
+    // Its own "default" entry, what it recommends, is left out: the one its settings name is marked.
+    assert_eq!(
+        models_of(&updates),
+        [("opus".into(), false), ("claude-opus-5-6".into(), true), ("haiku".into(), false)]
+    );
+    assert_eq!(c.model_defaults(), (Some("claude-opus-5-6".into()), Some("high".into())));
     assert!(!c.can_set_model());
     assert!(updates.iter().any(|u| matches!(u, Update::Models(list) if list[0].efforts == ["low", "high", "max"])));
     assert_eq!(refused(&updates), ["nope"]);
+    until(&mut c, "the handshake", |c, _| c.model_in_use().is_some());
+    assert_eq!(c.model_in_use(), Some(("claude-opus-5-6".into(), Some("high".into()))), "still on its own");
     c.stop();
+}
+
+#[test]
+fn claudes_default_is_the_users_own_model_or_the_recommended_one() {
+    let open = |fixture| {
+        let mut c = chat(fixture, Spec { protocol: Protocol::Claude, ..Spec::default() });
+        let updates = until(&mut c, "the models", |_, u| u.iter().any(|u| matches!(u, Update::Models(_))));
+        let default = updates.into_iter().find_map(|u| match u {
+            Update::Models(models) => Some(models.into_iter().find(|m| m.default).expect("a default")),
+            _ => None,
+        });
+        let defaults = c.model_defaults();
+        c.stop();
+        (default.unwrap(), defaults)
+    };
+    // A version that doesn't tell its settings: the one it recommends.
+    let (default, defaults) = open("models-claude-old.txt");
+    assert_eq!((default.id.as_str(), default.resolved.as_deref()), ("opus", Some("claude-opus-5-5")));
+    assert_eq!(defaults, (Some("opus".into()), None));
+    // One it doesn't list, a gateway's: known, but not suggested.
+    let (default, defaults) = open("models-claude-own.txt");
+    assert_eq!((default.id.as_str(), default.hidden), ("glm-9", true));
+    assert_eq!(defaults, (Some("glm-9".into()), None));
+}
+
+/// Changed by a command of the agent's own, within the session.
+#[test]
+fn a_chat_tells_the_model_it_works_with_after_it_changed() {
+    let in_use = |model: &str, effort: Option<&str>| Some((model.to_string(), effort.map(String::from)));
+    for (protocol, fixture, before, after) in [
+        (
+            Protocol::Claude,
+            "models-claude-changed.txt",
+            in_use("claude-opus-5-6", Some("high")),
+            in_use("claude-haiku-5-5", None),
+        ),
+        (Protocol::Acp, "models-acp-changed.txt", in_use("opus", Some("high")), in_use("haiku", Some("low"))),
+    ] {
+        let mut c = chat(fixture, Spec { protocol, ..Spec::default() });
+        until(&mut c, "the first model", |c, _| c.model_in_use().is_some());
+        assert_eq!(c.model_in_use(), before);
+        c.send("/model haiku");
+        until(&mut c, "the other model", |c, _| c.model_in_use() == after);
+        c.stop();
+    }
+}
+
+#[test]
+fn pi_tells_the_model_it_works_with() {
+    let open = |model: Option<&str>| {
+        let spec = Spec { protocol: Protocol::Pi, model: model.map(String::from), ..Spec::default() };
+        let mut c = chat("models-pi.txt", spec);
+        until(&mut c, "the model", |c, _| c.model_in_use().is_some());
+        let in_use = c.model_in_use().unwrap();
+        c.stop();
+        in_use
+    };
+    assert_eq!(open(None), ("one/b".into(), Some("high".into())));
+    assert_eq!(open(Some("one/a")), ("one/a".into(), Some("low".into())));
 }
 
 #[test]
@@ -1652,6 +1717,16 @@ fn codex_goes_back_to_the_configured_default_after_starting_on_a_chosen_model() 
         c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
     });
     assert!(updates.contains(&Update::Entry(Entry::Agent("personal high".into()))), "not the catalog's: {updates:?}");
+    assert_eq!(c.model_in_use(), Some(("personal".into(), Some("high".into()))));
+    // The config's level is for any model that has it, as when Codex itself is started with another one.
+    c.set_model(Some("gpt-a".into()), None);
+    assert_eq!(c.model_in_use(), None, "still to be applied");
+    c.send("Again");
+    let updates = until(&mut c, "the next turn", |c, u| {
+        c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
+    });
+    assert!(updates.contains(&Update::Entry(Entry::Agent("gpt-a high".into()))), "{updates:?}");
+    assert_eq!(c.model_in_use(), Some(("gpt-a".into(), Some("high".into()))));
 }
 
 #[test]
@@ -1738,12 +1813,25 @@ fn models_are_listed_from_the_handshake_alone() {
     let timeout = Duration::from_secs(60);
     assert_eq!(
         ids(Chat::list_models(spec(Protocol::Claude, "models-claude.txt"), timeout).unwrap()),
-        ["opus", "haiku"]
+        ["opus", "claude-opus-5-6", "haiku"]
     );
     assert_eq!(
         ids(Chat::list_models(spec(Protocol::Codex, "models-codex.txt"), timeout).unwrap()),
         ["gpt-a", "gpt-b", "gpt-old"]
     );
+    // The default is the one the user's config names, at its level; not what the agent recommends.
+    for (protocol, name, id, effort) in
+        [(Protocol::Codex, "models-codex-own.txt", "gpt-b", "xhigh"), (Protocol::Pi, "models-pi.txt", "one/b", "high")]
+    {
+        let models = Chat::list_models(spec(protocol, name), timeout).unwrap();
+        let default: Vec<_> = models.iter().filter(|m| m.default).collect();
+        assert_eq!(default.len(), 1);
+        assert_eq!((default[0].id.as_str(), default[0].default_effort.as_deref()), (id, Some(effort)));
+    }
+    // Codex's level goes for any model that has it.
+    let models = Chat::list_models(spec(Protocol::Codex, "models-codex-own.txt"), timeout).unwrap();
+    let efforts: Vec<_> = models.iter().map(|m| m.default_effort.as_deref()).collect();
+    assert_eq!(efforts, [Some("xhigh"), Some("xhigh"), Some("low")]);
     // A declared extension may supply models at initialization or via a session-free request.
     let acp = |fixture| Spec { acp_model_list: Some("demo/list_models".into()), ..spec(Protocol::Acp, fixture) };
     let init = Chat::list_models(acp("models-acp-init.txt"), timeout).unwrap();
@@ -1788,7 +1876,9 @@ fn real_models_claude() {
 #[test]
 #[ignore = "needs a logged-in codex"]
 fn real_models_codex() {
-    eprintln!("{:#?}", real_models("codex"));
+    let models = real_models("codex");
+    eprintln!("{models:#?}");
+    assert!(models.iter().any(|m| m.default), "the default is marked");
 }
 
 #[test]

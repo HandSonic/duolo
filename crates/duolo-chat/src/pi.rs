@@ -5,13 +5,15 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use duolo_core::models::ModelInfo;
+use duolo_core::models::{set_default, ModelInfo};
 use duolo_core::{t, FormAnswer, Question, QuestionOption, TextInput};
 use serde_json::{json, Value};
 
 use crate::conversation::Conversation;
 use crate::rpc::{lock, wait, Failure, Incoming, RpcError};
-use crate::{Ask, Asked, CommandInfo, Driver, FormReply, Link, Outgoing, PendingAsk, Spec, SETUP_TIMEOUT};
+use crate::{
+    Ask, Asked, CommandInfo, Driver, FormReply, Link, ModelSelection, Outgoing, PendingAsk, Spec, SETUP_TIMEOUT,
+};
 
 #[derive(Default)]
 pub(crate) struct Pi {
@@ -21,14 +23,24 @@ pub(crate) struct Pi {
     stats: Asked,
 }
 
+/// The model and thinking level a `get_state` reply says it is on.
+fn in_use(state: &Value) -> ModelSelection {
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let model = &state["model"];
+    ModelSelection {
+        model: text(&model["provider"]).zip(text(&model["id"])).map(|(provider, id)| format!("{provider}/{id}")),
+        effort: text(&state["thinkingLevel"]),
+    }
+}
+
 impl Driver for Pi {
     fn open(&self, link: &Link, spec: &Spec) -> Result<(), Failure> {
-        let state = wait(&link.rpc.request("get_state", json!({})), Some(SETUP_TIMEOUT))?;
-        let Some(id) = state["sessionId"].as_str().filter(|id| !id.is_empty()) else {
+        let mut state = wait(&link.rpc.request("get_state", json!({})), Some(SETUP_TIMEOUT))?;
+        let Some(id) = state["sessionId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned) else {
             return Err(Failure::Rejected(RpcError { code: 0, message: t("error.agentNotRunning") }));
         };
         let resuming = spec.session.is_some() || spec.resume_latest;
-        if spec.session.as_deref().is_some_and(|wanted| wanted != id) || (spec.require_session && !resuming) {
+        if spec.session.as_deref().is_some_and(|wanted| *wanted != id) || (spec.require_session && !resuming) {
             return Err(crate::not_picked_up());
         }
         if resuming {
@@ -44,16 +56,19 @@ impl Driver for Pi {
             });
             link.end_history(true);
         }
-        link.set_session(id);
+        link.set_session(&id);
         if let Some(model) = &spec.model {
             let selected = model.split_once('/').is_some_and(|(provider, name)| {
                 let params = json!({"provider":provider, "modelId":name});
                 wait(&link.rpc.request("set_model", params), Some(SETUP_TIMEOUT)).is_ok()
             });
-            if !selected {
+            if selected {
+                state = wait(&link.rpc.request("get_state", json!({})), Some(SETUP_TIMEOUT)).unwrap_or_default();
+            } else {
                 link.model_refused(model);
             }
         }
+        link.inner().in_use = in_use(&state);
         if !resuming {
             link.first_prompt(spec);
         }
@@ -62,7 +77,7 @@ impl Driver for Pi {
 
     fn list_models(&self, link: &Link, _: &Spec) -> Result<Vec<ModelInfo>, Failure> {
         let data = wait(&link.rpc.request("get_available_models", json!({})), Some(SETUP_TIMEOUT))?;
-        Ok(data["models"]
+        let mut models: Vec<_> = data["models"]
             .as_array()
             .into_iter()
             .flatten()
@@ -74,7 +89,13 @@ impl Driver for Pi {
                     ..ModelInfo::new(format!("{provider}/{id}"))
                 })
             })
-            .collect())
+            .collect();
+        let state = wait(&link.rpc.request("get_state", json!({})), Some(SETUP_TIMEOUT)).unwrap_or_default();
+        let current = in_use(&state);
+        if let Some(model) = &current.model {
+            set_default(&mut models, model, current.effort.as_deref());
+        }
+        Ok(models)
     }
 
     fn prompt(&self, link: &Link, message: &Outgoing) -> Result<(), String> {

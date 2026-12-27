@@ -290,6 +290,11 @@ pub struct ModelControlsView {
     pub effort: Option<String>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
+    /// What the running agent really works with, as it says itself: the model's full id, and the level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_in_use: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_in_use: Option<String>,
 }
 
 /// An agent started without the model chosen for its task: the event's number (closing the note remembers it), the
@@ -1488,6 +1493,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
     let model = selected.filter(|m| !m.id.is_empty()).map(|m| m.id.clone());
     let model_controls = writer.and_then(|a| {
         let key = task.key(a.id);
+        let (model_in_use, effort_in_use) = engine.model_in_use(key).map_or((None, None), |(m, e)| (Some(m), e));
         let chat = engine.surface_of(key) == Surface::Chat;
         let plugin = engine.agents().get(&a.kind).ok()?;
         if !chat && !plugin.picks_model() {
@@ -1498,6 +1504,8 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
         Some(ModelControlsView {
             default_model,
             default_effort,
+            model_in_use,
+            effort_in_use,
             supports_effort: plugin.picks_effort(chat),
             live,
             // The account whose models apply: the running chat's, else the one it starts with next. Without one
