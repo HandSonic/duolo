@@ -339,8 +339,8 @@ pub mod slot {
     pub const SIDEBAR_FOOTER: &str = "sidebar.footer";
     /// A button in the row at the top of the sidebar, by Automations. Its window is for the whole app.
     pub const SIDEBAR_TOP: &str = "sidebar.top";
-    /// A button at the bottom of the sidebar that shows its window docked at the right of the main window, beside
-    /// the tasks, and hides it again. Its window is for the whole app.
+    /// A button in the row at the top of the sidebar that shows its window docked at the right of the main window,
+    /// beside the tasks, and hides it again. Its window is for the whole app.
     pub const APP_DOCK: &str = "app.dock";
     /// Every slot. A new one also needs its check in the manifest validator; a test goes through these.
     pub const ALL: &[&str] = &[TASK_TOOLBAR, TASK_MORE, PROJECT_MENU, SIDEBAR_FOOTER, SIDEBAR_TOP, APP_DOCK];
@@ -625,6 +625,7 @@ pub const RESERVED_SHORTCUTS: &[&str] = &[
     "⌘⌥N",
     "⌘⌥B",
     "⌘⇧E",
+    "⌘⇧M",
 ];
 
 /// A shortcut a plugin's button or menu item may claim: ⌘ with ⌥ and/or ⇧, then one letter, digit, arrow or
@@ -685,6 +686,7 @@ pub const ICONS: &[&str] = &[
     "link",
     "list-checks",
     "message-square",
+    "message-square-plus",
     "music",
     "play",
     "refresh-cw",
@@ -697,6 +699,7 @@ pub const ICONS: &[&str] = &[
     "star",
     "terminal",
     "upload",
+    "users",
     "wrench",
     "x",
     "zap",

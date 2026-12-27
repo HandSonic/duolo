@@ -1,16 +1,17 @@
 //! Oracle Database, through Oracle's own client library (Instant Client), which `client` finds or installs.
 //! Parameters are bound by position (`:1`, `:2`) and sent apart from the SQL.
 use std::io::Read;
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use crate::model::{Action, Operation};
+use crate::model::{Action, Operation, Server};
 use anyhow::{bail, ensure, Result};
 use duolo_core::t;
 use oracle::sql_type::{Blob, Clob, OracleType, ToSql};
 use oracle::{Connection, Connector, SqlValue};
 use serde_json::Value as Json;
 
-use super::{hex, statement, Output, Paging, MAX_BYTES, MAX_ROWS, TIMEOUT};
+use super::{hex, statement, timed_out, Output, Paging, MAX_BYTES, MAX_ROWS, TIMEOUT};
 
 // Every schema not maintained by Oracle itself (`oracle_maintained` exists since 12c), as PostgreSQL lists every
 // schema but its catalogs. Aliases are quoted so the columns come back lower case, as from the other drivers.
@@ -18,8 +19,7 @@ const TABLES: &str = r#"SELECT owner AS "schema", table_name AS "name", 'TABLE' 
       WHERE owner IN (SELECT username FROM all_users WHERE oracle_maintained = 'N') AND (dropped IS NULL OR dropped = 'NO')
     UNION ALL
     SELECT owner, view_name, 'VIEW' FROM all_views
-      WHERE owner IN (SELECT username FROM all_users WHERE oracle_maintained = 'N')
-    ORDER BY 1, 2"#;
+      WHERE owner IN (SELECT username FROM all_users WHERE oracle_maintained = 'N')"#;
 // Without a schema the session's own: an empty string binds as NULL in Oracle, which NVL replaces.
 const COLUMNS: &str = r#"SELECT c.column_name AS "name",
       c.data_type || CASE
@@ -117,6 +117,9 @@ fn cell(value: &SqlValue) -> Result<Option<String>> {
 fn rows(result: oracle::ResultSet<oracle::Row>, out: &mut Output) -> Result<()> {
     for row in result {
         let row = row?;
+        if out.skips() {
+            continue;
+        }
         let cells = row.sql_values().iter().map(cell).collect::<Result<Vec<_>>>()?;
         // One row past the limit was fetched only to say the result was cut short.
         if !out.push(cells) {
@@ -130,7 +133,7 @@ fn rows(result: oracle::ResultSet<oracle::Row>, out: &mut Output) -> Result<()> 
 /// server rolls back whatever a session cut short hadn't committed.
 fn limit(conn: &Connection, deadline: Instant) -> Result<()> {
     let left = deadline.saturating_duration_since(Instant::now());
-    ensure!(left >= Duration::from_millis(1), "Timed out after {} seconds", TIMEOUT.as_secs());
+    ensure!(left >= Duration::from_millis(1), "{}", timed_out(TIMEOUT));
     conn.set_call_timeout(Some(left))?;
     Ok(())
 }
@@ -154,7 +157,7 @@ fn execute(conn: &Connection, op: &Operation, deadline: Instant) -> Result<Outpu
             .lob_locator()
             .build()
     };
-    let mut out = Output::default();
+    let mut out = Output::of(op);
     let columns = |info: &[oracle::ColumnInfo]| info.iter().map(|c| c.name().to_owned()).collect();
     if op.action == Action::Execute {
         limit(conn, deadline)?;
@@ -212,7 +215,7 @@ fn message(e: anyhow::Error) -> anyhow::Error {
 /// connect timeout. The values go in as they are, so nothing in them may close or open a clause.
 fn descriptor(host: &str, port: u16, service: &str, tls: bool) -> Result<String> {
     let plain = |s: &str| !s.contains(['(', ')', '=', '"', '\'', '\\']) && !s.chars().any(char::is_whitespace);
-    ensure!(plain(host) && plain(service), "Invalid host or service name");
+    ensure!(plain(host) && plain(service), "{}", t("db.invalidAddress"));
     let protocol = if tls { "TCPS" } else { "TCP" };
     Ok(format!(
         "(DESCRIPTION=(CONNECT_TIMEOUT={})(ADDRESS=(PROTOCOL={protocol})(HOST={host})(PORT={port}))(CONNECT_DATA=(SERVICE_NAME={service})))",
@@ -220,24 +223,14 @@ fn descriptor(host: &str, port: u16, service: &str, tls: bool) -> Result<String>
     ))
 }
 
-pub(super) fn run(
-    host: &str,
-    port: u16,
-    service: &str,
-    user: &str,
-    tls: bool,
-    password: &str,
-    op: &Operation,
-) -> Result<Output> {
-    ensure!(
-        !host.trim().is_empty() && !service.trim().is_empty() && !user.trim().is_empty(),
-        "Missing connection details"
-    );
-    if let Err(e) = crate::client::load() {
+pub(super) fn run(s: &Server, via: Option<SocketAddr>, password: &str, op: &Operation) -> Result<Output> {
+    ensure!(!s.database.trim().is_empty(), "{}", duolo_core::t("db.missingDetails"));
+    if let Err(e) = crate::client::ORACLE.load() {
         bail!(crate::Refusal(e));
     }
     let deadline = Instant::now() + TIMEOUT;
-    let conn = Connector::new(user, password, descriptor(host.trim(), port, service.trim(), tls)?)
+    let (host, port) = via.map_or_else(|| (s.host.trim().to_owned(), s.port), |a| (a.ip().to_string(), a.port()));
+    let conn = Connector::new(&s.user, password, descriptor(&host, port, s.database.trim(), s.tls)?)
         .driver_name("Duolo")
         .connect()
         .map_err(|e| message(e.into()))?;
@@ -246,7 +239,7 @@ pub(super) fn run(
     result.map_err(|e| match e.downcast_ref::<oracle::Error>() {
         // DPI-1067 / ORA-03156: the call ran out of the time it was given.
         Some(err) if matches!(err.dpi_code(), Some(1067)) || err.db_error().is_some_and(|d| d.code() == 3156) => {
-            anyhow::anyhow!("Timed out after {} seconds", TIMEOUT.as_secs())
+            anyhow::anyhow!(timed_out(TIMEOUT))
         }
         _ => message(e),
     })

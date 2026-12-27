@@ -23,8 +23,7 @@ export function ApprovalCard({
       {pending.operation && (
         <pre>
           {pending.operation.sql}
-          {"\n"}
-          {pending.operation.paramsText}
+          {pending.operation.paramsText !== "[]" && `\n${pending.operation.paramsText}`}
         </pre>
       )}
       <div className="db-actions">

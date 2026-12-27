@@ -13,7 +13,8 @@
 | `duolo-pty` | 在 PTY 里运行 Agent CLI，VT 解析维护屏幕，按输出节奏和屏幕内容识别状态（规则由插件给） | portable-pty、vt100 |
 | `duolo-voice` | 语音：录麦克风发给 Duolo 服务器识别（要的话顺便整理）、生成热词和对话提示 | core |
 | `duolo-engine` | 调度：任务生命周期、worktree、Agent 启动与恢复、会话管理 | core、agent、chat、git、pty、automations（定时任务的时间表计算） |
-| `duolo-host` | 主机不需要窗口的部分：持有引擎、手机连接、插件宿主和工具网关，生成快照（`view.rs`）并运行方案、定时任务、巡检和额度循环；主机命令（`commands.rs`）、命令的错误、从登录 shell 读环境变量（`shell_env.rs`）。本机由桌面进程直接调用，WSL 等远程主机在 `duolo serve` 里运行同一份命令（见 [design/wsl-host.md](design/wsl-host.md)） | core、engine、git、link、plugin-host |
+| `duolo-host` | 主机不需要窗口的部分：持有引擎、手机连接、插件宿主和工具网关，生成快照（`view.rs`）并运行方案、定时任务、巡检和额度循环；主机命令（`commands.rs`）、命令的错误、从登录 shell 读环境变量（`shell_env.rs`）。本机由桌面进程直接调用，WSL、SSH 等远程主机在 `duolo serve` 里运行同一份命令（见 [design/wsl-host.md](design/wsl-host.md)、[design/ssh-host.md](design/ssh-host.md)） | core、engine、git、link、plugin-host、pty、ssh |
+| `duolo-ssh` | 在 SSH 主机上跑一条命令：内置客户端（`russh`）和系统的 `ssh` 两套，按用户的 ssh 配置选；`known_hosts`、登录时要问用户的事 | core、russh、tokio |
 | `duolo-app` | 桌面应用后端（Tauri）：装配宿主，提供界面命令、窗口、菜单和系统通知；连接远程主机（`hosts.rs`） | host、engine、voice、tauri |
 | `app/` | 桌面应用界面（React + xterm.js）：侧边栏、首页、任务页、语音 | 只通过 Tauri 命令访问后端 |
 | `duolo-tui` | 终端界面（`duolo tui`，适合 SSH）：自己做 VT 合成 | engine、voice、ratatui |
@@ -30,6 +31,9 @@
 - **写文件**：先写临时文件、落盘，再改名。`state.json` 每次另存一份 `.bak`；损坏时把坏文件改名成
   `state.json.damaged-<时间>` 留着，用备份恢复。`config.toml` 写错时用默认配置，文件不动。
   这些情况放在 `Engine::take_notices` 里，桌面应用弹窗、命令行写 stderr、终端界面显示在底部。
+- **编辑用户的文件**（「文件」标签和笔记，`duolo_engine::edit_file`）：读的时候记下内容的哈希，保存前再读一遍比对，不一样就回 `fileChanged`，
+  由用户选对比、重新读取还是覆盖。编码、BOM、换行符原样写回；写不回原样的只能看。`store::replace_document` 用临时文件改名并保留权限，
+  硬链接等不能换文件的才原地写。没保存的内容存在界面的 localStorage（`app/src/lib/unsaved.ts`），重启不丢；删除一律进系统的废纸篓。
 - **关闭任务**：停 Agent → `duolo_git::save_worktree` 把没提交的改动提交到当前分支（不在任何分支上时新建 `duolo/<编号>-saved`）→
   worktree 改名成同一层的 `.closing-*` → 再保存一次刚好写进来的 → 删登记 → 后台删文件。任何一步失败，任务和目录都留着：
   里面有嵌套仓库，或者子模块有改动、没推送的提交、暂存（git 存不下它们的内容）时报 `nestedRepo`；文件一直在变时报 `stillChanging`。
@@ -171,6 +175,7 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
   没登录过时先领一个匿名身份（`~/.duolo/account.json`）。三个系统同一套，没有本机识别。
 - 日志：从桌面打开的应用没有地方看标准错误，桌面应用启动时把它接到 `~/.duolo/logs/duolo.log`（每行带 UTC 时间，
   超过 1 MB 换到 `duolo.log.1`，`duolo_core::log`）；从终端启动时仍输出到终端。连手机的日志在 `link.log`。
+  Duolo 自己的崩溃和界面异常另外在 `errors.log` 里各记一条不含错误原文的记录（`duolo_core::errors`），待发送和已发送的在 `~/.duolo/reports/`，见 [error-reporting.md](error-reporting.md)。
 
 ## 聊天模式
 
@@ -247,7 +252,7 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
 
 - **在哪里做**：每次在项目里新建任务（默认）；发进一个已有的任务接着对话（`Automation.task`，像用户发消息一样用
   `Engine::send_message`）；不针对哪个项目的，放在专门的项目里（`~/DuoloProjects/Automations`，第一次用时新建，
-  记在 `State.automations_project`），这些任务不混进用户的代码项目。界面上是一个单独的页面（侧边栏顶部的闹钟），按在哪里做分组。
+  记在 `State.automations_project`），这些任务不混进用户的代码项目。界面上是一个单独的页面（侧边栏顶部的时钟），按在哪里做分组。
 - **Agent 在对话里建**：桌面应用启动时在 `~/.duolo/bin` 放一个叫 `duolo` 的小脚本（Windows 上还有 `duolo.cmd`，安装版再加一个 `duolo.exe`，见下），带上 `__cli`
   运行桌面应用自己，命令都在 `duolo-cli` 库里；这个目录排在 Agent 的 PATH 最前面，不用另外装命令行。命令行按 `DUOLO_TASK_ID`
   （或当前目录在哪个任务的工作目录里）认出当前任务和项目，`--here` 发进当前任务，`--no-project` 不针对项目。
@@ -354,7 +359,7 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
 ## 约定
 
 - 错误用 `anyhow`，面向用户的提示用中文，说清楚原因和怎么修。
-- 不允许 `unsafe`，只有调用系统接口的地方例外（进程树、按键监听），带 SAFETY 注释。
+- 不允许 `unsafe`，只有调用系统接口和 C 库的地方例外（进程树、按键监听、IBM 的 Db2 客户端），带 SAFETY 注释。
 - 提交前：`cargo fmt --all`、`cargo clippy --all-targets -- -D warnings`、`cargo test --workspace`。
 
 ## 任务底栏与上下文
@@ -372,22 +377,22 @@ Chat 和终端共享选中的引用。Chat 可以直接输入 `@` 引用内容�
 
 ## 项目数据库
 
-数据库是默认启用的内置插件 `duolo.database`。在「设置 → 插件」关闭后，项目和任务的数据库入口会收起，已打开的窗口会关闭。正在运行的 Agent 的数据库请求随即被拒绝；之后启动的 Agent 不会附带数据库 MCP 配置或令牌。重新启用后可使用原来的连接和任务授权。关闭期间启动的 Agent 需要重新启动才能取得令牌。
+数据库是默认启用的内置插件 `duolo.database`。在「设置 → 插件」关闭后，项目和任务的数据库入口会收起，已打开的页面会关闭。正在运行的 Agent 的数据库请求随即被拒绝；之后启动的 Agent 不会附带数据库 MCP 配置或令牌。重新启用后可使用原来的连接和任务授权。关闭期间启动的 Agent 需要重新启动才能取得令牌。
 
-在桌面侧边栏打开项目的「⋯ → 数据库」，添加连接。选择 SQLite 时指定一个已有文件；PostgreSQL、MySQL、MariaDB 和 Oracle 使用主机、端口、库名（Oracle 为服务名，例如 `ORCLPDB1`）和用户名连接。PostgreSQL 默认端口为 5432，MySQL 和 MariaDB 为 3306，Oracle 为 1521（支持 12c 及以上）。Duolo 默认验证服务器的 TLS 证书和主机名，在本机连接未启用 TLS 的开发库时可以取消 TLS。连接测试成功后才会保存。网络数据库的密码存在系统凭据库，Linux 桌面需要可用的 Secret Service。
+数据库是一个页面，不是弹窗：从侧边栏顶部或项目的「⋯ → 数据库」打开时占满主区域，从任务工具栏打开时和任务左右分屏。在里面添加连接。选择 SQLite 时指定一个已有文件；其他数据库使用主机、端口、库名（Oracle 为服务名，例如 `ORCLPDB1`）和用户名连接，默认端口见驱动目录，也可以经过 SSH 跳板机。Duolo 默认验证服务器的 TLS 证书和主机名，在本机连接未启用 TLS 的开发库时可以取消 TLS。连接测试成功后才会保存。网络数据库的密码存在系统凭据库，Linux 桌面需要可用的 Secret Service。
 
-选中保存的连接后，在「查询」页运行只读查询（⌘↵）或执行写入，在「表结构」页浏览表与列，在「执行记录」页把执行过的 SQL 放回查询页。每次执行打开一个独立连接并运行一条 SQL。需要事务一致性的改动须放在同一条语句内。每次最多展示 200 行，结果数据预算为 512 KiB；截断会显示在结果中。MySQL 和 MariaDB 的部分 DDL 会按服务器规则隐式提交，Oracle 的 DDL 总是隐式提交。执行记录只保存在当前桌面进程的内存里。
+选中保存的连接后，左边列出收藏的查询和表，打开的表、查询、执行记录各占一个标签。查询用 ⌘↵ 执行选中部分或光标所在的语句，会改数据的语句要确认或按 ⌘⇧↵；表里可以筛选、排序、直接改，保存时才执行。每次执行打开一个独立连接并运行一条 SQL。需要事务一致性的改动须放在同一条语句内。每次最多展示 200 行，结果数据预算为 512 KiB；截断会显示在结果中。MySQL 和 MariaDB 的部分 DDL 会按服务器规则隐式提交，Oracle 的 DDL 总是隐式提交，ClickHouse、StarRocks 和 Doris 没有事务。执行记录只保存在当前桌面进程的内存里。
 
-项目设置中的「Agent 权限」可以设置项目默认权限，初始为不可用。任务可以单独指定不可用、只读、写入前确认或读写，也可以恢复继承。授权由宿主的插件授权接口保存，撤销影响后续请求。已有的读写权限仍然允许直接执行。需要逐条批准写入时，选择「写入前确认」。数据库用户本身的权限仍然生效。
+连接和权限页的「Agent 权限」可以设置项目默认权限，初始为不可用。任务可以单独指定不可用、只读、写入前确认或读写，也可以恢复继承。授权由宿主的插件授权接口保存，撤销影响后续请求。已有的读写权限仍然允许直接执行。需要逐条批准写入时，选择「写入前确认」。数据库用户本身的权限仍然生效。
 
-配置连接后，本地任务工具栏会显示数据库入口，可在右侧切换连接、授权、查看 Agent 最近的操作、浏览表并执行只读查询。SQL、报错、结果样例等随消息发送后可能进入会话记录和模型上下文。详见[任务面板与上下文](plugin-database.md#任务面板与上下文)。
+配置连接后，本地任务工具栏会显示数据库入口，可在右侧打开同一个页面，切换连接、授权、查看 Agent 最近的操作和它的申请。SQL、报错、结果样例等随消息发送后可能进入会话记录和模型上下文。详见[任务面板与上下文](plugin-database.md#任务面板与上下文)。
 
-「只读」由 Duolo 把查询放进只读事务（SQLite 用只读方式打开并拦下 `ATTACH`、`PRAGMA`、扩展）、并要求查询返回结果列来保证，挡得住误操作；Oracle 的 DDL 会先提交、PL/SQL 块能开自治事务，只读事务拦不住，所以 Oracle 的只读查询只接受 `SELECT` 和 `WITH`。
+「只读」由 Duolo 把查询放进只读事务（SQLite 用只读方式打开并拦下 `ATTACH`、`PRAGMA`、扩展）、并要求查询返回结果列来保证，挡得住误操作；Oracle 的 DDL 会先提交、PL/SQL 块能开自治事务，只读事务拦不住，所以 Oracle 的只读查询只接受 `SELECT` 和 `WITH`。SQL Server 没有只读事务，见 [plugin-database.md](plugin-database.md) 的「支持哪些数据库」。
 这些都不是数据库的权限边界：只读事务里仍能调用有副作用的函数（例如 PostgreSQL 的 `pg_terminate_backend`）；Agent 和 Duolo 以同一个用户运行，
 在没有按程序区分访问的凭据库上（Linux 的 Secret Service）也能直接读出密码，项目里的 `.env` 通常也写着连接串。
 真正要防住 Agent 改数据时，给这个连接配一个只有只读权限的数据库账号。
 
 - 数据库是内置插件 `duolo.database`（`plugins/duolo.database`，见 [plugin-database.md](plugin-database.md)），只通过插件接口和内核打交道：连接存在插件自己的存储，密码用 `secrets:own`，授权用 `grants:own`。
-- 桌面编辑器和任务工具共用 `duolo-db` 的执行入口。驱动目录在插件的 `DRIVERS`，SQLite 使用 rusqlite，PostgreSQL 使用 postgres，MySQL 与 MariaDB 共用 SQLx 的 MySQL 驱动，Oracle 使用 `oracle` crate（Oracle 官方的 ODPI-C，运行时才加载 Instant Client：没装也能编译、启动，只有用 Oracle 连接时才需要它；查找和安装见 `src/client.rs`）。扩展驱动时需实现连接参数、结构查询和执行，并通过同一组权限和结果测试。
+- 桌面编辑器和任务工具共用 `duolo-db` 的执行入口。驱动目录在插件的 `DRIVERS`，每个数据库一行，注明用哪种协议；SQLite 使用 rusqlite，PostgreSQL 协议使用 postgres，MySQL 协议使用 SQLx 的 MySQL 驱动，SQL Server 使用 tiberius，ClickHouse 走 HTTP，达梦使用 `dm-rust` 的报文编解码，StarRocks 和 Doris 走 MySQL 的文本协议，Db2 和 DuckDB 直接调用运行时加载的官方 C 库，Oracle 使用 `oracle` crate（Oracle 官方的 ODPI-C，运行时才加载 Instant Client：没装也能编译、启动，只有用 Oracle 连接时才需要它；查找和安装见 `src/client.rs`）。协议已有的数据库在目录里加一行，新协议再写一个驱动，都要通过 `tests/drivers.rs` 的 `any_server`。
 - 桌面进程在回环地址接受插件工具的请求（通用的工具网关，`duolo-host/src/tools.rs`），带着 Agent 进程的令牌。每次请求检查写代码的 Agent 是否仍在运行，再把任务的授权交给插件；不拿着引擎的锁等插件。
-- 插件提供 `db_list_connections`、`db_describe`、`db_query`、`db_execute`、`db_request_access`、`db_request_status` 六个工具。ACP 会话使用 stdio 桥。Claude、Codex 默认通过桌面应用的本机 HTTP 接口使用 MCP，共用工具端口并按 Agent 进程验证令牌。stdio 兼容方式见 [插件工具](plugin-database.md)。写代码的 Agent 也可以运行 `duolo tool ls`，再用 `duolo tool call db_query '{"connection":"<连接ID>","sql":"SELECT $1::int","params":[42]}'` 查询 PostgreSQL。SQLite 可用 `SELECT ?1`，MySQL 和 MariaDB 用 `SELECT ?`，每个问号绑定一个值，Oracle 用 `SELECT :1 FROM dual`。手机通过原有任务对话使用桌面 Agent 的授权，连接配置和 SQL 编辑器位于桌面端。
+- 插件提供 `db_list_connections`、`db_describe`、`db_query`、`db_execute`、`db_request_access`、`db_request_status` 六个工具。ACP 会话使用 stdio 桥。Claude、Codex 默认通过桌面应用的本机 HTTP 接口使用 MCP，共用工具端口并按 Agent 进程验证令牌。stdio 兼容方式见 [插件工具](plugin-database.md)。写代码的 Agent 也可以运行 `duolo tool ls`，再用 `duolo tool call db_query '{"connection":"<连接ID>","sql":"SELECT $1::int","params":[42]}'` 查询 PostgreSQL。SQLite 可用 `SELECT ?1`，MySQL 和 MariaDB 用 `SELECT ?`，每个问号绑定一个值，Oracle 用 `SELECT :1 FROM dual`，SQL Server 用 `SELECT @P1`，ClickHouse 用 `SELECT {p1:String}`。手机通过原有任务对话使用桌面 Agent 的授权，连接配置和 SQL 编辑器位于桌面端。

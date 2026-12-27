@@ -7,6 +7,8 @@ mod alerts;
 mod awake;
 mod background;
 mod commands;
+mod crashes;
+mod documents;
 mod host_ui;
 mod hosts;
 mod image_files;
@@ -58,6 +60,8 @@ pub struct AppState {
     setup: setup::Setup,
     /// The terminals the UI watches on remote hosts.
     terminals: hosts::Terminals,
+    /// What connections to servers ask the user.
+    questions: hosts::Questions,
     /// 系统通知和 Dock 图标上的数字。
     alerts: alerts::Alerts,
     /// Running without a window, with a tray icon (see `background`).
@@ -68,6 +72,8 @@ pub struct AppState {
     /// The page is on screen (`document.hidden`, which covers a minimized, hidden or covered window): the snapshot loop
     /// waits longer while it isn't and no phone is connected.
     page_visible: AtomicBool,
+    /// The folders whose files the side panel's previews can load.
+    previews: documents::Previews,
 }
 
 impl AppState {
@@ -82,11 +88,13 @@ impl AppState {
             asking_quit: AtomicBool::new(false),
             setup: setup::Setup::default(),
             terminals: Default::default(),
+            questions: Default::default(),
             alerts: alerts::Alerts::new(alerts::NotifyPrefs::from_settings(&settings)),
             background: background::Background::default(),
             awake: platform::KeepAwake::default(),
             keep_awake: AtomicBool::new(settings.keep_awake()),
             page_visible: AtomicBool::new(true),
+            previews: Default::default(),
         }
     }
 }
@@ -112,6 +120,10 @@ impl<T> OrInternal<T> for Result<T, tauri::Error> {
 }
 
 fn main() {
+    // `ssh` runs this program to ask for a password (see duolo_ssh::askpass): asks the Duolo that started it.
+    if let Some(code) = duolo_ssh::askpass::run_if_asked() {
+        std::process::exit(code);
+    }
     // Agent 运行钩子时用的就是这个程序（见 duolo_core::hook）：写下事件就退出，什么界面都不开。
     if std::env::args_os().nth(1).is_some_and(|arg| arg == duolo_core::hook::HOOK_ARG) {
         return duolo_core::hook::run();
@@ -144,6 +156,7 @@ fn main() {
         Err(err) => return cannot_start(&err),
     };
     platform::log_stderr(&paths.logs());
+    duolo_core::errors::install(&paths, duolo_core::errors::Program::App);
     let mut engine = match Engine::open(paths) {
         Ok(engine) => engine,
         Err(err) => return cannot_start(&err),
@@ -172,6 +185,7 @@ fn main() {
     let state =
         AppState::new(engine, path_arg(std::env::args().skip(1), None).inspect(|p| eprintln!("open request: {p}")));
 
+    let previews = state.previews.clone();
     let builder = tauri::Builder::default()
         // 必须最先注册：第二次启动（例如 `duolo <目录>`）时把参数交给已运行的实例。
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -199,6 +213,10 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol(image_files::SCHEME, move |_ctx, request, responder| {
             let paths = image_paths.clone();
             std::thread::spawn(move || responder.respond(image_files::respond(&paths, &request)));
+        })
+        .register_asynchronous_uri_scheme_protocol(documents::SCHEME, move |_ctx, request, responder| {
+            let previews = previews.clone();
+            std::thread::spawn(move || responder.respond(previews.respond(&request)));
         });
     // 原生菜单只在 macOS 上用（菜单在屏幕顶部）。Windows / Linux 上菜单会出现在窗口里，
     // 而且它的 Ctrl 快捷键会抢走终端的按键，所以那边的快捷键由界面自己处理（见 app/src/lib/platform.ts）。
@@ -220,7 +238,8 @@ fn main() {
             agent_updates::init(app.handle());
             // Here, not in `main`: a second launch handed to the running one by the single-instance plugin never
             // gets this far, and must not look like the running one having crashed.
-            uptime::start(app.state::<AppState>().paths().root().to_path_buf());
+            let paths = app.state::<AppState>().paths().clone();
+            crashes::start(paths.reports(), uptime::start(paths.root().to_path_buf()));
             first_launch_size(app);
             themed_background(app);
             // The window starts hidden (tauri.conf.json): started at login it stays in the background.
@@ -269,10 +288,22 @@ fn main() {
                     eprintln!("deleted {swept} images nothing has any more");
                 }
             });
+            #[cfg(windows)]
+            {
+                let id = app.config().identifier.clone();
+                let paths = host.paths().clone();
+                let handle = app.handle().clone();
+                thread::spawn(move || {
+                    platform::follow_moved_app(&id, &paths);
+                    // The add-project form may have asked where projects go before that was decided.
+                    let _ = handle.emit(commands::STORAGE_CHANGED, ());
+                });
+            }
             duolo_host::start_loops(host, ui);
             voice_key::start(app.handle().clone());
             updater::start(app.handle());
             agent_updates::start(app.handle());
+            duolo_host::stats::start(app.state::<AppState>().host.clone(), platform::PLATFORM);
             // From here on this thread draws the window.
             duolo_engine::held::watch_window_thread();
             Ok(())
@@ -280,6 +311,8 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::Focused(focused) = event {
                 window.app_handle().state::<AppState>().alerts.set_focused(*focused);
+                let state = window.app_handle().state::<AppState>();
+                state.host.front.lock().unwrap_or_else(|p| p.into_inner()).set(*focused);
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -301,6 +334,16 @@ fn main() {
             hosts::host_reconnect,
             hosts::wsl_detect,
             hosts::host_add_wsl,
+            hosts::ssh_names,
+            hosts::host_add_ssh,
+            hosts::host_answer,
+            hosts::host_update,
+            hosts::host_stop_agents,
+            hosts::hosts_try_now,
+            hosts::host_forward,
+            hosts::host_forwards,
+            hosts::host_end_forward,
+            hosts::host_open_vscode,
             hosts::host_remove,
             hosts::host_log,
             hosts::host_reveal,
@@ -318,6 +361,8 @@ fn main() {
             commands::request_plugin_consent,
             commands::finish_plugin_consent,
             commands::set_keep_awake,
+            commands::usage_sharing,
+            commands::set_share_usage,
             commands::offline_summary,
             commands::set_quit_to_background,
             commands::startup_notices,
@@ -354,6 +399,7 @@ fn main() {
             commands::chat_sign_in,
             commands::chat_new_session,
             commands::remove_agent,
+            commands::set_agent_location,
             commands::appearance,
             commands::set_appearance,
             commands::plugins,
@@ -380,6 +426,8 @@ fn main() {
             commands::set_auto_check_updates,
             commands::worktree_for_new_tasks,
             commands::set_worktree_for_new_tasks,
+            commands::storage_location,
+            commands::set_storage_location,
             commands::agent_updates,
             commands::dismiss_agent_update,
             commands::check_agent_updates,
@@ -491,7 +539,6 @@ fn main() {
             commands::task_changes,
             commands::file_diff,
             commands::task_files,
-            commands::read_task_file,
             commands::send_comments,
             commands::plugin_call,
             commands::merge_task,
@@ -505,6 +552,15 @@ fn main() {
             commands::create_pr,
             commands::reveal,
             commands::open_document,
+            commands::view_document,
+            commands::document_version,
+            commands::read_document,
+            commands::save_document,
+            commands::create_document,
+            commands::rename_document,
+            commands::trash_document,
+            commands::notes_dir,
+            commands::list_notes,
             commands::path_readable,
             commands::open_terminal,
             commands::open_url,
@@ -531,6 +587,16 @@ fn main() {
             commands::request_system_permission,
             commands::voice_finish,
             commands::log,
+            commands::ui_error,
+            commands::command_failed,
+            commands::error_reports,
+            commands::set_error_reports,
+            commands::error_reports_told,
+            commands::sent_error_reports,
+            commands::diagnostics,
+            commands::send_diagnostics,
+            commands::sent_diagnostics,
+            commands::delete_diagnostics,
             commands::quit,
             commands::quit_seen,
             commands::get_language,
@@ -574,13 +640,16 @@ fn context() -> tauri::Context {
 
 /// The UI's commands, each also raising the host's [`duolo_host::HostState::changed`] (but those it polls, see
 /// [`duolo_host::QUIET_COMMANDS`]): what a command changes shows in the next snapshot without waiting for the snapshot
-/// loop's idle pace.
+/// loop's idle pace. Their names go with the records of errors that follow (`duolo_core::errors::action`).
 fn with_changes(
     handler: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
 ) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     move |invoke| {
         let app = invoke.message.webview().app_handle().clone();
         let quiet = duolo_host::QUIET_COMMANDS.contains(&invoke.message.command());
+        if !quiet {
+            duolo_core::errors::action(invoke.message.command());
+        }
         let handled = handler(invoke);
         // After a command that ran right here. One that goes on in the background (an async command) is shown as the
         // engine raises its changes: saved state, recorded events, agents started.

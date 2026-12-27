@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::conversation::{tool_name, Conversation};
 use crate::detail::{self, FilePatch};
 use crate::rpc::{wait, Failure, Incoming, RpcError};
-use crate::{CommandInfo, Driver, Link, Login, LoginCommand, Outgoing, Spec, SETUP_TIMEOUT};
+use crate::{CommandInfo, Driver, Link, Login, LoginCommand, ModelSelection, Outgoing, Spec, SETUP_TIMEOUT};
 
 /// ACP's error for "sign in first" (`auth_required`).
 const AUTH_REQUIRED: i64 = -32000;
@@ -109,6 +109,13 @@ impl Driver for Acp {
                     Some("usage_update") => {
                         link.context(news["used"].as_u64().unwrap_or_default(), news["size"].as_u64());
                     }
+                    // Changed within the session, by one of the agent's own commands for instance.
+                    Some("config_option_update") => {
+                        let now = current(news);
+                        if now.model.is_some() {
+                            link.inner().in_use = now;
+                        }
+                    }
                     Some("available_commands_update") => link.commands(commands(&news["availableCommands"])),
                     _ => link.conversation(|c| update(c, news)),
                 }
@@ -164,7 +171,11 @@ impl Driver for Acp {
         let prompt =
             json!({"sessionId": link.session(), "prompt": content(message, self.images.load(Ordering::Relaxed))?});
         link.sent(message);
-        let result = wait(&link.rpc.request("session/prompt", prompt), None);
+        let reply = link.rpc.request("session/prompt", prompt);
+        if link.is_stopping() {
+            self.interrupt(link);
+        }
+        let result = wait(&reply, None);
         if let Err(failure) = &result {
             self.refused(link, failure);
         }
@@ -303,6 +314,16 @@ fn session_models(session: &Value) -> Vec<ModelInfo> {
     select_options(option).filter_map(|o| info(&o["value"], &o["name"], &o["description"], current)).collect()
 }
 
+/// The model and thinking level a session is on, as the reply opening it (or changing an option) says.
+fn current(session: &Value) -> ModelSelection {
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let level = session["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "thought_level");
+    ModelSelection {
+        model: text(&session["models"]["currentModelId"]).or_else(|| text(&model_option(session)?["currentValue"])),
+        effort: level.and_then(|o| text(&o["currentValue"])).filter(|level| level != "default"),
+    }
+}
+
 /// The session's config option choosing the model.
 fn model_option(session: &Value) -> Option<&Value> {
     let options = session["configOptions"].as_array()?;
@@ -322,11 +343,16 @@ fn select_options(option: &Value) -> impl Iterator<Item = &Value> {
 /// session's model. A rejected choice leaves it on its own. A session picked up again (`created`
 /// false) whose reply lists no models says nothing of them: it may still be on the one set when it was made.
 fn pick_model(link: &Link, spec: &Spec, session: &str, reply: &Value, created: bool) -> Result<(), Failure> {
-    let offered = session_models(reply);
+    let mut offered = session_models(reply);
     if offered.is_empty() && !created {
         return Ok(());
     }
+    if !created {
+        // What it is on is the session's own by now, not what a new one starts with.
+        offered.iter_mut().for_each(|m| m.default = false);
+    }
     link.models(offered);
+    link.inner().in_use = current(reply);
     let Some(model) = &spec.model else { return Ok(()) };
     // Prefer the setting that advertised this id. An incomplete picker can still accept a custom id.
     let listed = reply["models"]["availableModels"]
@@ -344,7 +370,11 @@ fn pick_model(link: &Link, spec: &Spec, session: &str, reply: &Value, created: b
         Err(reason) if wants_login(&reason) => return Err(reason),
         Err(Failure::Rejected(_)) => link.model_refused(model),
         Err(reason) => return Err(reason),
-        Ok(_) => {}
+        // Another model may have another level: only what the reply says of it.
+        Ok(set) => {
+            let effort = current(&set).effort;
+            link.inner().in_use = ModelSelection { model: Some(model.clone()), effort };
+        }
     }
     Ok(())
 }

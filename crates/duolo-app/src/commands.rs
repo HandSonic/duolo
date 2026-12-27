@@ -466,6 +466,21 @@ pub fn remove_agent(state: State<'_, AppState>, agent: String) -> Res<()> {
     Ok(host::remove_agent(&state.host, agent)?)
 }
 
+/// Settings → Agents: the user says where an agent's program is (`path` null forgets it). Runs it once to check, so
+/// not under the engine lock.
+#[tauri::command]
+pub async fn set_agent_location(app: AppHandle, agent: String, path: Option<std::path::PathBuf>) -> Res<()> {
+    blocking(app, move |state| {
+        let kind = AgentKind(agent);
+        if let Some(path) = &path {
+            let agents = state.engine().agents().clone();
+            duolo_engine::check_location(agents.get(&kind)?, path)?;
+        }
+        state.engine().set_agent_location(&kind, path)
+    })
+    .await
+}
+
 /// Settings → Appearance: themes and the current choice. Reads plugin files, so not under the engine lock.
 #[tauri::command]
 pub async fn appearance(app: AppHandle) -> Res<AppearanceView> {
@@ -608,16 +623,53 @@ pub fn set_worktree_for_new_tasks(state: State<'_, AppState>, on: bool) -> Res<(
     Ok(())
 }
 
+/// Where new worktrees, quick tasks, projects and clones go (see `duolo_core::storage`).
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageView {
+    dir: String,
+    /// The usual places: nothing to go back to.
+    is_default: bool,
+}
+
+/// Tells the UI to ask again where new projects go.
+pub const STORAGE_CHANGED: &str = "storage-changed";
+
+fn storage_view(paths: &duolo_core::Paths) -> StorageView {
+    let chosen = paths.storage_dir();
+    let is_default = chosen.is_none();
+    let dir = chosen.unwrap_or_else(duolo_core::process::default_projects_dir);
+    StorageView { dir: dir.display().to_string(), is_default }
+}
+
+#[tauri::command]
+pub fn storage_location(state: State<'_, AppState>) -> StorageView {
+    storage_view(state.paths())
+}
+
+/// `dir` empty: back to the usual places. On a thread of its own: an unplugged or network drive can take long.
+#[tauri::command]
+pub async fn set_storage_location(app: AppHandle, dir: Option<String>) -> Res<StorageView> {
+    let ui = app.clone();
+    blocking(app, move |state| {
+        let paths = state.paths();
+        duolo_core::storage::choose(paths, dir.as_deref().map(std::path::Path::new))?;
+        let _ = ui.emit(STORAGE_CHANGED, ());
+        Ok(storage_view(paths))
+    })
+    .await
+}
+
 /// What the background check knows about the agents' releases (also sent as `agent-updates`).
 #[tauri::command]
 pub fn agent_updates(app: AppHandle) -> AgentUpdatesView {
     crate::agent_updates::view(&app)
 }
 
-/// No hint for `version` of `agent` until a newer one comes out.
+/// No hint for `version` of `agent` until a newer one comes out; `unreachable` when an update ended without reaching it.
 #[tauri::command]
-pub fn dismiss_agent_update(app: AppHandle, agent: String, version: String) {
-    crate::agent_updates::dismiss(&app, &agent, &version);
+pub fn dismiss_agent_update(app: AppHandle, agent: String, version: String, unreachable: bool) {
+    crate::agent_updates::dismiss(&app, &agent, &version, unreachable);
 }
 
 /// Whether the agents' releases are checked in the background.
@@ -793,6 +845,7 @@ pub async fn clone_project(
     if dest.exists() {
         return Err(UserError::PathExists { path: dest.display().to_string() }.into());
     }
+    duolo_core::storage::make_dir(&host::projects_dir())?;
     clone_to(app, &state, url, dest.clone(), on_progress).await?;
     Ok(state.engine().add_project(&dest)?.0)
 }
@@ -848,7 +901,7 @@ pub async fn clone_into_group(
         return Err(UserError::NotAFolder { path: group.to_string() }.into());
     }
     let folder = host::projects_dir().join(group);
-    std::fs::create_dir_all(&folder).map_err(anyhow::Error::from)?;
+    duolo_core::storage::make_dir(&folder)?;
     let dest = folder.join(name);
     // Cloned already, by a try at these same repositories that stopped at a later one: used as it is, so trying again
     // goes on from there (a clone that fails leaves nothing behind).
@@ -1303,11 +1356,6 @@ pub async fn task_files(app: AppHandle, task: u64) -> Res<view::TaskFilesView> {
     blocking(app, move |state| host::task_files(&state.host, task)).await
 }
 
-#[tauri::command]
-pub async fn read_task_file(app: AppHandle, task: u64, path: String) -> Res<view::TaskFileContentView> {
-    blocking(app, move |state| host::read_task_file(&state.host, task, path)).await
-}
-
 /// A call from a plugin's own panel, on its behalf (`Host::ui_call`): the plugin's capabilities apply. Takes as
 /// long as the method needs (diffs, reviews), so off the main thread.
 #[tauri::command]
@@ -1405,7 +1453,8 @@ pub async fn path_readable(path: String) -> Res<bool> {
         .or_internal()
 }
 
-/// Resolve links against the task directory, including the task's own WSL distro.
+/// Resolve links against the task directory, including the task's own WSL distro. `reveal`: shows the file in the
+/// file manager instead of opening it.
 #[tauri::command]
 pub async fn open_document(
     app: AppHandle,
@@ -1414,31 +1463,174 @@ pub async fn open_document(
     host: Option<String>,
     task: Option<u64>,
     agent: Option<u32>,
+    reveal: Option<bool>,
 ) -> Res<()> {
+    if let Some(host) = host.as_deref().filter(|id| duolo_host::ssh::is_ssh(id)) {
+        return crate::hosts::open_remote_document(app, host.to_string(), worktree, path).await;
+    }
     let distro = host.map(|id| crate::hosts::distro(&app.state::<AppState>(), &id)).transpose()?;
     blocking(app, move |state| {
-        let shell = task
-            .zip(agent)
-            .filter(|_| distro.is_none())
-            .and_then(|(task, agent)| state.engine().session(key(task, agent))?.pid());
-        let base = shell.and_then(crate::platform::terminal_directory).unwrap_or_else(|| PathBuf::from(worktree));
-        crate::platform::open_document(&path, &base.to_string_lossy(), distro.as_deref()).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::PermissionDenied {
-                let path = if let Some(relative) = path.strip_prefix("~/") {
-                    duolo_core::process::home_dir().join(relative)
-                } else {
-                    base.join(path)
-                }
-                .display()
-                .to_string();
-                UserError::ProjectAccessDenied { path }
-            } else {
-                UserError::CannotOpenFile { path }
-            }
-        })?;
+        let base = document_base(state, worktree, distro.as_deref(), task, agent);
+        let open = if reveal == Some(true) { crate::platform::reveal_document } else { crate::platform::open_document };
+        open(&path, &base.to_string_lossy(), distro.as_deref()).map_err(|err| document_error(err, path, &base))?;
         Ok(())
     })
     .await
+}
+
+/// A file for the side panel. `path` is resolved like in `open_document`, against `cwd`, the folder it was printed in
+/// (default: the terminal's, else the task's). `line` is in the part of a long file returned; `exact`: see
+/// `Previews::view`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn view_document(
+    app: AppHandle,
+    path: String,
+    worktree: String,
+    cwd: Option<String>,
+    host: Option<String>,
+    task: Option<u64>,
+    agent: Option<u32>,
+    line: Option<usize>,
+    exact: Option<bool>,
+) -> Res<view::DocumentView> {
+    let distro = host.map(|id| crate::hosts::distro(&app.state::<AppState>(), &id)).transpose()?;
+    blocking(app, move |state| {
+        let base = match cwd {
+            Some(cwd) => PathBuf::from(cwd),
+            None => document_base(state, worktree.clone(), distro.as_deref(), task, agent),
+        };
+        let view = state.previews.view(
+            &path,
+            &base.to_string_lossy(),
+            &worktree,
+            distro.as_deref(),
+            line,
+            exact == Some(true),
+        );
+        Ok(view.map_err(|err| document_error(err, path, &base))?)
+    })
+    .await
+}
+
+/// Runs `work` with the distro of the host a file is on, off the UI's threads.
+async fn on_document<T: Send + 'static>(
+    app: AppHandle,
+    host: Option<String>,
+    work: impl FnOnce(Option<&str>) -> anyhow::Result<T> + Send + 'static,
+) -> Res<T> {
+    let distro = host.map(|id| crate::hosts::distro(&app.state::<AppState>(), &id)).transpose()?;
+    blocking(app, move |_| work(distro.as_deref())).await
+}
+
+/// The version of a file `view_document` showed as it is now, null when it is gone: asked again and again while the
+/// file is open, to show what something else wrote.
+#[tauri::command]
+pub async fn document_version(
+    app: AppHandle,
+    path: String,
+    worktree: String,
+    host: Option<String>,
+) -> Res<Option<String>> {
+    on_document(app, host, move |distro| Ok(crate::documents::version(&path, &worktree, distro))).await
+}
+
+/// The whole of a file `view_document` showed, to edit it; null when it can only be shown. Paths here are a
+/// `DocumentView`'s or from the file tree.
+#[tauri::command]
+pub async fn read_document(
+    app: AppHandle,
+    path: String,
+    worktree: String,
+    host: Option<String>,
+) -> Res<Option<view::EditView>> {
+    on_document(app, host, move |distro| crate::documents::read(&path, &worktree, distro)).await
+}
+
+/// Saves an edited file; its version now. `version` is the one that was edited, null to write over any other; `format`
+/// the one it had, to make it again.
+#[tauri::command]
+pub async fn save_document(
+    app: AppHandle,
+    path: String,
+    worktree: String,
+    host: Option<String>,
+    content: String,
+    version: Option<String>,
+    format: Option<String>,
+) -> Res<String> {
+    on_document(app, host, move |distro| {
+        crate::documents::save(&path, &worktree, distro, &content, version.as_deref(), format.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_document(
+    app: AppHandle,
+    path: String,
+    worktree: String,
+    host: Option<String>,
+    folder: bool,
+) -> Res<()> {
+    on_document(app, host, move |distro| crate::documents::create(&path, &worktree, distro, folder)).await
+}
+
+#[tauri::command]
+pub async fn rename_document(
+    app: AppHandle,
+    path: String,
+    to: String,
+    worktree: String,
+    host: Option<String>,
+) -> Res<()> {
+    on_document(app, host, move |distro| crate::documents::rename(&path, &to, &worktree, distro)).await
+}
+
+#[tauri::command]
+pub async fn trash_document(app: AppHandle, path: String, worktree: String, host: Option<String>) -> Res<()> {
+    on_document(app, host, move |distro| crate::documents::trash(&path, &worktree, distro)).await
+}
+
+/// The folder of the user's notes, made on first use.
+#[tauri::command]
+pub async fn notes_dir(app: AppHandle) -> Res<String> {
+    blocking(app, |_| Ok(duolo_engine::ops::notes_dir()?.display().to_string())).await
+}
+
+#[tauri::command]
+pub async fn list_notes(app: AppHandle, query: String) -> Res<Vec<view::NoteView>> {
+    blocking(app, move |_| {
+        let notes = duolo_engine::ops::list_notes(&duolo_engine::ops::notes_dir()?, &query)?;
+        Ok(notes.into_iter().map(Into::into).collect())
+    })
+    .await
+}
+
+/// The folder paths printed in a terminal are relative to: its shell's when known, else the task's.
+fn document_base(
+    state: &AppState,
+    worktree: String,
+    distro: Option<&str>,
+    task: Option<u64>,
+    agent: Option<u32>,
+) -> PathBuf {
+    let shell = task
+        .zip(agent)
+        .filter(|_| distro.is_none())
+        .and_then(|(task, agent)| state.engine().session(key(task, agent))?.pid());
+    shell.and_then(crate::platform::terminal_directory).unwrap_or_else(|| PathBuf::from(worktree))
+}
+
+fn document_error(err: std::io::Error, path: String, base: &std::path::Path) -> UserError {
+    if err.kind() != std::io::ErrorKind::PermissionDenied {
+        return UserError::CannotOpenFile { path };
+    }
+    let path = match path.strip_prefix("~/") {
+        Some(relative) => duolo_core::process::home_dir().join(relative),
+        None => base.join(path),
+    };
+    UserError::ProjectAccessDenied { path: path.display().to_string() }
 }
 
 /// 在终端里打开目录。
@@ -1881,6 +2073,62 @@ pub fn log(message: String) {
     eprintln!("[ui] {message}");
 }
 
+/// Records an exception in the UI (`duolo_core::errors`); its text goes to [`log`].
+#[tauri::command]
+pub fn ui_error(error: duolo_core::errors::UiError) {
+    duolo_core::errors::ui(error);
+}
+
+/// Records that a command the UI called failed: its name and the error's kind.
+#[tauri::command]
+pub fn command_failed(name: String, code: String, cause: Option<String>) {
+    duolo_core::errors::failure(&format!("command.{name}"), &code, cause.as_deref());
+}
+
+/// Whether error records are sent to Duolo's developers (docs/error-reporting.md).
+#[tauri::command]
+pub fn error_reports(state: State<'_, AppState>) -> duolo_core::reports::State {
+    duolo_host::reports::current_state(&state)
+}
+
+#[tauri::command]
+pub async fn set_error_reports(app: AppHandle, on: bool) -> Res<()> {
+    blocking(app, move |state| duolo_host::reports::set_enabled(state, on)).await
+}
+
+/// The user saw that errors are sent.
+#[tauri::command]
+pub fn error_reports_told(state: State<'_, AppState>) -> Res<()> {
+    Ok(duolo_host::reports::told(&state)?)
+}
+
+#[tauri::command]
+pub fn sent_error_reports(state: State<'_, AppState>) -> Vec<duolo_core::reports::Sent> {
+    duolo_host::reports::history(&state)
+}
+
+/// The logs to send to Duolo's developers, for the user to look through first.
+#[tauri::command]
+pub async fn diagnostics(app: AppHandle) -> Res<duolo_host::reports::Bundle> {
+    blocking(app, |state| Ok(duolo_host::reports::bundle(state))).await
+}
+
+/// Sends them as the user left them; returns the number to quote.
+#[tauri::command]
+pub async fn send_diagnostics(app: AppHandle, text: String) -> Res<String> {
+    blocking(app, move |state| duolo_host::reports::send_bundle(state, &text)).await
+}
+
+#[tauri::command]
+pub fn sent_diagnostics(state: State<'_, AppState>) -> Vec<duolo_host::reports::SentBundle> {
+    duolo_host::reports::bundles_sent(&state)
+}
+
+#[tauri::command]
+pub async fn delete_diagnostics(app: AppHandle, id: String) -> Res<()> {
+    blocking(app, move |state| duolo_host::reports::delete_bundle(state, &id)).await
+}
+
 /// The UI got the request to quit and handles it (see `request_quit`). Waits its turn behind the other commands
 /// (`crate::in_order`), as the `quit_options` it asks for next: while those are stuck, the system's dialog must ask.
 #[tauri::command]
@@ -1908,7 +2156,7 @@ pub(crate) fn current_quit_options(state: &AppState) -> view::QuitOptionsView {
         let mut engine = state.engine();
         (
             engine.paths().clone(),
-            // The hosts' too: quitting ends their `duolo serve` (docs/design/wsl-host.md).
+            // The hosts' too: quitting ends their `duolo serve` (docs/design/wsl-host.md), but not a server's.
             engine.live_agent_count() + state.remote.live_agents(),
             engine.state().automations.iter().filter(|a| a.enabled).count(),
         )
@@ -1979,6 +2227,28 @@ pub fn set_keep_awake(app: AppHandle, on: bool) -> Res<()> {
     let path = state.paths().settings_file();
     Settings::update(&path, |s| s.keep_awake = Some(on))?;
     state.keep_awake.store(on, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Whether usage statistics are shared (Settings → General, the first run).
+#[tauri::command]
+pub fn usage_sharing(app: AppHandle) -> view::UsageSharingView {
+    let state = app.state::<AppState>();
+    let engine = state.engine();
+    let settings = Settings::load(&engine.paths().settings_file()).unwrap_or_default();
+    view::UsageSharingView {
+        on: settings.share_usage,
+        available: duolo_host::stats::available(&engine.config().server),
+    }
+}
+
+#[tauri::command]
+pub fn set_share_usage(app: AppHandle, on: bool) -> Res<()> {
+    let paths = app.state::<AppState>().engine().paths().clone();
+    Settings::update(&paths.settings_file(), |s| s.share_usage = Some(on))?;
+    if !on {
+        duolo_host::stats::forget(&paths)?;
+    }
     Ok(())
 }
 
@@ -2154,6 +2424,14 @@ pub async fn next_desktop_prompt(app: AppHandle) -> Res<Option<view::DesktopProm
             if Settings::load(&path)?.login_offer_pending && !crate::platform::launch_at_login(&app_id) {
                 return Ok(Some(view::DesktopPrompt::Login));
             }
+        }
+        // New users choose at the end of the first run, before they have a task.
+        let engine = state.engine();
+        if !engine.state().tasks.is_empty()
+            && duolo_host::stats::available(&engine.config().server)
+            && Settings::load(&engine.paths().settings_file())?.share_usage.is_none()
+        {
+            return Ok(Some(view::DesktopPrompt::ShareUsage));
         }
         Ok(None)
     })

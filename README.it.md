@@ -59,7 +59,7 @@ Duolo è un nucleo in Rust in un guscio Tauri che usa la WebView del sistema, e 
 
 - **Una voce che conosce il tuo codice.** Premi `⌥Space` e parla. Il riconoscimento conosce i nomi dei file e gli identificatori dell'attività e ricompone i nomi detti a pezzi («use state» → `useState`). Funziona anche sul telefono.
 - **Indica all'agente esattamente ciò che intendi.** Scrivi `@` nella chat, o premi `⌘⇧U` nel terminale, per allegare un file, le modifiche dell'attività, un branch, una tabella o le righe che hai scelto da una query. L'agente riceve ciò che hai scelto, come dati, e nulla viene inviato finché non lo invii tu.
-- **Agenti che leggono il tuo database.** Aggiungi a un progetto una connessione SQLite, PostgreSQL, MySQL, MariaDB o Oracle, poi decidi attività per attività: sola lettura, conferma di ogni scrittura, oppure lettura e scrittura. L'agente chiede quando gli serve di più, e accanto all'attività vedi ogni query eseguita, con i risultati come tabella o grafico. Le password restano nell'archivio delle credenziali del sistema.
+- **Agenti che leggono il tuo database.** Aggiungi a un progetto una connessione SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse o DuckDB, poi decidi attività per attività: sola lettura, conferma di ogni scrittura, oppure lettura e scrittura. L'agente chiede quando gli serve di più, e accanto all'attività vedi ogni query eseguita, con i risultati come tabella o grafico. Le password restano nell'archivio delle credenziali del sistema.
 - **Plugin.** Installali dal catalogo, o chiedi a Duolo Bot di crearne uno per te. Un plugin che esegue codice resta disattivato finché non accetti ciò che può fare.
 - **Non si ferma al limite di utilizzo.** Accedi con più account Claude o ChatGPT. Quando uno si esaurisce, l'attività passa al successivo e continua la stessa conversazione.
 - **Guarda dove vanno i token.** Una pagina mostra i token usati dai tuoi agenti in un giorno, una settimana o fino a 90 giorni, per agente e modello, comprese le sessioni eseguite fuori da Duolo.
@@ -102,7 +102,7 @@ Un'app Electron si porta dietro il proprio Chromium e il proprio Node.js; la fin
 | Controllo giornaliero delle cartelle di attività che sprecano disco | ✓ senza consumare token | – |
 | Input vocale che conosce gli identificatori dell'attività | ✓ automatico | Dettatura con un vocabolario che mantieni tu |
 | Interfaccia da terminale via SSH | ✓ | – |
-| Agenti su macchine remote | – | ✓ host SSH, server remoto, VM cloud |
+| Agenti su macchine remote | ✓ server SSH | ✓ host SSH, server remoto, VM cloud |
 | Bot in Slack, GitHub e Linear | – | ✓ |
 
 Misurato su un Mac con Apple silicon con [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 contro Orca 1.4.301, ciascuno con dieci attività di Claude Code, contando i processi dell'app e i comandi git che esegue, non gli agenti. Le dimensioni di download sono di Duolo 0.2.30 e Orca 1.4.309; le dimensioni per telefono sono quella dell'App Store e quella dell'APK universale. Le funzioni di Orca sono tratte dal suo README e dal suo sito a dicembre 2026; «–» significa che non l'abbiamo trovata lì.
@@ -156,7 +156,7 @@ duolo tui                                                   # interfaccia da ter
 
 ## Community
 
-- **Nell'app.** Il pulsante a fumetto in fondo alla barra laterale apre la community di Duolo accanto alle tue attività. Segnala bug, chiedi funzioni e ricevi risposte lì, senza lasciare il lavoro.
+- **Nell'app.** Il pulsante con le persone in cima alla barra laterale apre la community di Duolo accanto alle tue attività. Segnala bug, chiedi funzioni e ricevi risposte lì, senza lasciare il lavoro.
 - **Gruppo WeChat** (in cinese). Per provare per primo le nuove build e decidere insieme cosa viene dopo, inquadra il codice con WeChat. Il codice del gruppo dura sette giorni; se è scaduto, ci trovi nella community dentro l'app.
 - **GitHub.** Leggiamo anche le [issue](https://github.com/OtterMind/duolo/issues).
 

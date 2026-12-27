@@ -398,7 +398,8 @@ pub struct TaskAccount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskModel {
     pub agent: AgentKind,
-    /// The chosen id or alias. Empty when only the effort was set, leaving the model up to the agent.
+    /// The chosen id or alias. Empty for the agent's default: when only the effort was set, or the default was chosen
+    /// for a session that would stay on another model.
     pub id: String,
     /// A level advertised by this model. None keeps the agent's own setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]

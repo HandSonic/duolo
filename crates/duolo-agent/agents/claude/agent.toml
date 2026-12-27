@@ -206,3 +206,8 @@ env = { DISABLE_AUTOUPDATER = "1" }
 args = ["--model", "{model}"]
 effort_args = ["--effort", "{effort}"]
 chat_effort = "args"
+# `/model` and `/effort` keep the user's default here.
+settings = "settings.json"
+settings_key = "model"
+project_settings = [".claude/settings.json", ".claude/settings.local.json"]
+resume_keeps_model = true

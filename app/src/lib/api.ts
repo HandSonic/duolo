@@ -1,7 +1,8 @@
 // 后端命令的类型化封装。类型与 crates/duolo-host/src/view.rs 保持一致。
 
-import { Channel, invoke as invokeLocal } from "@tauri-apps/api/core";
-import { attachRemote, historyOn, hostCall, merge, remoteTask, route, sameHost, taskOn } from "./hosts";
+import { Channel } from "@tauri-apps/api/core";
+import { attachRemote, historyOn, hostCall, merge, remoteTask, route, sameHost, setHostMode, taskOn } from "./hosts";
+import { invoke as invokeLocal } from "./invoke";
 
 /** A host command on the host `task` runs on: a remote one's, or this computer's without a remote task. */
 function onHostOf<T>(task: number | undefined, cmd: string, args: Record<string, unknown>): Promise<T> {
@@ -241,6 +242,9 @@ export interface Task {
     effort: string | null;
     defaultModel?: string | null;
     defaultEffort?: string | null;
+    /** What the running agent really works with, as it says itself: the model's full id, and the level. */
+    modelInUse?: string;
+    effortInUse?: string;
   };
   /** The writer was last started without the model chosen for the task, on its own default: said at the top until closed. */
   modelNote: ModelNote | null;
@@ -546,7 +550,7 @@ export interface SessionTurn {
 }
 
 export interface Project {
-  /** The remote host it is on (a WSL distro, `wsl:<name>`); absent for this computer. Added by `hosts.ts`. */
+  /** The remote host it is on (a WSL distro, `wsl:<name>`, or a server, `ssh:<name>`); absent for this computer. Added by `hosts.ts`. */
   host?: string;
   id: string;
   name: string;
@@ -644,6 +648,26 @@ export interface TaskToolbar {
   order: string[];
 }
 
+/** How a server is reached (`duolo_ssh::Mode`). */
+export type SshMode = "auto" | "builtin" | "system";
+
+/** What connecting to a server asks the user (`duolo_ssh::Question`), as the `host-question` event. */
+export interface HostQuestion {
+  id: number;
+  host: string;
+  name: string;
+  question: {
+    /** `notice` takes no answer: the user has something to do meanwhile. */
+    kind: "password" | "passphrase" | "code" | "hostKey" | "notice";
+    /** An account, a key file, a fingerprint, or the server's own words. */
+    detail: string;
+    /** The answer may be shown while typed. */
+    visible: boolean;
+    /** The answer before was refused. */
+    again: boolean;
+  };
+}
+
 /** A WSL distro (`duolo_host::wsl::Distro`). */
 export interface WslDistro {
   name: string;
@@ -698,6 +722,10 @@ export interface Check {
   app: string;
   /** That desktop app can be opened from Duolo; missing from older hosts. */
   appOpens?: boolean;
+  /** Not installed, but this other command of the same product is (`dsh` without `dsh-tui`); missing from older hosts. */
+  part?: string;
+  /** The file the user said it is, while that one is in use; missing from older hosts. */
+  location?: string;
   /** 有没有登录；不知道时为 null。 */
   signedIn: boolean | null;
   /** 能一键安装、太旧时能一键升级、能一键登录。 */
@@ -733,6 +761,14 @@ export interface BackgroundSettings {
   /** Asked once, after the first phone paired, whether to start at login. */
   loginAsked: boolean;
   keepAwake: boolean;
+}
+
+/** Sharing usage statistics (`view::UsageSharingView`). */
+export interface UsageSharing {
+  /** null: not asked yet, nothing is sent. */
+  on: boolean | null;
+  /** Nothing is ever sent from this build or server: there is nothing to choose. */
+  available: boolean;
 }
 
 /** What quitting does, and what would stop with it (`view::QuitOptionsView`). */
@@ -790,6 +826,8 @@ export interface AgentUpdates {
   latest: Record<string, string>;
   /** The release of each agent not to hint about, by plugin id. */
   dismissed: Record<string, string>;
+  /** The release an update left each agent short of, by plugin id: not offered in the settings either. */
+  unreachable: Record<string, string>;
 }
 
 /** 能直接安装的 Duolo 新版本（后台查到时发 `app-update` 事件）。 */
@@ -982,7 +1020,7 @@ export interface PluginProblem {
 }
 
 /** One plugin on Settings → Plugins (`PluginInfo` in crates/duolo-plugin-host). */
-export type DesktopPrompt = { kind: "login" } | { kind: "plugin"; plugin: PluginInfo; node: PluginNode | null };
+export type DesktopPrompt = { kind: "login" } | { kind: "shareUsage" } | { kind: "plugin"; plugin: PluginInfo; node: PluginNode | null };
 
 export interface PluginNode {
   state: "ready" | "missing" | "downloading" | "failed" | "unsupported";
@@ -1094,7 +1132,7 @@ export type NativeView = string;
 
 /** What a plugin puts in one slot of the interface outside the task toolbar (`EntryInfo`): `project.menu` (the
  *  sidebar's project and task menus), `sidebar.footer` and `sidebar.top` (a button at the bottom or the top of the
- *  sidebar), `app.dock` (a button at the bottom that docks the window at the right of the main window), and slots
+ *  sidebar), `app.dock` (a button at the top that docks the window at the right of the main window), and slots
  *  added later (`slot` in crates/duolo-plugin-api/src/manifest.rs). It opens one of the plugin's windows. */
 export interface PluginEntry {
   /** `<plugin id>:<slot>:<entry id>`: an entry id is unique within its slot only. */
@@ -1193,6 +1231,8 @@ export interface ModelInfo {
   /** The agent's name for it; left out when it gives none. */
   name?: string;
   description?: string;
+  /** The full id behind an alias, as the agent's records name it; left out when it doesn't say. */
+  resolved?: string;
   /** The one it uses when none is chosen; left out when not. */
   default?: boolean;
   /** Valid for a manually entered id, omitted from suggestions. */
@@ -1304,13 +1344,40 @@ export interface TaskFiles {
   truncated: boolean;
 }
 
-export interface TaskFileContent {
+/** A file as the side panel shows it. Neither `text` nor `preview`: only another app can open it. */
+export interface DocumentView {
+  /** Relative to the task's folder when inside it, otherwise absolute; opens the same file again. */
   path: string;
-  content: string;
-  binary: boolean;
-  tooLarge: boolean;
-  truncated: boolean;
+  /** A long file's part around the line asked for. */
+  text: { content: string; firstLine: number; shownLines: number; totalLines: number; truncated: boolean } | null;
+  preview: "markdown" | "html" | "image" | null;
+  /** Where the file is served for its preview, see `previewUrl`. */
+  token: string | null;
+  file: string | null;
+  /** Changes when the file does. */
+  version: string;
 }
+
+/** A whole text file to edit, its lines joined with `\n`. */
+export interface EditText {
+  content: string;
+  /** Names these exact contents: saving with it finds out whether the file was changed since. */
+  version: string;
+  /** Its encoding and line endings, handed back to make it again when it is gone. */
+  format?: string;
+}
+
+/** A text file in the user's notes' folder. */
+export interface Note {
+  path: string;
+  /** Its first line; empty when it has none. */
+  title: string;
+  excerpt: string;
+  /** Milliseconds since 1970. */
+  modified: number;
+}
+
+type FilePlace = Pick<Task, "worktree" | "host">;
 
 export interface Hunk {
   section: string;
@@ -1665,8 +1732,58 @@ export function isUnknownMethod(err: unknown): boolean {
   return typeof message === "string" && message.startsWith("unknown method");
 }
 
+/** A place in one of Duolo's own scripts, as built. */
+export interface UiFrame {
+  name?: string;
+  file: string;
+  line: number;
+  column: number;
+}
+
+/** An exception in the UI, without its text (`duolo_core::errors::UiError`). */
+export interface UiError {
+  source: "uncaught" | "unhandled" | "window" | "pane" | "plugin";
+  name: string;
+  frames: UiFrame[];
+  components: UiFrame[];
+}
+
+/** Whether errors are reported, and if not, why (`duolo_core::reports::State`). */
+export type ErrorReportsState = "on" | "untold" | "off" | "environment" | "other_server" | "development";
+
+/** An error report as it was sent (`duolo_core::reports::Sent`). */
+export interface SentErrorReport {
+  at: string;
+  report: unknown;
+}
+
+/** Logs sent that the server still has. */
+export interface DiagnosticsSent {
+  id: string;
+  /** Unix seconds. */
+  at: number;
+}
+
+/** Where new tasks and projects go (`StorageView`). */
+export interface StorageLocation {
+  dir: string;
+  isDefault: boolean;
+}
+
 export const api = {
+  errorReports: () => invoke<ErrorReportsState>("error_reports"),
+  setErrorReports: (on: boolean) => invoke<void>("set_error_reports", { on }),
+  errorReportsTold: () => invoke<void>("error_reports_told"),
+  sentErrorReports: () => invoke<SentErrorReport[]>("sent_error_reports"),
+  /** Duolo's logs with private things taken out, to look through before sending. */
+  diagnostics: () => invoke<{ text: string; canSend: boolean }>("diagnostics"),
+  /** Sends the logs as the user left them; the number to quote. */
+  sendDiagnostics: (text: string) => invoke<string>("send_diagnostics", { text }),
+  sentDiagnostics: () => invoke<DiagnosticsSent[]>("sent_diagnostics"),
+  deleteDiagnostics: (id: string) => invoke<void>("delete_diagnostics", { id }),
   log: (message: string) => void invokeLocal("log", { message }).catch(() => {}),
+  /** Records an exception in the UI, without its text (errorReport.ts). */
+  uiError: (error: UiError) => void invokeLocal("ui_error", { error }).catch(() => {}),
   snapshot: () => invokeLocal<Snapshot>("snapshot").then(merge),
   /** The page went on or off screen: the backend looks for changes less often while it is off and no phone is connected. */
   pageVisible: (visible: boolean) => void invokeLocal("page_visible", { visible }).catch(() => {}),
@@ -1765,6 +1882,8 @@ export const api = {
   agentChecks: (host: string) => hostCall<Check[]>(host, "agent_checks"),
   addAgent: (agent: CustomAgent, host?: string) => onHost<string>(host, "add_agent", { agent }),
   removeAgent: (agent: string, host?: string) => onHost<void>(host, "remove_agent", { agent }),
+  /** Uses the program at `path` for an agent of this computer, once it has run and said its version; null forgets it. */
+  setAgentLocation: (agent: string, path: string | null) => invoke<void>("set_agent_location", { agent, path }),
   /** The ACP Registry's agents; reads the network. */
   acpRegistry: (host?: string) => onHost<AcpListing[]>(host, "acp_registry"),
   /** Adds an ACP Registry agent (downloading its build); returns its id. */
@@ -1945,7 +2064,6 @@ export const api = {
   fileDiff: (task: number, from: string, to: string, path: string, oldPath: string | null) =>
     invoke<FileDiff>("file_diff", { task, from, to, path, oldPath }),
   taskFiles: (task: number) => invoke<TaskFiles>("task_files", { task }),
-  readTaskFile: (task: number, path: string) => invoke<TaskFileContent>("read_task_file", { task, path }),
   /** 把 diff 上的留言组成一条消息发给写代码的 Agent。 */
   sendComments: (task: number, comments: LineComment[]) => invoke<void>("send_comments", { task, comments }),
   /** 提交没提交的改动，合并进基准分支。不能快进时 `mergeCommit` 为 true 才建合并提交。 */
@@ -1966,11 +2084,49 @@ export const api = {
   taskPullRequests: (task: number) => invoke<RepoPr[]>("task_pull_requests", { task }),
   createPr: (task: number, message: string, title: string, body: string, base: string, draft = false) =>
     invoke<PullRequest>("create_pr", { task, message, title, body, base, draft }),
-  /** Shows a folder or file in Finder / File Explorer; on a remote `host`, through `\\wsl.localhost`. */
+  /** Shows a folder or file in Finder / File Explorer; on a WSL `host`, through `\\wsl.localhost`. */
   reveal: (path: string, host?: string) =>
     host ? invokeLocal<void>("host_reveal", { host, path }) : invokeLocal<void>("reveal", { path }),
   openDocument: (path: string, { worktree, host }: Pick<Task, "worktree" | "host">, terminal?: AgentRef) =>
     invokeLocal<void>("open_document", { path, worktree, host, task: terminal?.task, agent: terminal?.agent }),
+  revealDocument: (path: string, { worktree, host }: Pick<Task, "worktree" | "host">, terminal?: AgentRef) =>
+    invokeLocal<void>("open_document", { path, worktree, host, task: terminal?.task, agent: terminal?.agent, reveal: true }),
+  /**
+   * A file for the side panel; `path` is relative to `cwd`, else to `terminal`'s folder, else to the task's. `exact`:
+   * it is a `DocumentView.path` or from the file tree, not text an agent wrote.
+   */
+  viewDocument: (
+    path: string,
+    { worktree, host }: Pick<Task, "worktree" | "host">,
+    { cwd, terminal, line, exact }: { cwd?: string; terminal?: AgentRef; line?: number; exact?: boolean } = {},
+  ) =>
+    invokeLocal<DocumentView>("view_document", {
+      path, worktree, cwd, host, task: terminal?.task, agent: terminal?.agent, line, exact,
+    }),
+  /** `DocumentView.version` of the file as it is now; null when it is gone. */
+  documentVersion: (path: string, { worktree, host }: FilePlace) =>
+    invokeLocal<string | null>("document_version", { path, worktree, host }),
+  /** All of a file `viewDocument` showed, to edit it; null when it can only be shown. */
+  readDocument: (path: string, { worktree, host }: FilePlace) =>
+    invokeLocal<EditText | null>("read_document", { path, worktree, host }),
+  /**
+   * Saves an edited file and returns its version now. Fails with `fileChanged` when it is no longer `version`; null
+   * writes over whatever is there. `format` is what the file was read with.
+   */
+  saveDocument: (path: string, { worktree, host }: FilePlace, content: string, version: string | null, format?: string) =>
+    invokeLocal<string>("save_document", { path, worktree, host, content, version, format }),
+  /** Makes an empty file or a folder, and the folders it is in. */
+  createDocument: (path: string, { worktree, host }: FilePlace, folder = false) =>
+    invokeLocal<void>("create_document", { path, worktree, host, folder }),
+  renameDocument: (path: string, to: string, { worktree, host }: FilePlace) =>
+    invokeLocal<void>("rename_document", { path, to, worktree, host }),
+  /** Moves a file or folder to the system's trash; a remote host has none. */
+  trashDocument: (path: string, { worktree, host }: FilePlace) =>
+    invokeLocal<void>("trash_document", { path, worktree, host }),
+  /** The folder of the user's notes, made on first use. */
+  notesDir: () => invokeLocal<string>("notes_dir"),
+  /** The notes, the latest first; with `query`, those whose name or text has it. */
+  listNotes: (query: string) => invokeLocal<Note[]>("list_notes", { query }),
   setDefaultReviewer: (agent: string) => invoke<void>("set_default_reviewer", { agent }),
   setDefaultSurface: (surface: Surface) => invoke<void>("set_default_surface", { surface }),
   /** 版本，数据和配置文件在哪里。 */
@@ -1985,12 +2141,17 @@ export const api = {
   /** Whether a new task gets a git worktree and a branch of its own; on when never set. */
   worktreeForNewTasks: () => invoke<boolean>("worktree_for_new_tasks"),
   setWorktreeForNewTasks: (on: boolean) => invoke<void>("set_worktree_for_new_tasks", { on }),
+  /** Where new worktrees, quick tasks, projects and clones go. */
+  storageLocation: () => invoke<StorageLocation>("storage_location"),
+  /** `dir` null: back to the usual places. A folder Duolo can't write to is refused. */
+  setStorageLocation: (dir: string | null) => invoke<StorageLocation>("set_storage_location", { dir }),
   agentUpdates: () => invoke<AgentUpdates>("agent_updates"),
-  dismissAgentUpdate: (agent: string, version: string) => invoke<void>("dismiss_agent_update", { agent, version }),
+  dismissAgentUpdate: (agent: string, version: string, unreachable = false) =>
+    invoke<void>("dismiss_agent_update", { agent, version, unreachable }),
   checkAgentUpdates: () => invoke<boolean>("check_agent_updates"),
   setCheckAgentUpdates: (on: boolean) => invoke<void>("set_check_agent_updates", { on }),
   appInfo: () => invoke<{ version: string; dataDir: string; configFile: string }>("app_info"),
-  /** A terminal in a folder; on a remote `host`, a shell in its distro. */
+  /** A terminal in a folder; on a remote `host`, a shell there. */
   openTerminal: (path: string, host?: string) =>
     host ? invokeLocal<void>("host_open_terminal", { host, path }) : invokeLocal<void>("open_terminal", { path }),
   /** 剪贴板里的文件或图片对应的路径（复制的图片先存成临时 PNG）；只有文字时为空。 */
@@ -2052,6 +2213,8 @@ export const api = {
   finishPluginConsent: (id: string, fingerprint: string | null) => invoke<void>("finish_plugin_consent", { id, fingerprint }),
   setLoginAsked: () => invoke<void>("set_login_asked"),
   setKeepAwake: (on: boolean) => invoke<void>("set_keep_awake", { on }),
+  usageSharing: () => invoke<UsageSharing>("usage_sharing"),
+  setShareUsage: (on: boolean) => invoke<void>("set_share_usage", { on }),
   offlineSummary: () => invoke<OfflineSummary>("offline_summary"),
 
   /** WSL on this computer, from the registry (nothing elsewhere; nothing is started). */
@@ -2061,6 +2224,31 @@ export const api = {
   /** Disconnects a remote host and takes it off the list; its projects stay on it. */
   hostRemove: (host: string) => invokeLocal<void>("host_remove", { host }),
   hostReconnect: (host: string) => invokeLocal<void>("host_reconnect", { host }),
+  /** The names in the user's `~/.ssh/config`. */
+  sshNames: () => invokeLocal<string[]>("ssh_names"),
+  /**
+   * Adds a server as a host and connects it, or connects it another way; returns its id (`ssh:<user@host>`). `mode`
+   * null: the one it has, for a server that is listed already.
+   */
+  hostAddSsh: (target: string, mode: SshMode | null) =>
+    invokeLocal<string>("host_add_ssh", { target, mode }).then((host) => {
+      if (mode) setHostMode(host, mode);
+      return host;
+    }),
+  /** Answers a `host-question`; null when the user closed it. */
+  hostAnswer: (id: number, answer: string | null) => invokeLocal<void>("host_answer", { id, answer }),
+  /** Replaces the older Duolo on a server; its agents are interrupted and resume. */
+  hostUpdate: (host: string) => invokeLocal<void>("host_update", { host }),
+  /** Stops every agent on a server and disconnects. */
+  hostStopAgents: (host: string) => invokeLocal<void>("host_stop_agents", { host }),
+  /** Servers waiting to be connected again are tried now. */
+  hostsTryNow: () => invokeLocal<void>("hosts_try_now"),
+  /** Opens a port of the server's `localhost` on this computer; returns the port here. */
+  hostForward: (host: string, port: number) => invokeLocal<number>("host_forward", { host, port }),
+  /** A server's forwarded ports: each on it, and the one here. */
+  hostForwards: (host: string) => invokeLocal<[number, number][]>("host_forwards", { host }),
+  hostEndForward: (host: string, port: number) => invokeLocal<void>("host_end_forward", { host, port }),
+  hostOpenVscode: (host: string, path: string) => invokeLocal<void>("host_open_vscode", { host, path }),
   /** The end of a remote host's own log. */
   hostLog: (host: string) => invokeLocal<string>("host_log", { host }),
 

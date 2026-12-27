@@ -89,6 +89,7 @@ update_args = ["update"]   # 太旧时一键升级：用它自己的升级命令
 update_since = "0.126.0"   # 从这个版本起才有 update_args；更旧的只能手动升级
 # update_reinstalls = true # Instead of update_args: one-click update runs the install command again (after the same Node check), for an agent whose own updater needs what users may not have
 npm = "@openai/codex"      # Package name on npm: Duolo looks up its newest release twice a day (and in Settings → About); with update_args, the sidebar update button offers it
+# part = "toy-core"        # Another command of the same product that isn't enough for Duolo: when only it is found, the lists say what is still missing instead of "Not installed"
 
 [account]                  # 账号：一键登录，以及认出用同一个账号的桌面客户端
 status_args = ["auth", "status"] # 查有没有登录：已登录时退出码为 0。没有这种命令就不写，装好后直接接着登录
@@ -270,6 +271,10 @@ effort_args = ["--effort", "{effort}"]  # Optional. Use a level from the model c
 chat_effort = "args"       # Optional. Reuse effort_args in chat, or use "protocol" for per-turn support.
 list = ["models"]          # 列出模型的命令，在一个空的临时目录里带着账号的环境变量运行；没有就不写
 format = "lines"           # lines, tsv, kiro (JSON), or pi (RPC response)
+settings = "settings.json" # Optional. The settings file in its data folder that sets the default model: the list is looked up again once it changes
+settings_key = "model"     # Optional. The field of that file (JSON or TOML) with the default model, by id or name: for a list that does not mark it
+project_settings = [".toy/settings.json"]  # Optional. Files in the task's folder where a project sets a default of its own, in the same field
+resume_keeps_model = false # Optional. A session picked up again stays on its last model unless args name one: going back to the default names it
 strict = false             # Only a complete list can rule out a model.
 chat_ids = false           # 聊天协议给的编号不能用在 args 里（Qwen 的 `$runtime|…`）：那份列表只在聊天模式下用；默认 true
 
@@ -284,6 +289,7 @@ env = { TOY_NO_UPDATE = "1" }
 # resume_session_args = ["--resume", "{session}"]  # 只有接回会话靠启动参数的协议（claude）要写
 # instructions_args = []                         # 聊天模式追加说明的参数；不写时用 [start] 的，命令不认的写成 []（例如 goose acp）
 # instructions_meta = '{"antigravity":{"systemPrompt":{"append":{instructions_json}}}}'  # ACP：开会话（新开、接回）时带的 _meta，说明换进 {instructions_json}
+# connection_errors = ["Error: RetriableError: [unavailable]"]  # ACP：断线后它把这一轮当正常结束、只留一段以此开头的文字时写（Cursor）：Duolo 等 2、10、30 秒让它接着做，连着三次什么都没做成才算失败。只写确实是断线的，这段文字要是它单独发出的一整块
 # continues_terminal = false                    # 聊天模式接不上终端里开的会话（只知道 Duolo 起的名字）：开始过的对话不切到聊天模式
 # ACP 接回会话：支持 session/load 的用它（带历史记录）；只支持 session/resume 的用它（不回放历史，接着对话）
 # resume_args = ["--continue"]                     # 同上，接回这个目录里最近的一次
@@ -312,10 +318,24 @@ Claude 可以逐段返回文本，Codex 普通审阅按消息返回。原生自�
 
 - 新建任务时或在任务底部栏选的模型记在任务上（`Task.model`，带着 Agent 种类），只给写代码的 Agent 用；换成别的种类的 Agent 就不再用，
   分出的任务是同一种 Agent 时接着用。审阅者不受影响。没选时是「默认」：不传任何参数，用 Agent 自己的默认模型。
-- 按 Agent 和账号缓存列表，保存在 `~/.duolo/models.json`。支持 `[models].list` 命令和可选的 `list_stdin` 单行请求。
+  例外是 `resume_keeps_model = true` 的（Claude、Codex、Pi、Grok、Qwen）：它们恢复会话时停在上次的模型上，用户切回「默认」后，
+  恢复时要写明默认模型（`Engine::default_to_name`）：先看项目自己设的（`project_settings`），再用列表里标的。从没选过模型的任务照旧什么都不传。
+- 按 Agent 和账号缓存列表，保存在 `~/.duolo/models.json`。支持 `[models].list` 命令和可选的 `list_stdin` 请求（一行一个）。
   Claude 和 Codex 用握手查列表。提供免会话查询的 ACP Agent 可声明 `acp_list` 方法，先读初始化返回的
   `_meta.modelState`，没有再调用声明的方法。其他 ACP Agent 从实际聊天会话获取列表。查询不会新建空会话。
-- 版本变化或超过 24 小时才后台更新，失败后 1 小时内不自动重试。桌面端按本机 Agent 和账号记住创建成功时选择的模型。
+- 列表里标的默认模型是不选模型时真正会用的那个，不是 Agent 推荐的那个（`duolo_core::models::set_default`）。
+  - Claude 的握手只说它推荐哪个，不管用户的设置，所以再发一次 `get_settings`，用 `applied` 里的模型和思考强度。
+  - Codex 的 `model/list` 也一样，再读一次 `config/read` 的 `model` 和 `model_reasoning_effort`；
+    这个强度对所有支持它的模型都生效，不只是默认的那个。
+  - Pi 用 `get_state`；Grok、Kiro 的列表自己就标着；Antigravity 的列表不标，按 `settings_key` 从设置文件里读。
+  - 不认识这些请求的旧版本才用推荐的。它不在列表里时（自己接的网关）记成 `hidden`，只显示名字、不当选项。
+  聊天会话带回的列表沿用账号原来的默认，因为项目可以单独设模型。
+- 任务底部栏显示正在运行的 Agent 自己报告的模型和思考强度，在它的终端里用 `/model` 换过也跟着变：终端模式读会话记录里
+  最近一次回复的（`Format::in_use`）：Claude、Codex、Trae、Grok、Copilot、Pi 有模型和强度，Qwen 和 Antigravity 只有模型。
+  聊天模式里 Claude 用 `applied`（每轮结束再问一次），Pi 用 `get_state`，ACP 用会话的 `currentModelId` 或 `configOptions`；
+  Codex 用打开会话时返回的和之后每轮带上的。还没有回复、或者记录里没写时，显示任务选的或默认的。
+  Claude 的记录不写 `[1m]` 这样的后缀，和选中的模型只差后缀时算同一个。
+- 版本变化、超过 24 小时或 `[models].settings` 的文件改过才后台更新，失败后 1 小时内不自动重试。桌面端按本机 Agent 和账号记住创建成功时选择的模型。
 - 一般将列表视为参考，允许自定义编号。只有 `strict = true` 的插件可以用完整的列表排除模型。
   Codex 使用这个选项，配置自定义供应商时除外。列表过时、查询失败或仍在查询时，终端照传模型编号。
 - 聊天模式用协议选模型。Claude 发 `set_model`，Codex 在 `thread/start` 或 `thread/resume` 里带上模型，

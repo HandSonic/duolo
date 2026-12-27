@@ -1,4 +1,4 @@
-import { TASK_VIEWS } from "../plugins/views";
+import { PAGES, TASK_VIEWS } from "../plugins/views";
 import { useTaskSources } from "./TaskContext";
 // The buttons above a task's terminal, as a slot (docs/plugin-p0.md, "Task toolbar"). Which buttons show and in
 // which order is decided by lib/toolbar.ts from registered entries; this file draws them. Right-click the
@@ -27,7 +27,8 @@ import {
 import { errorMessage, useT } from "../i18n";
 import { api, type Agent, type Task, type TaskAction } from "../lib/api";
 import { elapsed } from "../lib/format";
-import { composing, isMac, kbd, matches } from "../lib/platform";
+import { folderEntry } from "../lib/folderMenu";
+import { composing, kbd, matches } from "../lib/platform";
 import { pluginShortcutAllowed } from "../lib/shortcuts";
 import { requestShell } from "../lib/shellPanel";
 import { actionId, clickable, statusOf, type ActionStatus } from "../lib/pluginActions";
@@ -109,7 +110,7 @@ export function TaskToolbar(props: Props) {
     if (entry.id === "changes" || entry.id === "review" || entry.id === "shell") return true;
     if (isPluginEntry(entry)) {
       const p = entry.action.panel;
-      if (p && (!p.native || TASK_VIEWS.has(p.native))) return true;
+      if (p && (!p.native || (TASK_VIEWS.has(p.native) && !PAGES.has(p.native)))) return true;
     }
     return false;
   };
@@ -276,7 +277,7 @@ export function TaskToolbar(props: Props) {
               </div>
             ))}
             items={[
-              { label: t(isMac ? "task.reveal" : "task.openFolder"), kbd: "⌘⇧F", run: () => void api.reveal(task.worktree, task.host) },
+              { ...folderEntry(t, task.worktree, task.host, onError), kbd: "⌘⇧F" },
               ...(entries.some((e) => e.id === "shell") ? [{ label: t("shell.openHere"), kbd: "⌃`", run: () => requestShell(task.id, "new") }] : []),
               { label: t("task.openTerminal"), run: () => void api.openTerminal(task.worktree, task.host) },
               { label: t("task.copyPath"), run: () => void navigator.clipboard.writeText(task.worktree) },

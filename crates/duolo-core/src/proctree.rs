@@ -37,6 +37,12 @@ impl ProcessTree {
         Self(imp::Tree::empty())
     }
 
+    /// The system ends the processes when this value goes, with this process at the latest.
+    #[cfg(windows)]
+    pub fn end_with_us(&self) {
+        self.0.end_with_us();
+    }
+
     /// 现在有哪些进程。先记下来再请主进程退出：主进程退出后，有的后代就看不出是它的了。
     pub fn members(&self) -> Members {
         Members(self.0.members())
@@ -61,8 +67,6 @@ pub struct Members(Vec<imp::Member>);
 mod imp {
     use std::collections::{HashMap, HashSet};
     use std::process::Child;
-    #[cfg(not(target_os = "linux"))]
-    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
     use libc::pid_t;
@@ -169,18 +173,37 @@ mod imp {
             .collect()
     }
 
-    /// 同上（macOS 没有 /proc）。
+    /// The same, asked of the system itself (macOS has no `/proc`). Not `ps`: it is asked for several times to end one
+    /// tree, and while many programs start, starting one more takes over a second each time.
     #[cfg(not(target_os = "linux"))]
     fn processes() -> Vec<(pid_t, pid_t)> {
-        let Ok(out) = Command::new("ps").args(["-axo", "pid=,ppid=,stat="]).stderr(Stdio::null()).output() else {
-            return Vec::new();
-        };
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| {
-                let mut words = line.split_whitespace();
-                let (pid, parent) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
-                (!words.next()?.starts_with('Z')).then_some((pid, parent))
+        let size = |n: usize| libc::c_int::try_from(n).unwrap_or(libc::c_int::MAX);
+        // SAFETY: without a buffer it only counts.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        let mut pids: Vec<pid_t> = vec![0; usize::try_from(count).unwrap_or(0) + 64];
+        loop {
+            // SAFETY: the buffer is as long as said.
+            let found =
+                unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size(std::mem::size_of_val(&pids[..]))) };
+            let found = usize::try_from(found).unwrap_or(0);
+            if found < pids.len() {
+                pids.truncate(found);
+                break;
+            }
+            // Full: more started meanwhile.
+            pids.resize(pids.len() * 2, 0);
+        }
+        pids.into_iter()
+            .filter_map(|pid| {
+                let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::uninit();
+                let len = size(std::mem::size_of_val(&info));
+                // SAFETY: the buffer is the structure this question is answered with, of its size, and is read only when
+                // all of it was filled in. A process that has ended answers nothing.
+                let info = unsafe {
+                    let read = libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), len);
+                    (read == len).then(|| info.assume_init())?
+                };
+                (info.pbsi_status != libc::SZOMB).then_some((pid, pid_t::try_from(info.pbsi_ppid).ok()?))
             })
             .collect()
     }
@@ -214,7 +237,9 @@ mod imp {
 
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, QueryInformationJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
@@ -248,6 +273,21 @@ mod imp {
                     .filter(|job| AssignProcessToJobObject(job.as_raw_handle(), process) != 0)
             };
             Self { job }
+        }
+
+        pub fn end_with_us(&self) {
+            let Some(job) = &self.job else { return };
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the job's handle is open, and the structure is the one this information class takes, with its size.
+            unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    size_of_val(&limits) as u32,
+                );
+            }
         }
 
         /// 作业里还在运行的进程。

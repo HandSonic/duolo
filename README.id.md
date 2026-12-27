@@ -59,7 +59,7 @@ Duolo adalah inti Rust dalam cangkang Tauri yang memakai WebView bawaan sistem, 
 
 - **Suara yang memahami kode Anda.** Tekan `⌥Space` dan bicara. Pengenalan suara mengetahui nama file dan nama dalam kode tugas, dan menyatukan nama yang diucapkan terpisah-pisah ("use state" → `useState`). Juga berfungsi di ponsel.
 - **Tunjukkan ke agen persis apa yang Anda maksud.** Ketik `@` di obrolan, atau tekan `⌘⇧U` di terminal, untuk melampirkan file, perubahan tugas, branch, tabel, atau baris yang Anda pilih dari hasil kueri. Agen menerima apa yang Anda pilih sebagai data, dan tidak ada yang terkirim sampai Anda mengirimnya.
-- **Agen yang bisa membaca database Anda.** Tambahkan koneksi SQLite, PostgreSQL, MySQL, MariaDB, atau Oracle ke proyek, lalu tentukan per tugas: hanya baca, konfirmasi setiap penulisan, atau baca dan tulis. Agen akan bertanya bila butuh lebih, dan di samping tugas Anda melihat setiap kueri yang dijalankannya, dengan hasil berupa tabel atau grafik. Kata sandi disimpan di penyimpanan kredensial sistem.
+- **Agen yang bisa membaca database Anda.** Tambahkan koneksi SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse, atau DuckDB ke proyek, lalu tentukan per tugas: hanya baca, konfirmasi setiap penulisan, atau baca dan tulis. Agen akan bertanya bila butuh lebih, dan di samping tugas Anda melihat setiap kueri yang dijalankannya, dengan hasil berupa tabel atau grafik. Kata sandi disimpan di penyimpanan kredensial sistem.
 - **Plugin.** Pasang dari katalog, atau minta Duolo Bot membuatkannya untuk Anda. Plugin yang menjalankan kode tetap mati sampai Anda menyetujui apa yang boleh dilakukannya.
 - **Tidak berhenti di batas penggunaan.** Masuk ke beberapa akun Claude atau ChatGPT. Ketika satu habis, tugas pindah ke akun berikutnya dan melanjutkan percakapan yang sama.
 - **Lihat ke mana token Anda pergi.** Satu halaman menampilkan token yang dipakai agen Anda dalam sehari, seminggu, atau hingga 90 hari, per agen dan model, termasuk sesi yang dijalankan di luar Duolo.
@@ -102,7 +102,7 @@ Aplikasi Electron membawa Chromium dan Node.js sendiri; jendela Duolo memakai We
 | Pemeriksaan harian folder tugas yang membuang ruang disk | ✓ tanpa memakai token | – |
 | Input suara yang mengetahui nama dalam kode tugas | ✓ otomatis | Dikte dengan kosakata yang Anda kelola |
 | Antarmuka terminal lewat SSH | ✓ | – |
-| Agen di mesin jarak jauh | – | ✓ host SSH, server jarak jauh, VM cloud |
+| Agen di mesin jarak jauh | ✓ server SSH | ✓ host SSH, server jarak jauh, VM cloud |
 | Bot di Slack, GitHub, dan Linear | – | ✓ |
 
 Diukur di Mac Apple silicon dengan [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 melawan Orca 1.4.301, masing-masing dengan sepuluh tugas Claude Code, menghitung proses aplikasi itu sendiri dan perintah git yang dijalankannya, bukan agennya. Ukuran unduhan adalah Duolo 0.2.30 dan Orca 1.4.309; ukuran ponsel adalah ukuran di App Store dan APK universal. Fitur Orca diambil dari README dan situs webnya pada Desember 2026; "–" berarti kami tidak menemukannya di sana.
@@ -156,7 +156,7 @@ duolo tui                                                            # antarmuka
 
 ## Komunitas
 
-- **Di dalam aplikasi.** Tombol balon percakapan di bagian bawah bilah samping membuka komunitas Duolo di samping tugas Anda. Laporkan bug, minta fitur, dan dapatkan jawaban di sana, tanpa meninggalkan pekerjaan.
+- **Di dalam aplikasi.** Tombol bergambar orang di bagian atas bilah samping membuka komunitas Duolo di samping tugas Anda. Laporkan bug, minta fitur, dan dapatkan jawaban di sana, tanpa meninggalkan pekerjaan.
 - **Grup WeChat** (bahasa Mandarin). Untuk mencoba build baru lebih dulu dan ikut menentukan langkah berikutnya, pindai kodenya dengan WeChat. Kode grup berlaku tujuh hari; jika sudah kedaluwarsa, Anda bisa menemukan kami di komunitas dalam aplikasi.
 - **GitHub.** [Issue](https://github.com/OtterMind/duolo/issues) juga kami baca.
 

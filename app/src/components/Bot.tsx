@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
-import { AlarmClock, ArrowRight, Check, Eye, RefreshCw, Sparkles, X } from "lucide-react";
+import { ArrowRight, Check, Clock, Eye, RefreshCw, Sparkles, X } from "lucide-react";
 
 import { useI18n, useT } from "../i18n";
 import { api, type BotAsk, type BotHome as BotHomeData, type BotHomeEntry, type Plan, type Task } from "../lib/api";
@@ -181,7 +181,7 @@ export function BotHome({
           <div className="bot-home-patrols">
             {home.wakes.map((w) => (
               <div className="bot-home-wake" key={w.id}>
-                <AlarmClock size={14} strokeWidth={1.75} className="dim" />
+                <Clock size={14} strokeWidth={1.75} className="dim" />
                 <span className="grow">
                   <span className="bot-can-title">{w.message}</span>
                   <span className="bot-can-body">{w.when}</span>

@@ -461,6 +461,173 @@ fn a_message_with_its_image_gone_raises_the_changes() {
     assert!(c.error().is_some());
 }
 
+/// Loses its connection in the first two turns, each reported as finished with the error as text (as Cursor does), and
+/// finishes the third. The errors are the ones Cursor's plugin declares.
+fn loses_connection(continue_after: &[Duration]) -> Chat {
+    let agents = Registry::builtin();
+    let cursor = agents.get(&AgentKind("cursor-cli".into())).unwrap();
+    let spec = Spec {
+        prompt: Some("Add a login form".into()),
+        connection_errors: cursor.chat_connection_errors().to_vec(),
+        continue_after: continue_after.to_vec(),
+        ..Spec::default()
+    };
+    chat("lost-connection.txt", spec)
+}
+
+const LOST: &str = "Error: RetriableError: [unavailable] PING timed out";
+
+/// What the first turn leaves: its work, without the error.
+fn first_turn() -> Vec<Update> {
+    vec![
+        Update::Session("s-1".into()),
+        sent("Add a login form", None),
+        Update::Entry(Entry::Tool { tool: "Edit".into(), target: "src/login.ts".into(), detail: None }),
+        Update::Entry(Entry::Agent("Editing the form.".into())),
+    ]
+}
+
+#[test]
+fn a_turn_cut_short_by_a_lost_connection_goes_on() {
+    let mut c = loses_connection(&[Duration::from_millis(100); 3]);
+    let done = Update::Entry(Entry::Agent("All done.".into()));
+    let (mut was_idle, mut early) = (false, false);
+    let updates = until(&mut c, "the end", |c, updates| {
+        // `updates` were taken after that status was read: with both of now, it could finish in between.
+        early |= was_idle && !updates.contains(&done);
+        let idle = c.status() == Status::Idle;
+        was_idle = idle && updates.len() > 1;
+        idle && updates.contains(&done)
+    });
+    let go_on = || sent(&duolo_core::t("chat.connectionLost"), None);
+    assert_eq!(updates, [first_turn(), vec![go_on(), go_on(), done]].concat());
+    assert_eq!(c.error(), None);
+    assert!(!early, "still working while it waits to go on");
+}
+
+#[test]
+fn a_connection_lost_too_often_fails_the_turn() {
+    let mut c = loses_connection(&[Duration::from_millis(50)]);
+    let failed = Update::CutShort(LOST.into());
+    let updates = until(&mut c, "the failure", |c, u| c.status() == Status::Idle && u.contains(&failed));
+    assert_eq!(updates, [first_turn(), vec![sent(&duolo_core::t("chat.connectionLost"), None), failed]].concat());
+    assert_eq!(c.error().as_deref(), Some(LOST));
+}
+
+/// Waits to go on for a minute: long enough to do something meanwhile.
+fn waiting_to_go_on() -> (Chat, Vec<Update>) {
+    let mut c = loses_connection(&[Duration::from_secs(60)]);
+    let updates = until(&mut c, "the first turn", |_, u| u.len() == first_turn().len());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(c.status(), Status::Working);
+    (c, updates)
+}
+
+/// Losing the connection each time after some work isn't losing it in a row; it still ends at some point.
+#[test]
+fn work_done_in_between_starts_the_count_again_up_to_a_limit() {
+    let recorded = include_str!("fixtures/lost-connection.txt");
+    // The opening, then the first turn (it uses a tool) again and again.
+    let turn = recorded.find(">> {\"jsonrpc\":\"2.0\",\"id\":3").unwrap();
+    let next = recorded.find(">> {\"jsonrpc\":\"2.0\",\"id\":4").unwrap();
+    let file = std::env::temp_dir().join(format!("duolo-lost-connection-{}.txt", std::process::id()));
+    std::fs::write(&file, format!("{}{}", &recorded[..turn], recorded[turn..next].repeat(20))).unwrap();
+    let mut c = chat(
+        file.to_str().unwrap(),
+        Spec {
+            prompt: Some("Add a login form".into()),
+            connection_errors: vec!["Error: RetriableError: [unavailable]".into()],
+            continue_after: vec![Duration::from_millis(10)],
+            ..Spec::default()
+        },
+    );
+    let failed = Update::CutShort(LOST.into());
+    let updates = until(&mut c, "the failure", |c, u| c.status() == Status::Idle && u.contains(&failed));
+    let go_on = sent(&duolo_core::t("chat.connectionLost"), None);
+    assert_eq!(updates.iter().filter(|u| **u == go_on).count(), 10);
+    std::fs::remove_file(file).unwrap();
+}
+
+/// What Cursor calls retriable but isn't a lost connection is left as it is.
+#[test]
+fn only_a_lost_connection_goes_on() {
+    let agents = Registry::builtin();
+    let cursor = agents.get(&AgentKind("cursor-cli".into())).unwrap();
+    let lost = |said: &str| cursor.chat_connection_errors().iter().any(|e| said.starts_with(e.as_str()));
+    assert!(lost(LOST));
+    assert!(lost("Error: RetriableError: [canceled] http/2 stream closed with error code CANCEL (0x8)"));
+    assert!(lost("Error: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream"));
+    assert!(lost("Error: RetriableError: [internal] HTTP/2 keepalive ping timed out after 5000ms"));
+    assert!(lost("Error: RetriableError: [aborted] Client network socket disconnected before secure TLS connection"));
+    assert!(!lost("Error: RetriableError: WritableIterable is closed"));
+    assert!(!lost("Error: RetriableError: [internal] Failed to run step, exceeded max retries"));
+    assert!(!lost("Error: RetriableError: [resource_exhausted] Error"));
+}
+
+#[test]
+fn a_chat_replaced_while_it_waits_gives_its_error_once() {
+    let (mut c, mut updates) = waiting_to_go_on();
+    assert!(c.is_cut_short());
+    assert_eq!(c.take_cut().as_deref(), Some(LOST));
+    updates.extend(until(&mut c, "the end", |c, _| c.status() == Status::Idle));
+    assert!(!c.is_cut_short() && c.take_cut().is_none());
+    updates.extend(c.take_updates());
+    assert_eq!(updates, first_turn());
+}
+
+/// What still waits is taken before the error, for the next process: the turn ends once the error is taken.
+#[test]
+fn a_chat_replaced_while_it_waits_gives_its_queue_too() {
+    let mut c = loses_connection(&[Duration::from_secs(60)]);
+    c.send("Then run the tests");
+    let mut updates = until(&mut c, "the first turn", |c, _| c.is_cut_short());
+    assert_eq!(c.take_queued(), [Outgoing::from("Then run the tests")]);
+    assert!(c.is_cut_short() && c.take_cut().is_some());
+    updates.extend(until(&mut c, "the end", |c, _| c.status() == Status::Idle));
+    updates.extend(c.take_updates());
+    assert_eq!(updates, first_turn(), "nothing more goes to this agent");
+}
+
+#[test]
+fn a_stopped_turn_does_not_go_on() {
+    let (mut c, mut updates) = waiting_to_go_on();
+    let at = Instant::now();
+    c.cancel(|_| true);
+    let failed = Update::CutShort(LOST.into());
+    updates.extend(until(&mut c, "the stop", |c, u| c.status() == Status::Idle && u.contains(&failed)));
+    assert!(at.elapsed() < Duration::from_secs(30), "waited to go on");
+    assert_eq!(updates, [first_turn(), vec![failed]].concat());
+}
+
+/// Sent by the user or by Duolo (a task the bot sent out is done): the work cut short goes on first.
+#[test]
+fn what_is_sent_meanwhile_waits_for_the_work_to_go_on() {
+    let mut c = loses_connection(&[Duration::from_millis(500); 3]);
+    let mut updates = until(&mut c, "the first turn", |c, _| c.is_cut_short());
+    c.send("Then run the tests");
+    let next = sent("Then run the tests", None);
+    updates.extend(until(&mut c, "the message", |_, u| u.contains(&next)));
+    // The fake agent has no answer to it.
+    updates.truncate(updates.iter().position(|u| *u == next).unwrap() + 1);
+    let go_on = || sent(&duolo_core::t("chat.connectionLost"), None);
+    let done = Update::Entry(Entry::Agent("All done.".into()));
+    assert_eq!(updates, [first_turn(), vec![go_on(), go_on(), done, next]].concat());
+}
+
+/// Stopping holds what waits; sending one of those now ends the wait too, and it goes instead.
+#[test]
+fn a_message_sent_now_goes_instead_of_going_on() {
+    let mut c = loses_connection(&[Duration::from_secs(60)]);
+    let mut updates = until(&mut c, "the first turn", |c, _| c.is_cut_short());
+    let at = Instant::now();
+    c.send(lint());
+    assert!(c.send_now(7));
+    let next = sent("Also lint", Some(7));
+    updates.extend(until(&mut c, "the message", |_, u| u.contains(&next)));
+    assert!(at.elapsed() < Duration::from_secs(30), "waited to go on");
+    assert_eq!(updates, [first_turn(), vec![Update::CutShort(LOST.into()), next]].concat());
+}
+
 #[test]
 fn first_prompt_runs_and_permission_is_answered() {
     let mut c = chat("permission.txt", Spec { prompt: Some("Run the tests".into()), ..Spec::default() });
@@ -1406,12 +1573,77 @@ fn claude_lists_its_models_and_refuses_one_it_does_not_have() {
     let spec = Spec { protocol: Protocol::Claude, model: Some("nope".into()), ..Spec::default() };
     let mut c = chat("models-claude.txt", spec);
     let updates = until(&mut c, "the refusal", |_, u| !refused(u).is_empty());
-    // Its own "default" entry is left out: the one it stands for is marked.
-    assert_eq!(models_of(&updates), [("opus".into(), true), ("haiku".into(), false)]);
+    // Its own "default" entry, what it recommends, is left out: the one its settings name is marked.
+    assert_eq!(
+        models_of(&updates),
+        [("opus".into(), false), ("claude-opus-5-6".into(), true), ("haiku".into(), false)]
+    );
+    assert_eq!(c.model_defaults(), (Some("claude-opus-5-6".into()), Some("high".into())));
     assert!(!c.can_set_model());
     assert!(updates.iter().any(|u| matches!(u, Update::Models(list) if list[0].efforts == ["low", "high", "max"])));
     assert_eq!(refused(&updates), ["nope"]);
+    until(&mut c, "the handshake", |c, _| c.model_in_use().is_some());
+    assert_eq!(c.model_in_use(), Some(("claude-opus-5-6".into(), Some("high".into()))), "still on its own");
     c.stop();
+}
+
+#[test]
+fn claudes_default_is_the_users_own_model_or_the_recommended_one() {
+    let open = |fixture| {
+        let mut c = chat(fixture, Spec { protocol: Protocol::Claude, ..Spec::default() });
+        let updates = until(&mut c, "the models", |_, u| u.iter().any(|u| matches!(u, Update::Models(_))));
+        let default = updates.into_iter().find_map(|u| match u {
+            Update::Models(models) => Some(models.into_iter().find(|m| m.default).expect("a default")),
+            _ => None,
+        });
+        let defaults = c.model_defaults();
+        c.stop();
+        (default.unwrap(), defaults)
+    };
+    // A version that doesn't tell its settings: the one it recommends.
+    let (default, defaults) = open("models-claude-old.txt");
+    assert_eq!((default.id.as_str(), default.resolved.as_deref()), ("opus", Some("claude-opus-5-5")));
+    assert_eq!(defaults, (Some("opus".into()), None));
+    // One it doesn't list, a gateway's: known, but not suggested.
+    let (default, defaults) = open("models-claude-own.txt");
+    assert_eq!((default.id.as_str(), default.hidden), ("glm-9", true));
+    assert_eq!(defaults, (Some("glm-9".into()), None));
+}
+
+/// Changed by a command of the agent's own, within the session.
+#[test]
+fn a_chat_tells_the_model_it_works_with_after_it_changed() {
+    let in_use = |model: &str, effort: Option<&str>| Some((model.to_string(), effort.map(String::from)));
+    for (protocol, fixture, before, after) in [
+        (
+            Protocol::Claude,
+            "models-claude-changed.txt",
+            in_use("claude-opus-5-6", Some("high")),
+            in_use("claude-haiku-5-5", None),
+        ),
+        (Protocol::Acp, "models-acp-changed.txt", in_use("opus", Some("high")), in_use("haiku", Some("low"))),
+    ] {
+        let mut c = chat(fixture, Spec { protocol, ..Spec::default() });
+        until(&mut c, "the first model", |c, _| c.model_in_use().is_some());
+        assert_eq!(c.model_in_use(), before);
+        c.send("/model haiku");
+        until(&mut c, "the other model", |c, _| c.model_in_use() == after);
+        c.stop();
+    }
+}
+
+#[test]
+fn pi_tells_the_model_it_works_with() {
+    let open = |model: Option<&str>| {
+        let spec = Spec { protocol: Protocol::Pi, model: model.map(String::from), ..Spec::default() };
+        let mut c = chat("models-pi.txt", spec);
+        until(&mut c, "the model", |c, _| c.model_in_use().is_some());
+        let in_use = c.model_in_use().unwrap();
+        c.stop();
+        in_use
+    };
+    assert_eq!(open(None), ("one/b".into(), Some("high".into())));
+    assert_eq!(open(Some("one/a")), ("one/a".into(), Some("low".into())));
 }
 
 #[test]
@@ -1487,6 +1719,16 @@ fn codex_goes_back_to_the_configured_default_after_starting_on_a_chosen_model() 
         c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
     });
     assert!(updates.contains(&Update::Entry(Entry::Agent("personal high".into()))), "not the catalog's: {updates:?}");
+    assert_eq!(c.model_in_use(), Some(("personal".into(), Some("high".into()))));
+    // The config's level is for any model that has it, as when Codex itself is started with another one.
+    c.set_model(Some("gpt-a".into()), None);
+    assert_eq!(c.model_in_use(), None, "still to be applied");
+    c.send("Again");
+    let updates = until(&mut c, "the next turn", |c, u| {
+        c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
+    });
+    assert!(updates.contains(&Update::Entry(Entry::Agent("gpt-a high".into()))), "{updates:?}");
+    assert_eq!(c.model_in_use(), Some(("gpt-a".into(), Some("high".into()))));
 }
 
 #[test]
@@ -1573,12 +1815,25 @@ fn models_are_listed_from_the_handshake_alone() {
     let timeout = Duration::from_secs(60);
     assert_eq!(
         ids(Chat::list_models(spec(Protocol::Claude, "models-claude.txt"), timeout).unwrap()),
-        ["opus", "haiku"]
+        ["opus", "claude-opus-5-6", "haiku"]
     );
     assert_eq!(
         ids(Chat::list_models(spec(Protocol::Codex, "models-codex.txt"), timeout).unwrap()),
         ["gpt-a", "gpt-b", "gpt-old"]
     );
+    // The default is the one the user's config names, at its level; not what the agent recommends.
+    for (protocol, name, id, effort) in
+        [(Protocol::Codex, "models-codex-own.txt", "gpt-b", "xhigh"), (Protocol::Pi, "models-pi.txt", "one/b", "high")]
+    {
+        let models = Chat::list_models(spec(protocol, name), timeout).unwrap();
+        let default: Vec<_> = models.iter().filter(|m| m.default).collect();
+        assert_eq!(default.len(), 1);
+        assert_eq!((default[0].id.as_str(), default[0].default_effort.as_deref()), (id, Some(effort)));
+    }
+    // Codex's level goes for any model that has it.
+    let models = Chat::list_models(spec(Protocol::Codex, "models-codex-own.txt"), timeout).unwrap();
+    let efforts: Vec<_> = models.iter().map(|m| m.default_effort.as_deref()).collect();
+    assert_eq!(efforts, [Some("xhigh"), Some("xhigh"), Some("low")]);
     // A declared extension may supply models at initialization or via a session-free request.
     let acp = |fixture| Spec { acp_model_list: Some("demo/list_models".into()), ..spec(Protocol::Acp, fixture) };
     let init = Chat::list_models(acp("models-acp-init.txt"), timeout).unwrap();
@@ -1623,7 +1878,9 @@ fn real_models_claude() {
 #[test]
 #[ignore = "needs a logged-in codex"]
 fn real_models_codex() {
-    eprintln!("{:#?}", real_models("codex"));
+    let models = real_models("codex");
+    eprintln!("{models:#?}");
+    assert!(models.iter().any(|m| m.default), "the default is marked");
 }
 
 #[test]

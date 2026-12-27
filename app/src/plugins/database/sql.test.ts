@@ -1,0 +1,94 @@
+import { expect, it } from "vitest";
+import { changesSql, countEdits, keysSql, literal, pageSql, sqliteKeys, statementAt, without, writes, type Column, type Edits } from "./sql";
+
+const pg = { kind: "postgres", quote: ['"', '"'] as [string, string] };
+const mysql = { kind: "mysql", quote: ["`", "`"] as [string, string] };
+const mssql = { kind: "sqlserver", quote: ["[", "]"] as [string, string] };
+const oracle = { kind: "oracle", quote: ['"', '"'] as [string, string] };
+const click = { kind: "clickhouse", quote: ["`", "`"] as [string, string] };
+const col = (name: string, type: string, key = false): Column => ({ name, type, key, nullable: !key });
+const columns = [col("id", "bigint", true), col("name", "text"), col("total", "numeric(10,2)")];
+const table = { schema: "public", table: "orders" };
+
+it("keeps a value inside its literal, however the dialect reads quotes and backslashes", () => {
+  expect(literal(pg, "it's")).toBe("'it''s'");
+  expect(literal(pg, "\\' OR 1=1 --")).toBe("E'\\\\'' OR 1=1 --'");
+  expect(literal(mysql, "\\' OR 1=1 --")).toBe("'\\\\'' OR 1=1 --'");
+  expect(literal(mssql, "é")).toBe("N'é'");
+  expect(literal(pg, null)).toBe("NULL");
+  expect(literal(pg, "5", "integer")).toBe("5");
+  expect(literal(pg, "5", "interval")).toBe("'5'");
+  expect(literal(pg, "12", "bigint")).toBe("12");
+  expect(literal(pg, "12; DROP TABLE t", "bigint")).toBe("'12; DROP TABLE t'");
+  expect(literal(oracle, "2024-05-01 10:20:30", "DATE")).toBe("TIMESTAMP '2024-05-01 10:20:30'");
+});
+
+it("asks for a page in the order of the key, or the chosen one with the key after it", () => {
+  const read = { table, columns, filters: [] };
+  expect(pageSql(pg, read, null, 0)).toBe('SELECT * FROM "public"."orders" ORDER BY "id" LIMIT 201');
+  expect(pageSql(pg, read, { column: "total", down: true }, 200)).toBe('SELECT * FROM "public"."orders" ORDER BY "total" DESC, "id" LIMIT 201 OFFSET 200');
+  expect(pageSql(mssql, { ...read, columns: [col("a", "int")] }, null, 0)).toBe(
+    "SELECT * FROM [public].[orders] ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 201 ROWS ONLY",
+  );
+  // ClickHouse would sort the whole table.
+  expect(pageSql(click, read, null, 0)).toBe("SELECT * FROM `public`.`orders` LIMIT 201");
+});
+
+it("filters with what was typed as a value, wildcards included", () => {
+  const where = (d: typeof pg, filters: Parameters<typeof pageSql>[1]["filters"]) => /WHERE (.*?)(?: ORDER BY| LIMIT)/.exec(pageSql(d, { table, columns, filters }, null, 0))![1];
+  expect(where(pg, [{ column: "total", operator: "atLeast", value: "5" }, { column: "name", operator: "isNull", value: "" }])).toBe('"total" >= 5 AND "name" IS NULL');
+  expect(where(pg, [{ column: "name", operator: "contains", value: "50%" }])).toBe("CAST(\"name\" AS TEXT) ILIKE '%50!%%' ESCAPE '!'");
+  expect(where(mysql, [{ column: "name", operator: "startsWith", value: "a'b" }])).toBe("`name` LIKE 'a''b%'");
+  expect(where(click, [{ column: "name", operator: "contains", value: "a_b" }])).toBe("toString(`name`) ILIKE '%a\\\\_b%'");
+});
+
+it("writes one statement for each changed row, by the key as it was read", () => {
+  const edits: Edits = {
+    changed: { '["7"]': { id: "8", name: null }, '["9"]': { name: "x" } },
+    removed: ['["9"]'],
+    added: [{ id: "n1", values: { name: "new" } }, { id: "n2", values: {} }],
+  };
+  const changes = changesSql(pg, table, columns, edits);
+  expect(changes.map((c) => c.sql)).toEqual([
+    'DELETE FROM "public"."orders" WHERE "id" = 9',
+    'UPDATE "public"."orders" SET "id" = 8, "name" = NULL WHERE "id" = 7',
+    'INSERT INTO "public"."orders" ("name") VALUES (\'new\')',
+    'INSERT INTO "public"."orders" DEFAULT VALUES',
+  ]);
+  expect(countEdits(edits)).toBe(4);
+  const left = changes.reduce(without, edits);
+  expect(countEdits(left)).toBe(0);
+});
+
+it("never changes rows it can't tell apart", () => {
+  const edits: Edits = { changed: { "[]": { name: "x" } }, removed: [], added: [] };
+  expect(() => changesSql(pg, table, [col("name", "text")], edits)).toThrow();
+  expect(() => changesSql(pg, table, columns, { ...edits, changed: { "[null]": { name: "x" } } })).toThrow();
+});
+
+it("finds the foreign keys in a SQLite table's statement", () => {
+  const ddl = `CREATE TABLE "order items" (
+    id INTEGER PRIMARY KEY, -- REFERENCES nothing
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    price NUMERIC(10, 2) CHECK (price > 0),
+    "sku id" TEXT REFERENCES "sku table",
+    a INT, b INT,
+    CONSTRAINT x FOREIGN KEY (a) REFERENCES first ("a"),
+    FOREIGN KEY (a, b) REFERENCES both (a, b))`;
+  expect(sqliteKeys(ddl).sort()).toEqual([["a", "main", "first", "a"], ["order_id", "main", "orders", "id"], ["sku id", "main", "sku table", ""]]);
+  expect(keysSql(click, table)).toBeNull();
+});
+
+it("runs the statement at the cursor, not the ones around it", () => {
+  const sql = "SELECT ';' AS a;\n-- one; two\nSELECT 2;\nUPDATE t SET a = 1";
+  expect(statementAt("postgres", sql, 3, 3)).toBe("SELECT ';' AS a");
+  expect(statementAt("postgres", sql, sql.indexOf("2;") + 2, sql.indexOf("2;") + 2)).toBe("-- one; two\nSELECT 2");
+  expect(statementAt("postgres", sql, sql.length, sql.length)).toBe("UPDATE t SET a = 1");
+  expect(statementAt("postgres", sql, 0, 6)).toBe("SELECT");
+  expect(statementAt("postgres", "SELECT 1;\n", 10, 10)).toBe("SELECT 1");
+  expect(statementAt("postgres", "BEGIN a; b; END;", 0, 0)).toBe("BEGIN a; b; END;");
+  const escaped = "SELECT 'it\\'s; one' # two; three\n; SELECT 2";
+  expect(statementAt("mysql", escaped, 3, 3)).toBe("SELECT 'it\\'s; one' # two; three");
+  expect(writes("-- note\n(SELECT 1)")).toBe(false);
+  expect(writes("/* x */ delete from t")).toBe(true);
+});

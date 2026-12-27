@@ -35,6 +35,12 @@ public actor TerminalSession {
     private var open = false
     private var closed = false
     private var ticker: Task<Void, Never>?
+    /// Which time online the stream was opened in; 0: not yet.
+    private var openedIn: Int64 = 0
+    /// Other calls get in while one waits for the stream to open: what they heard of the link is looked at after it.
+    private var opening = false
+    private var cameOnline: Int64 = 0
+    private var ended: Int64 = 0
     /// The phone's size the terminal should take (`terminal_fit`), sent again with every new stream; nil: the desktop's.
     private var fitted: [Int]?
 
@@ -47,7 +53,19 @@ public actor TerminalSession {
 
     /// Opens a new stream (also after it ended, or after a reconnect).
     public func reopen() async {
+        guard !opening else { return }
+        opening = true
+        defer { opening = false }
+        repeat {
+            (cameOnline, ended) = (0, 0)
+            await openOnce()
+        } while !closed && cameOnline > openedIn
+        if !closed, open, openedIn > 0, ended >= openedIn { set(.offline) }
+    }
+
+    private func openOnce() async {
         guard !closed, let engine else { return }
+        openedIn = 0
         if open { await send(TerminalWire.close(id: id)) }
         await engine.terminals.forget(id)
         id = UUID().uuidString.lowercased()
@@ -59,12 +77,15 @@ public actor TerminalSession {
         set(.connecting)
         await engine.terminals.register(self, id: id)
         // Not sent (the computer is offline): shown offline, and opened again when it is back (relinked).
-        if !(await send(TerminalWire.open(id: id, at: now(), task: task))) {
+        openedIn = await engine.sendOnline(TerminalWire.open(id: id, at: now(), task: task), id: UUID().uuidString.lowercased())
+        if openedIn == 0 {
             set(.offline)
         } else if let fitted {
             await send(TerminalWire.fit(id: id, cols: fitted[0], rows: fitted[1]))
         }
-        startTicker()
+        // Closed, or ended by the computer, meanwhile.
+        guard !closed else { return await engine.terminals.forget(id) }
+        if open { startTicker() }
     }
 
     /// The screen is gone.
@@ -145,14 +166,18 @@ public actor TerminalSession {
         }
     }
 
-    /// The connection came back with the computer online: a new stream (the computer dropped the old one).
-    func relinked() async {
-        guard open || state == .offline, !closed else { return }
+    /// The computer came online for the `time`th time: a new stream (it dropped the old one), unless this one was
+    /// opened since, before the news got here.
+    func relinked(time: Int64) async {
+        guard !opening else { return cameOnline = time }
+        guard open || state == .offline, !closed, openedIn < time else { return }
         await reopen()
     }
 
-    func wentOffline() {
-        guard open else { return }
+    /// The `time`th time online ended.
+    func wentOffline(time: Int64) {
+        guard !opening else { return ended = time }
+        guard open, openedIn <= time else { return }
         set(.offline)
     }
 
@@ -222,10 +247,10 @@ actor TerminalHub {
     }
 
     /// The link changed: online again reopens the streams; anything else shows them offline.
-    func linkChanged(online: Bool) async {
+    func linkChanged(online: Bool, time: Int64) async {
         let live = sessions.values.compactMap(\.session)
         for session in live {
-            if online { await session.relinked() } else { await session.wentOffline() }
+            if online { await session.relinked(time: time) } else { await session.wentOffline(time: time) }
         }
     }
 }

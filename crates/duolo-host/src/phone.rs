@@ -825,8 +825,8 @@ fn start_clone(state: &Arc<HostState>, name: Option<&str>, url: Option<&str>, ur
                 continue;
             }
             if let Some(parent) = dest.parent() {
-                if let Err(err) = std::fs::create_dir_all(parent) {
-                    cloned = Err(err.into());
+                if let Err(err) = duolo_core::storage::make_dir(parent) {
+                    cloned = Err(err);
                     break;
                 }
             }
@@ -1178,8 +1178,12 @@ pub fn remote_execute(state: &HostState, id: &str, command: &Command) -> Option<
 /// didn't answer in time (a fork checking out a large repository) may have been done: unsure, not to just try again.
 fn remote_error(err: &crate::error::Error, command: &Command, name: String) -> String {
     const UNREACHABLE: &[&str] = &["hostNotConnected", "hostDisconnected", "hostNotResponding"];
-    if command.is_live() && matches!(err.code(), "hostDisconnected" | "hostNotResponding") {
+    if command.is_live() && matches!(err.code(), "hostDisconnected" | "sshDisconnected" | "hostNotResponding") {
         return duolo_core::UserError::CommandUnconfirmed.code().to_string();
+    }
+    // Phones know the codes of their own release only.
+    if err.code() == "sshDisconnected" {
+        return "hostNotConnected".to_string();
     }
     if UNREACHABLE.contains(&err.code()) {
         return err.code().to_string();

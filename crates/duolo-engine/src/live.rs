@@ -417,6 +417,8 @@ pub struct Digest {
     pub diff: Option<(u32, u32, u32)>,
     /// 你最后一次给 Agent 发消息的时间（Unix 毫秒），没发过时为 0。
     pub user_at: u64,
+    /// Like `user_at`, without what automations and watched reviews sent in the user's place.
+    pub by_hand_at: u64,
     /// 每个 Agent 最后记下的状态和时间（Unix 毫秒）：重新打开 Duolo、还没恢复时照它显示。
     pub statuses: BTreeMap<u32, (String, u64)>,
     /// 最近一次换账号时开了新会话（[`EventKind::FreshSession`]），之后没再换过写代码的 Agent。
@@ -457,7 +459,7 @@ pub struct FreshSession {
 }
 
 impl Digest {
-    fn apply(&mut self, event: &TaskEvent) {
+    pub(crate) fn apply(&mut self, event: &TaskEvent) {
         self.seq = self.seq.max(event.seq);
         self.at = self.at.max(event.at);
         match &event.kind {
@@ -475,6 +477,9 @@ impl Digest {
                 self.last_from_user = *speaker == Speaker::User;
                 if *speaker == Speaker::User {
                     self.user_at = self.user_at.max(event.at);
+                    if !crate::automation::sent_by_automation(text) && !crate::review_watch::sent_by_watch(text) {
+                        self.by_hand_at = self.by_hand_at.max(event.at);
+                    }
                 }
             }
             EventKind::Prompt { question, detail, options, questions, .. } => {
@@ -708,6 +713,12 @@ impl Engine {
     pub fn touched_at(&mut self, task: TaskId) -> u64 {
         let created = self.state().task(task).map_or(0, |t| t.created_at * 1000);
         self.digest(task).user_at.max(created)
+    }
+
+    /// [`Engine::touched_at`] without what automations and watched reviews sent: when the user last did something in it themselves.
+    pub fn used_at(&mut self, task: TaskId) -> u64 {
+        let created = self.state().task(task).map_or(0, |t| t.created_at * 1000);
+        self.digest(task).by_hand_at.max(created)
     }
 
     /// 任务事件的摘要。第一次要时读一遍事件文件，之后跟着新事件更新。
@@ -1711,11 +1722,13 @@ impl Engine {
 
     /// Restore the queue before releasing the old process. Its cleanup keeps the delivery records only for
     /// findings that are still in the queue, including when the replacement fails to start.
-    pub(crate) fn preserve_unsent(&mut self, key: AgentKey) {
+    /// Whether a turn cut short by a lost connection waited to go on in it ([`Engine::say_cut_short`]).
+    pub(crate) fn preserve_unsent(&mut self, key: AgentKey) -> bool {
         let queued = self.take_unsent(key);
         if !queued.is_empty() {
             self.live.pending.insert(key, queued);
         }
+        self.say_cut_short(key)
     }
 
     /// Duolo's message known not to be sent from this process (pasted, its Enter never pressed), taken off: it goes
@@ -1764,6 +1777,7 @@ impl Engine {
         }
         self.drain_chat(key);
         let dropped = self.chats.get(&key).map(duolo_chat::Chat::take_queued).unwrap_or_default();
+        self.say_cut_short(key);
         self.forget_rewrites(key, &dropped);
         self.drop_findings_of(key, &dropped);
         self.requeue_findings(key, &[]);
@@ -1792,6 +1806,7 @@ impl Engine {
         self.drain_chat(key);
         let Some(chat) = self.chats.get(&key) else { return };
         let carried = chat.take_queued();
+        self.say_cut_short(key);
         self.requeue_findings(key, &carried);
         if !carried.is_empty() {
             let queue = self.live.pending.entry(key).or_default();
@@ -2914,6 +2929,7 @@ impl Engine {
         self.live.start_prompt.remove(&key);
         let (own, queued): (Vec<Outgoing>, Vec<Outgoing>) =
             self.take_unsent(key).into_iter().partition(|m| self.is_own(m));
+        self.say_cut_short(key);
         self.drop_findings_of(key, &own);
         // Findings left are those riding on `queued` (see `Engine::take_unsent`): they go with them.
         let findings = self.live.pending_findings.remove(&key).unwrap_or_default();
@@ -3703,8 +3719,7 @@ mod tests {
         engine.submit(key, "export").unwrap();
         wait_screen(&mut engine, key, "2. and tests");
         engine.submit(key, "next").unwrap();
-        wait_screen(&mut engine, key, "got:");
-        assert!(screen(&engine, key).contains("next"), "{}", screen(&engine, key));
+        wait_screen(&mut engine, key, "got:next");
     }
 
     /// 用户装在 `~/.duolo/agents/` 的插件：和内置的一样用，行为都按它的声明来。
@@ -6162,6 +6177,12 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
+        // Running is also what a start looks like: its own report has to be there, or the hook doesn't count.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while engine.sessions[&key].working_reports() == 0 {
+            assert!(Instant::now() < deadline, "never reported working");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         until(&mut engine, AgentStatus::Running);
         let hook = |engine: &Engine, event: &str| {
             std::fs::create_dir_all(engine.hook_dir(key)).unwrap();
@@ -6752,6 +6773,43 @@ mod tests {
         engine.stop_agent(key);
         engine.start_agent(key).unwrap();
         wait_screen(&mut engine, key, "args:--resume 5b4c8a2e-0000-4000-8000-000000000001");
+        engine.shutdown();
+    }
+
+    /// The model and level shown for a terminal are its last reply's, also when changed there; a new start has said
+    /// nothing yet.
+    #[test]
+    fn a_terminal_tells_the_model_it_works_with() {
+        let (dir, mut engine, project) = engine_with("cat", "session_id_args = []\n");
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        assert_eq!(engine.model_in_use(key), None);
+        let worktree = engine.state().task(task).unwrap().worktree.display().to_string();
+        let folder: String =
+            worktree.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+        let sessions = dir.path().join("user-home/.claude/projects").join(folder);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let mut record = String::new();
+        for (model, effort) in [("claude-opus-5-5", "medium"), ("claude-opus-5-6", "high")] {
+            record += &format!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"2100-01-01T00:00:00Z\",\"effort\":\"{effort}\",\
+                 \"message\":{{\"model\":\"{model}\",\"content\":[]}}}}\n"
+            );
+            std::fs::write(sessions.join("aaaa-1.jsonl"), &record).unwrap();
+            let want = Some((model.to_string(), Some(effort.to_string())));
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while engine.model_in_use(key) != want {
+                assert!(Instant::now() < deadline, "{:?}", engine.model_in_use(key));
+                engine.poll_events();
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        assert_eq!(engine.chosen_model(key), None, "only told, not chosen for the task");
+        engine.stop_agent(key);
+        assert_eq!(engine.model_in_use(key), None);
+        engine.start_agent(key).unwrap();
+        assert_eq!(engine.model_in_use(key), None);
         engine.shutdown();
     }
 

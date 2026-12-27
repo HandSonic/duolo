@@ -99,7 +99,7 @@ export function ModelMenu({
   const [open, setOpen] = useState(false);
   const catalog = useModels(agent, account, listed, onAutoAccount);
   const { models } = catalog;
-  const list = models && (surface === "chat" || models.terminal) ? models.models.filter((m) => !m.hidden) : [];
+  const list = models && (surface === "chat" || models.terminal) ? models.models : [];
   // A refreshed catalog may be partial. Only a change to an incompatible mode invalidates a pick.
   useEffect(() => {
     if (surface === "terminal" && value && !value.typed && (value.chatOnly || models?.terminal === false && models.models.length > 0)) {
@@ -141,7 +141,10 @@ export function ModelMenu({
   );
 }
 
-/** Shared catalog, search and manual entry. The caller decides when a selection takes effect. */
+/**
+ * Shared catalog, search and manual entry. The caller decides when a selection takes effect. Models in `list` the
+ * agent doesn't suggest are not offered, but Default names the one it is.
+ */
 export function ModelOptions({
   catalog: { models, loading, refresh },
   list,
@@ -163,10 +166,11 @@ export function ModelOptions({
     id, typed: false, ...(!models?.terminal ? { chatOnly: true } : {}),
   });
   const q = query.trim();
-  const shown = list.filter(
+  const offered = list.filter((m) => !m.hidden);
+  const shown = offered.filter(
     (m) => !q || m.id.toLowerCase().includes(q.toLowerCase()) || (m.name ?? "").toLowerCase().includes(q.toLowerCase()),
   );
-  const exact = list.find((m) => m.id === q);
+  const exact = offered.find((m) => m.id === q);
   const byDefault = list.find((m) => m.default);
   const choose = () => {
     if (exact) pick(fromList(exact.id));
@@ -194,8 +198,8 @@ export function ModelOptions({
         <input
           autoFocus
           value={query}
-          placeholder={t(list.length > 0 ? "model.search" : "model.other")}
-          aria-label={t(list.length > 0 ? "model.search" : "model.other")}
+          placeholder={t(offered.length > 0 ? "model.search" : "model.other")}
+          aria-label={t(offered.length > 0 ? "model.search" : "model.other")}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== "Enter" || composing(e.nativeEvent)) return;

@@ -2,8 +2,8 @@ import { useAccountPlugins } from "../lib/accountPlugins";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  AlarmClock,
   ChartColumn,
+  Clock,
   Command as CommandIcon,
   Ellipsis,
   Folder,
@@ -18,6 +18,7 @@ import {
   SquareTerminal,
   TriangleAlert,
   X,
+  NotebookPen,
 } from "lucide-react";
 
 import { useI18n, useT } from "../i18n";
@@ -26,13 +27,15 @@ import { closeShell } from "../lib/terminals";
 import { api, type AppUpdate, type NativeView, type PluginEntry, type Snapshot, type Task } from "../lib/api";
 import { allTasks, findTask, isLive, listOf, reviewState, userProjects, writerOf } from "../lib/format";
 import type { AgentUpdate } from "../lib/agentUpdates";
+import { LogsDialog } from "./ErrorReports";
 import { UpdatesButton } from "./UpdatesButton";
 import type { ConfirmSpec } from "./Confirm";
 import type { View } from "../App";
 import { AgentIcon } from "./AgentIcon";
 import { RunningIcon, StateIcon, StatusIcon, stateTone, useStateLabel } from "./StatusIcon";
 import { ContextMenu, type MenuEntry } from "./ContextMenu";
-import { WINDOWS } from "../plugins/views";
+import { PAGES, WINDOWS } from "../plugins/views";
+import { SideTools, TOOL_ICON, type SideTool } from "./SideTools";
 import { SidebarWidgets, WidgetLauncher } from "./Widgets";
 import { useEntries, useViews } from "../lib/bundledPlugins";
 import { pluginIcon } from "../lib/pluginIcons";
@@ -51,6 +54,9 @@ import { startEdgeResize } from "../lib/paneResize";
 import { onViewRequest } from "../lib/viewRequests";
 import { WallpaperLayer } from "./WallpaperLayer";
 import { onWindowsDrive, useHosts } from "../lib/hosts";
+import { useStatusText } from "./WslSettings";
+import { isSsh } from "../lib/remoteLinks";
+import { folderEntry } from "../lib/folderMenu";
 
 /** A project still being cloned (Add Project, finished before the clone): shown above the projects until added. */
 export interface CloningProjectView {
@@ -86,6 +92,7 @@ interface Props {
   /** Installed agents with a newer release: counted on the same button. */
   agentUpdates: AgentUpdate[];
   onDismissAgentUpdate(agent: string, version: string): void;
+  onRefreshEnv(): void;
   view: View;
   /** 每次变化时把焦点放到搜索框（⌘K）。 */
   focusSearch: number;
@@ -104,6 +111,13 @@ interface Props {
   onAutomations(project: string | null): void;
   /** Opens the token usage page. */
   onTokens(): void;
+  /** Opens the notes page. */
+  onNotes(): void;
+  /** The plugin page shown for the whole app, by view name. */
+  page: NativeView | null;
+  /** Opens a plugin's page: for a project, beside a task, or for the whole app. Without a view, closes it; so does
+   *  asking for the one beside the task already, unless it is to be kept. */
+  onPage(view: NativeView | null, project: string | null, task: number | null, keep?: boolean): void;
   /** 把任务从并排的格子里拿掉（任务不关）。 */
   onClosePane(task: number): void;
   /** 打开任务，在它下方开一个终端。 */
@@ -157,17 +171,22 @@ export function Sidebar(props: Props) {
   // A plugin's window over the app: for a project and maybe one of its tasks, or for the whole app (no project).
   const views = useViews();
   const [opened, setOpened] = useState<{ view: NativeView; project: string | null; task: number | null } | null>(null);
+  /** Logs a plugin window asked for: told the number once they are sent. */
+  const [logs, setLogs] = useState<((id: string | null) => void) | null>(null);
   // What plugins put in the project and task menus, at the top and at the bottom: the entries opening a window this
   // app draws.
-  const drawn = (entry: PluginEntry) => !!entry.panel.native && WINDOWS.has(entry.panel.native);
+  const drawn = (entry: PluginEntry) => !!entry.panel.native && (WINDOWS.has(entry.panel.native) || PAGES.has(entry.panel.native));
   const windowActions = useEntries("project.menu").filter(drawn);
   const topEntries = useEntries("sidebar.top").filter(drawn);
   const footerEntries = useEntries("sidebar.footer").filter(drawn);
   // Buttons showing a window docked at the right of the main window, beside the tasks (components/Dock.tsx).
   const dockEntries = useEntries("app.dock").filter(drawn);
   const docked = useDockOpen();
-  const openWindow = (entry: PluginEntry, project: string | null, task: number | null) =>
-    setOpened({ view: entry.panel.native!, project, task });
+  const openWindow = (entry: PluginEntry, project: string | null, task: number | null) => {
+    const view = entry.panel.native!;
+    if (PAGES.has(view)) props.onPage(view, project, task);
+    else setOpened({ view, project, task });
+  };
   const projectEntries = (project: { id: string; name: string; root: string; tasks: Task[]; host?: string }): MenuEntry[] => [
     { label: t("sidebar.newTaskIn", { project: project.name }), kbd: "⌘N", run: () => onNewTask(project.id) },
     { label: t("history.title"), run: () => props.onHistory(project.id) },
@@ -176,7 +195,7 @@ export function Sidebar(props: Props) {
     ...windowActions.map((action) => ({ label: action.title, run: () => openWindow(action, project.id, null) })),
     { label: t("projectRepos.menu"), run: () => setReposOf(project.id) },
     { label: t("projectSetup.menu"), run: () => setSetupOf(project.id) },
-    { label: t(isMac ? "task.reveal" : "task.openFolder"), run: () => void api.reveal(project.root, project.host) },
+    folderEntry(t, project.root, project.host, props.onError),
     { sep: true },
     { label: t("project.remove"), danger: true, run: () => props.onRemoveProject(project.id) },
   ];
@@ -247,12 +266,15 @@ export function Sidebar(props: Props) {
   useEffect(() => {
     if (searching) search.current?.focus();
   }, [searching]);
+  const onPage = useRef(props.onPage);
+  onPage.current = props.onPage;
   const allProjects = snap?.projects;
   useEffect(
     () =>
-      onViewRequest((view, task) => {
+      onViewRequest((view, task, keep) => {
         const project = allProjects?.find((p) => p.tasks.some((t) => t.id === task));
-        if (project && WINDOWS.has(view)) setOpened({ view, project: project.id, task });
+        if (project && PAGES.has(view)) onPage.current(view, project.id, task, keep);
+        else if (project && WINDOWS.has(view)) setOpened({ view, project: project.id, task });
       }),
     [allProjects],
   );
@@ -279,6 +301,70 @@ export function Sidebar(props: Props) {
   };
 
   const phone = usePhoneEntry({ onOpenSettings: props.onOpenSettings, onError: props.onError });
+  const statusText = useStatusText();
+  const openHosts = () => {
+    rememberSettingsTab("hosts");
+    props.onOpenSettings();
+  };
+  // Their projects aren't known until they are connected once: without a word they would look gone.
+  const away = useHosts().filter(
+    ({ id, status }) =>
+      status.state !== "connected" && status.state !== "stopped" && !snap?.projects.some((p) => p.host === id),
+  );
+
+  // The quota at the bottom is for the task on screen; on the other pages it stays on the last one, until that is closed.
+  const taskOnScreen = view.kind === "task" ? view.task : null;
+  const [lastTask, setLastTask] = useState(taskOnScreen);
+  if (taskOnScreen !== null && taskOnScreen !== lastTask) setLastTask(taskOnScreen);
+  const quotaTask = findTask(snap, taskOnScreen ?? lastTask)?.task;
+
+  // The places to go, in the row at the top. Adding a project is an action, so it sits apart, at the right.
+  const tools: SideTool[] = [
+    {
+      id: "search",
+      title: `${t("sidebar.search")} (${kbd("⌘K")})`,
+      icon: Search,
+      on: null,
+      run: () => setSearching(true),
+    },
+    ...(accountPlugins.tokens
+      ? [{ id: "tokens", title: t("tokens.title"), icon: ChartColumn, on: view.kind === "tokens", run: props.onTokens }]
+      : []),
+    {
+      id: "notes",
+      title: `${t("notes.title")} (${kbd("⌘⇧M")})`,
+      icon: NotebookPen,
+      on: view.kind === "notes",
+      run: props.onNotes,
+    },
+    {
+      id: "automations",
+      title: t("automation.title"),
+      icon: Clock,
+      on: view.kind === "automations",
+      run: () => props.onAutomations(null),
+    },
+    ...topEntries.map((entry) => {
+      const page = !!entry.panel.native && PAGES.has(entry.panel.native);
+      const on = page
+        ? props.page === entry.panel.native
+        : !!opened && opened.view === entry.panel.native && opened.project === null;
+      return {
+        id: entry.id,
+        title: entry.title,
+        icon: pluginIcon(entry.icon),
+        on,
+        run: () => (!on ? openWindow(entry, null, null) : page ? props.onPage(null, null, null) : setOpened(null)),
+      };
+    }),
+    ...dockEntries.map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      icon: pluginIcon(entry.icon),
+      on: docked === entry.id,
+      run: () => toggleDock(entry.id),
+    })),
+  ];
 
   return (
     <aside
@@ -304,18 +390,7 @@ export function Sidebar(props: Props) {
           </button>
         )}
       </div>
-      <div className="side-search">
-        {!searching && (
-          <button
-            className="square-btn"
-            title={`${t("sidebar.search")} (${kbd("⌘K")})`}
-            aria-label={t("sidebar.search")}
-            onClick={() => setSearching(true)}
-          >
-            <Search {...ICON} />
-          </button>
-        )}
-        {!searching && <span className="grow" />}
+      <div className="side-top">
         {searching && <label className="search-box" title={`${t("sidebar.search")} (${kbd("⌘K")})`}>
           <Search {...ICON} />
           <input
@@ -346,56 +421,44 @@ export function Sidebar(props: Props) {
               }
             }}
           />
-          {!query && <kbd className={isMac ? undefined : "long"}>{kbd("⌘K")}</kbd>}
+          {query ? (
+            <button
+              type="button"
+              className="icon-btn search-close"
+              title={t("history.clear")}
+              aria-label={t("history.clear")}
+              onClick={() => {
+                setQuery("");
+                setSearching(false);
+              }}
+            >
+              <X size={13} strokeWidth={1.75} />
+            </button>
+          ) : (
+            <kbd className={isMac ? undefined : "long"}>{kbd("⌘K")}</kbd>
+          )}
         </label>}
-        {accountPlugins.tokens && (
+        {!searching && <SideTools tools={tools} />}
+        {!searching && (
           <button
-            className={`square-btn ${view.kind === "tokens" ? "is-on" : ""}`}
-            title={t("tokens.title")}
-            aria-label={t("tokens.title")}
-            aria-pressed={view.kind === "tokens"}
-            onClick={props.onTokens}
+            className="side-tool"
+            title={t("sidebar.addProjectShortcut")}
+            aria-label={t("sidebar.addProjectShortcut")}
+            onClick={onAddProject}
           >
-            <ChartColumn {...ICON} />
+            <FolderPlus {...TOOL_ICON} />
           </button>
         )}
-        <button
-          className={`square-btn ${view.kind === "automations" ? "is-on" : ""}`}
-          title={t("automation.title")}
-          aria-pressed={view.kind === "automations"}
-          onClick={() => props.onAutomations(null)}
-        >
-          <AlarmClock {...ICON} />
-        </button>
-        {topEntries.map((entry) => {
-          const Icon = pluginIcon(entry.icon);
-          const on = !!opened && opened.view === entry.panel.native && opened.project === null;
-          return (
-            <button
-              key={entry.id}
-              className={`square-btn ${on ? "is-on" : ""}`}
-              title={entry.title}
-              aria-label={entry.title}
-              aria-pressed={on}
-              onClick={() => (on ? setOpened(null) : openWindow(entry, null, null))}
-            >
-              <Icon {...ICON} />
-            </button>
-          );
-        })}
-        <button className="square-btn" title={t("sidebar.addProjectShortcut")} onClick={onAddProject}>
-          <FolderPlus {...ICON} />
-        </button>
         {!isMac && props.onToggleCollapse && (
           <button
-            className="square-btn sidebar-collapse"
+            className="side-tool sidebar-collapse"
             title={`${t("sidebar.hide")} (${kbd("⌘B")})`}
             aria-label={t("sidebar.hide")}
             aria-expanded={!props.collapsed}
             onMouseDown={(e) => e.preventDefault()}
             onClick={props.onToggleCollapse}
           >
-            <PanelLeft {...ICON} />
+            <PanelLeft {...TOOL_ICON} />
           </button>
         )}
       </div>
@@ -477,10 +540,7 @@ export function Sidebar(props: Props) {
                   <HostBadge
                     host={project.host}
                     root={project.root}
-                    onOpen={() => {
-                      rememberSettingsTab("wsl");
-                      props.onOpenSettings();
-                    }}
+                    onOpen={openHosts}
                   />
                 )}
                 {folded && project.tasks.length > 0 && <FoldedCounts tasks={project.tasks} />}
@@ -490,7 +550,7 @@ export function Sidebar(props: Props) {
                     title={t("automation.ofProject", { count: automations(project.id) })}
                     onClick={() => props.onAutomations(project.id)}
                   >
-                    <AlarmClock size={13} strokeWidth={1.75} />
+                    <Clock size={13} strokeWidth={1.75} />
                     {automations(project.id)}
                   </button>
                 )}
@@ -544,30 +604,48 @@ export function Sidebar(props: Props) {
           );
         })}
         {drag && drag.before === null && <div className="side-drop-end" />}
-        {snap && projects.length === 0 && <div className="side-empty">{t("sidebar.noProjects")}</div>}
+        {snap && away.map((info) => {
+          const failed = info.status.state === "failed";
+          const name = info.id.replace(/^(wsl|ssh):/, "");
+          return (
+            <button
+              key={info.id}
+              className={`side-host${failed ? " is-failed" : ""}`}
+              title={failed ? t("host.unreachable", { name }) : undefined}
+              onClick={openHosts}
+            >
+              {failed ? <TriangleAlert {...ICON} /> : <Server {...ICON} />}
+              <span className="side-host-text">
+                <span className="ellipsis">{name}</span>
+                <small>{statusText(info.status)}</small>
+              </span>
+            </button>
+          );
+        })}
+        {snap && projects.length === 0 && away.length === 0 && <div className="side-empty">{t("sidebar.noProjects")}</div>}
       </div>
 
       <SidebarWidgets />
       {phone.card}
       {accountPlugins.meter && <ProviderUsageRows />}
-      {accountPlugins.meter && (
-        <UsageMeter
-          key={accountPlugins.revision}
-          task={view.kind === "task" ? view.task : null}
-          taskAccount={(view.kind === "task" && findTask(snap, view.task)?.task.account) || null}
-          running={(() => {
-            const writer = view.kind === "task" ? findTask(snap, view.task)?.task : undefined;
-            const status = writer && writerOf(writer)?.status;
-            return status === "running" || status === "needs_input" || status === "idle";
-          })()}
-          onConfirm={props.onConfirm}
-          onManage={() => {
-            rememberSettingsTab("accounts");
-            props.onOpenSettings();
-          }}
-        />
-      )}
       <footer className="sidebar-foot">
+        {accountPlugins.meter && (
+          <UsageMeter
+            key={accountPlugins.revision}
+            task={quotaTask?.id ?? null}
+            onScreen={taskOnScreen !== null && props.page === null}
+            taskAccount={quotaTask?.account || null}
+            running={(() => {
+              const status = quotaTask && writerOf(quotaTask)?.status;
+              return status === "running" || status === "needs_input" || status === "idle";
+            })()}
+            onConfirm={props.onConfirm}
+            onManage={() => {
+              rememberSettingsTab("accounts");
+              props.onOpenSettings();
+            }}
+          />
+        )}
         <span className="foot-stats">
           {snap && snap.running > 0 && (
             <span title={t("sidebar.running", { count: snap.running })}>
@@ -584,6 +662,7 @@ export function Sidebar(props: Props) {
           onInstallUpdate={props.onInstallUpdate}
           agents={props.agentUpdates}
           onDismiss={props.onDismissAgentUpdate}
+          onRefreshEnv={props.onRefreshEnv}
           liveUsing={(agent) =>
             allTasks(snap).filter((task) => task.agents.some((a) => a.kind === agent && isLive(a.status))).length
           }
@@ -595,21 +674,6 @@ export function Sidebar(props: Props) {
         {/* Plugins can add any number of these: past the footer's width they scroll, and Settings stays in view. */}
         <div className="foot-icons">
           {phone.button}
-          {dockEntries.map((entry) => {
-            const Icon = pluginIcon(entry.icon);
-            return (
-              <button
-                key={entry.id}
-                className={`icon-btn ${docked === entry.id ? "strong is-on" : ""}`}
-                title={entry.title}
-                aria-label={entry.title}
-                aria-pressed={docked === entry.id}
-                onClick={() => toggleDock(entry.id)}
-              >
-                <Icon {...ICON} />
-              </button>
-            );
-          })}
           {footerEntries.map((entry) => {
             // Only built-in plugins open windows from here, and they have no folder for an icon of their own.
             const Icon = pluginIcon(entry.icon);
@@ -639,9 +703,11 @@ export function Sidebar(props: Props) {
         // A new window for another view, project or task: the database's starts on the task it was opened for.
         const key = `${opened.view}:${opened.project ?? ""}:${opened.task ?? ""}`;
         return (
-          <Window key={key} ctx={ctx} project={project} projects={projects} task={opened.task} onDone={() => setOpened(null)} />
+          <Window key={key} ctx={ctx} project={project} projects={projects} task={opened.task} onDone={() => setOpened(null)}
+            sendLogs={() => new Promise((done) => setLogs(() => done))} />
         );
       })()}
+      {logs && <LogsDialog onClose={(id) => { setLogs(null); logs(id); }} />}
       {/* On the page, not in the sidebar: its stacking context (for the wallpaper) would keep them under the rest. */}
       {(() => {
         const project = projects.find((p) => p.id === setupOf);
@@ -746,7 +812,7 @@ function TaskRow({
     ...(task.inPlace ? [] : [{ label: t("menu.review"), run: () => onOpenReview(task.id) }]),
     { label: t("sidebar.handoff"), run: () => onHandoff(task.id) },
     { sep: true },
-    { label: t(isMac ? "task.reveal" : "task.openFolder"), run: () => void api.reveal(task.worktree, task.host) },
+    folderEntry(t, task.worktree, task.host, onError),
     ...pluginMenu,
     { label: t("shell.openHere"), run: () => onOpenShell(task.id) },
     { label: t("task.openTerminal"), run: () => void api.openTerminal(task.worktree, task.host) },
@@ -797,7 +863,7 @@ function TaskRow({
           {task.repo && <span className="repo-tag">{task.repo}</span>}
           {task.automation != null && (
             <span className="automation-tag" title={t("automation.taskTag")}>
-              <AlarmClock size={12} strokeWidth={1.75} />
+              <Clock size={12} strokeWidth={1.75} />
             </span>
           )}
         </div>
@@ -1141,17 +1207,17 @@ function keepOrder<T, K>(items: T[], key: (item: T) => K, order: K[]): T[] {
 }
 
 /**
- * Where a remote project runs: its distro's name (a WSL host is `wsl:<distro>`). In red when the host can't be
- * reached, opening Settings → WSL for why; its tooltip says when the project is on a Windows drive, which is slow
+ * Where a remote project runs: its distro's name (a WSL host is `wsl:<distro>`) or its server's (`ssh:<server>`). In
+ * red when the host can't be reached, opening Settings → Remote hosts for why; its tooltip says when the project is on a Windows drive, which is slow
  * from WSL.
  */
 function HostBadge({ host, root, onOpen }: { host: string; root: string; onOpen(): void }) {
   const t = useT();
   const info = useHosts().find((h) => h.id === host);
-  const name = host.replace(/^wsl:/, "");
+  const name = host.replace(/^(wsl|ssh):/, "");
   const failed = info?.status.state === "failed";
   const mounted = onWindowsDrive(root, info?.driveMounts);
-  const title = [failed ? t("host.unreachable", { name }) : t("host.badge", { name })];
+  const title = [failed ? t("host.unreachable", { name }) : t(isSsh(host) ? "host.badgeSsh" : "host.badge", { name })];
   if (mounted) title.push(t("wsl.onWindowsDrive"));
   return (
     <button

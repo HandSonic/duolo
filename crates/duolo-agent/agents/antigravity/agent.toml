@@ -120,6 +120,9 @@ env = { AGY_CLI_DISABLE_AUTO_UPDATE = "1" }
 args = ["--model", "{model}"]
 list = ["models"]
 format = "tsv"
+# `/model` keeps the user's default here, by the name in the list; the list doesn't mark it.
+settings = "antigravity-cli/settings.json"
+settings_key = "model"
 
 [transcript]
 format = "antigravity"

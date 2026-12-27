@@ -59,7 +59,7 @@ Duolo là lõi Rust trong vỏ Tauri dùng WebView sẵn có của hệ thống,
 
 - **Nhập giọng nói hiểu mã của bạn.** Nhấn `⌥Space` và nói. Bộ nhận dạng biết tên tệp và tên trong mã của tác vụ, và ghép lại những tên được nói rời từng phần ("use state" → `useState`). Dùng được cả trên điện thoại.
 - **Chỉ cho agent đúng thứ bạn muốn nói.** Gõ `@` trong cuộc trò chuyện, hoặc nhấn `⌘⇧U` trong terminal, để đính kèm một tệp, các thay đổi của tác vụ, một nhánh, một bảng hoặc các dòng bạn chọn từ một truy vấn. Agent nhận được thứ bạn chọn dưới dạng dữ liệu, và không gì được gửi đi cho đến khi bạn gửi.
-- **Agent đọc được cơ sở dữ liệu của bạn.** Thêm kết nối SQLite, PostgreSQL, MySQL, MariaDB hoặc Oracle vào một dự án, rồi quyết định cho từng tác vụ: chỉ đọc, xác nhận mỗi lần ghi, hoặc đọc và ghi. Agent sẽ hỏi khi cần thêm quyền, và bên cạnh tác vụ bạn thấy mọi truy vấn nó đã chạy, với kết quả dạng bảng hoặc biểu đồ. Mật khẩu được lưu trong kho thông tin xác thực của hệ thống.
+- **Agent đọc được cơ sở dữ liệu của bạn.** Thêm kết nối SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse hoặc DuckDB vào một dự án, rồi quyết định cho từng tác vụ: chỉ đọc, xác nhận mỗi lần ghi, hoặc đọc và ghi. Agent sẽ hỏi khi cần thêm quyền, và bên cạnh tác vụ bạn thấy mọi truy vấn nó đã chạy, với kết quả dạng bảng hoặc biểu đồ. Mật khẩu được lưu trong kho thông tin xác thực của hệ thống.
 - **Plugin.** Cài từ danh mục, hoặc nhờ Duolo Bot làm một cái cho bạn. Plugin chạy mã sẽ tắt cho đến khi bạn đồng ý với những gì nó được phép làm.
 - **Không dừng ở giới hạn sử dụng.** Đăng nhập nhiều tài khoản Claude hoặc ChatGPT. Khi một tài khoản hết hạn mức, tác vụ chuyển sang tài khoản tiếp theo và tiếp tục cùng cuộc trò chuyện.
 - **Biết token đi đâu.** Một trang cho thấy số token agent của bạn đã dùng trong một ngày, một tuần hoặc tối đa 90 ngày, theo từng agent và mô hình, tính cả các phiên chạy bên ngoài Duolo.
@@ -102,7 +102,7 @@ Một ứng dụng Electron mang theo Chromium và Node.js riêng; cửa sổ c�
 | Kiểm tra hằng ngày các thư mục tác vụ lãng phí ổ đĩa | ✓ không tốn token | – |
 | Nhập giọng nói biết tên trong mã của tác vụ | ✓ tự động | Đọc chính tả với bộ từ vựng bạn tự duy trì |
 | Giao diện terminal qua SSH | ✓ | – |
-| Agent trên máy từ xa | – | ✓ máy SSH, máy chủ từ xa, máy ảo đám mây |
+| Agent trên máy từ xa | ✓ máy chủ SSH | ✓ máy SSH, máy chủ từ xa, máy ảo đám mây |
 | Bot trong Slack, GitHub và Linear | – | ✓ |
 
 Đo trên máy Mac Apple silicon bằng [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 so với Orca 1.4.301, mỗi bên mười tác vụ Claude Code, tính các tiến trình riêng của ứng dụng và các lệnh git nó chạy, không tính agent. Kích thước tải về là của Duolo 0.2.30 và Orca 1.4.309; kích thước điện thoại là kích thước trên App Store và APK đa năng. Tính năng của Orca được lấy từ README và trang web của nó vào tháng 12 năm 2026; "–" nghĩa là chúng tôi không tìm thấy ở đó.
@@ -156,7 +156,7 @@ duolo tui                                              # giao diện terminal, t
 
 ## Cộng đồng
 
-- **Ngay trong ứng dụng.** Nút bong bóng hội thoại ở cuối thanh bên mở cộng đồng Duolo ngay cạnh các tác vụ của bạn. Báo lỗi, đề xuất tính năng và nhận câu trả lời ở đó, không phải rời khỏi công việc.
+- **Ngay trong ứng dụng.** Nút hình người ở đầu thanh bên mở cộng đồng Duolo ngay cạnh các tác vụ của bạn. Báo lỗi, đề xuất tính năng và nhận câu trả lời ở đó, không phải rời khỏi công việc.
 - **Nhóm WeChat** (tiếng Trung). Để dùng thử bản mới trước tiên và cùng quyết định việc tiếp theo, hãy quét mã bằng WeChat. Mã nhóm có hiệu lực bảy ngày; nếu mã này đã hết hạn, bạn có thể tìm chúng tôi trong cộng đồng trong ứng dụng.
 - **GitHub.** Chúng tôi cũng đọc các [issue](https://github.com/OtterMind/duolo/issues).
 

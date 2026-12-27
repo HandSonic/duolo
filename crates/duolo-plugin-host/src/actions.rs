@@ -411,7 +411,7 @@ action = "panel:status"
         let feedback = items.iter().find(|e| e.id == "duolo.feedback:sidebar.top:feedback").unwrap();
         assert_eq!(
             (feedback.slot.as_str(), feedback.icon.as_deref(), feedback.panel.native.as_deref()),
-            ("sidebar.top", Some("lightbulb"), Some("feedback"))
+            ("sidebar.top", Some("message-square-plus"), Some("feedback"))
         );
         assert!(task_actions(&registry).iter().all(|a| a.plugin != "duolo.feedback"));
         let community = items.iter().find(|e| e.id == "duolo.community:app.dock:community").unwrap();

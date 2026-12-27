@@ -227,6 +227,7 @@ kbd {
 .review-panel,
 .changes-panel,
 .side-panel,
+.main-view ~ .plugin-page,
 .bot-panel,
 .settings-segmented,
 .segmented,
@@ -310,15 +311,34 @@ body.is-resizing * {
   height: 8px;
   padding: 0;
 }
-.side-search {
+.side-top {
   flex: none;
   display: flex;
-  gap: 6px;
-  padding: 0 10px 10px;
+  align-items: center;
+  height: 35px;
+  margin-bottom: 5px;
+  padding: 0 8px;
 }
-.search-box {
+/* Shrinks to what is left of the row; SideTools puts the icons past it under "More". */
+.side-tools {
   flex: 1;
   min-width: 0;
+  display: flex;
+}
+/* The open search takes the whole row; the icons are back when it closes. */
+.side-top > .search-box {
+  flex: 1;
+  min-width: 0;
+  animation: search-open 0.14s ease-out;
+  transform-origin: left;
+}
+@keyframes search-open {
+  from {
+    opacity: 0;
+    transform: scaleX(0.6);
+  }
+}
+.search-box {
   height: 30px;
   display: flex;
   align-items: center;
@@ -353,22 +373,25 @@ body.is-resizing * {
 .search-box input::placeholder {
   color: var(--dim);
 }
-.square-btn {
+/* No box, line or accent, as quiet as VS Code's: gray, brighter under the pointer, brightest and a bit bolder when open. */
+.side-tool {
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 35px;
   display: grid;
   place-items: center;
-  border-radius: 7px;
-  background: var(--raised);
-  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline-offset: -3px;
+  color: var(--dim);
+}
+.side-tool:hover {
+  color: var(--muted);
+}
+.side-tool.is-on {
   color: var(--text);
 }
-.square-btn:hover {
-  background: var(--hover);
-}
-.square-btn.is-on {
-  border-color: var(--focus);
+.side-tool.is-on svg {
+  stroke-width: 2.1;
 }
 .side-scroll {
   flex: 1;
@@ -511,6 +534,33 @@ body.is-resizing * {
   padding: 2px 12px 6px;
   color: var(--faint);
   font-size: 12px;
+}
+/* A host that isn't connected yet, in place of its projects. */
+.side-host {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 12px;
+  color: var(--dim);
+  font-size: 12px;
+  text-align: left;
+}
+.side-host svg {
+  flex: none;
+  margin-top: 1px;
+}
+.side-host.is-failed svg {
+  color: var(--danger-text);
+}
+.side-host-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.side-host small {
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.4;
 }
 /* A task being made: no actions yet, its spinner where the state goes. */
 .task-row.is-preparing {
@@ -845,6 +895,16 @@ body.is-resizing * {
   gap: 4px;
   padding: 0 8px 0 14px;
 }
+.sidebar-foot .icon-btn:hover,
+.sidebar-foot .icon-btn.is-on {
+  background: none;
+  color: var(--text);
+}
+.sidebar-foot .icon-btn > svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
+}
 .sidebar-foot > .grow {
   margin-inline: -2px;
 }
@@ -1019,69 +1079,55 @@ body.is-resizing * {
   color: var(--text);
 }
 /* 有能直接安装的新版本：侧边栏底部的小图标和设置里"关于"旁边的小点。 */
-/* Dedicated account quota strip above the sidebar footer; click to open UsagePanel. */
+/* Account quota at the left of the sidebar footer: a ball per window, filled as far as it is used; click for UsagePanel. */
 .usage-meter {
-  container-type: inline-size;
-  container-name: usage-meter;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
+  gap: 6px;
   min-width: 0;
   height: 26px;
+  margin: 0 4px 0 -6px;
+  padding: 0 4px;
   overflow: hidden;
-  padding: 0 10px 0 14px;
-  border-top: 1px solid var(--line);
-  border-radius: 0;
+  border-radius: 6px;
   font-size: 11px;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: var(--dim);
-  text-align: left;
-}
-.usage-meter:hover,
-.usage-meter.is-open {
-  background: var(--hover);
   color: var(--muted);
+}
+/* After a moment, so a quick answer doesn't make it blink. */
+.usage-meter:disabled {
+  opacity: 0.4;
+  transition: opacity 0.15s 0.2s;
+}
+.usage-meter:enabled:hover,
+.usage-meter.is-open {
+  background: var(--active);
+  color: var(--text);
 }
 .usage-meter:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 1px var(--focus);
 }
-.usage-prefix {
-  flex: 0 1 auto;
-  min-width: 0;
-  color: var(--muted);
-}
-.usage-items {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  max-width: 100%;
-}
-.usage-items.has-prefix {
-  margin-left: auto;
-  flex: 0 0 auto;
-  gap: 8px;
-}
-.usage-items.has-models {
-  flex: 1 1 auto;
-  gap: 8px;
-}
 .usage-row {
-  --usage: var(--muted);
+  --usage: var(--ins);
   flex: none;
   display: flex;
   align-items: center;
   gap: 4px;
-  min-width: 0;
 }
-/* Give each duration and percentage room even when one model name is much longer. */
-.usage-items.has-models .usage-row {
-  flex: 1 1 0;
-  min-width: 0;
+/* An amount instead of balls: cut short once the optional status shortcuts are gone. */
+.usage-meter:has(.usage-extra) {
+  flex-shrink: 0.01;
+}
+/* Short of room (UsageMeter measures it), the percentages go, then all balls but the most urgent one, which keeps its
+   percentage while that fits. */
+/* The room this frees isn't the shortcuts' to take back. */
+.usage-meter[data-compact] ~ .widget-shortcuts,
+.usage-meter[data-compact~="balls"] .usage-pct,
+.usage-meter[data-compact~="urgent"] .usage-row:not(.is-urgent) {
+  display: none;
 }
 .usage-row.usage-warning {
   --usage: var(--need);
@@ -1089,15 +1135,47 @@ body.is-resizing * {
 .usage-row.usage-critical {
   --usage: var(--danger);
 }
-.usage-item-model {
-  flex: 0 1 auto;
-  min-width: 0;
-  color: var(--muted);
-}
-.usage-label {
+.usage-ball {
+  position: relative;
   flex: none;
-  min-width: 14px;
-  white-space: nowrap;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--sunken);
+}
+/* The rim, over the fill. */
+.usage-ball::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--usage) 55%, var(--line-strong));
+}
+.usage-ball-fill {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--usage) 50%, transparent);
+  box-shadow: 0 -1px 0 var(--usage);
+  transition: transform 0.4s ease-out;
+}
+.usage-ball-label {
+  position: relative;
+  color: var(--text);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.usage-ball-label.is-long {
+  font-size: 7px;
+}
+.usage-unknown .usage-ball-label {
+  color: var(--dim);
+}
+.usage-unknown .usage-ball::after {
+  border-color: var(--line-strong);
 }
 .usage-bar {
   flex: none;
@@ -1107,9 +1185,6 @@ body.is-resizing * {
   background: var(--line-strong);
   overflow: hidden;
 }
-.usage-meter .usage-bar {
-  width: 26px;
-}
 .usage-bar > span {
   display: block;
   height: 100%;
@@ -1118,7 +1193,6 @@ body.is-resizing * {
 }
 .usage-pct {
   flex: none;
-  min-width: 24px;
   text-align: right;
   white-space: nowrap;
 }
@@ -1127,78 +1201,28 @@ body.is-resizing * {
   color: var(--usage);
 }
 .usage-extra {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
   min-width: 0;
 }
-.usage-extra .usage-prefix {
-  flex: 1 1 0;
-  color: var(--dim);
-}
-.usage-extra .usage-extra-value {
-  flex: none;
-  white-space: nowrap;
-  text-align: right;
-  color: var(--muted);
-}
-.usage-extra.usage-unknown .usage-extra-value {
-  color: var(--dim);
-}
-/* Four or more windows need about 320px; below that keep only the most urgent one. */
-@container usage-meter (max-width: 330px) {
-  .usage-items:has(.usage-row:nth-child(4)) .usage-row:not(.is-urgent) {
-    display: none;
-  }
-}
-@container usage-meter (max-width: 288px) {
-  .usage-items.has-models {
-    gap: 6px;
-  }
-  .usage-items.has-models .usage-bar {
-    display: none;
-  }
-  .usage-items.has-models .usage-row {
+/* The narrowest footer: everything closer together. */
+@container sidebar-foot (max-width: 214px) {
+  .sidebar-foot > .usage-meter {
     gap: 3px;
+    margin-right: 0;
+    padding-right: 2px;
   }
-  .usage-items.has-models .usage-pct {
-    min-width: 0;
+  .sidebar-foot > .foot-stats {
+    margin-right: -4px;
   }
-}
-@container usage-meter (max-width: 260px) {
-  .usage-items {
-    gap: 6px;
-  }
-  .usage-items.has-prefix .usage-bar {
-    width: 18px;
-  }
-  .usage-items.has-prefix .usage-row {
-    gap: 3px;
-  }
-  .usage-items.has-prefix .usage-pct {
-    min-width: 22px;
-  }
-  .usage-items:has(.usage-row:nth-child(3)) .usage-row:not(.is-urgent) {
-    display: none;
+  .foot-stats > span {
+    gap: 4px;
   }
 }
-@container usage-meter (max-width: 236px) {
-  .usage-items .usage-bar {
-    width: 18px;
-  }
-  .usage-items .usage-row {
-    gap: 3px;
-  }
-  .usage-items.has-prefix:has(.usage-row:nth-child(2)) .usage-bar {
-    display: none;
-  }
-  .usage-items.has-prefix:has(.usage-row:nth-child(2)) .usage-pct {
-    min-width: 0;
+@media (prefers-reduced-motion: reduce) {
+  .usage-ball-fill {
+    transition: none;
   }
 }
 
-/* 额度详情：从左下角往上弹出 */
 /* The phone entry at the bottom of the sidebar: the button's online dot, the card until a phone pairs, the panel. */
 .phone-btn {
   position: relative;
@@ -2237,7 +2261,48 @@ body.is-resizing * {
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-/* Settings → WSL, and remote hosts in the sidebar */
+/* Settings → Remote hosts, and remote hosts in the sidebar */
+.ssh-add {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.ssh-add .text-input {
+  flex: 1;
+  min-width: 0;
+}
+.ssh-server {
+  flex-wrap: wrap;
+}
+/* What went wrong takes the row, the buttons the next one. */
+.ssh-failed {
+  flex-basis: 100%;
+}
+.ssh-ports {
+  min-height: 0;
+  padding-top: 0;
+}
+.ssh-port-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.ssh-port {
+  display: inline-flex;
+  align-items: center;
+}
+.ssh-port-input {
+  width: 72px;
+  height: 26px;
+}
+.host-question .text-input {
+  width: 100%;
+}
+.host-question-detail {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
 .wsl-distro + .wsl-distro {
   border-top: 1px solid var(--line);
 }
@@ -2273,6 +2338,9 @@ body.is-resizing * {
   user-select: text;
 }
 .add-host {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 10px;
 }
 .add-host select {
@@ -2379,6 +2447,10 @@ body.is-resizing * {
 .settings-fold-top > .btn {
   flex: none;
   margin-right: 12px;
+}
+.settings-fold-top > .icon-btn {
+  flex: none;
+  margin-right: 6px;
 }
 .settings-fold.is-missing .settings-fold-head > :first-child {
   opacity: 0.55;
@@ -2596,6 +2668,46 @@ body.is-resizing * {
   display: flex;
   flex-direction: column;
 }
+/* The app's own page, and a plugin's page (components/PluginPage.tsx) beside it or in its place. */
+.main-split {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+}
+.main-view {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* In a narrow window each gives way, so neither leaves it. */
+.main-split.has-page > .main-view {
+  min-width: min(280px, 50%);
+}
+.plugin-page {
+  flex: 0 1 auto;
+  min-width: min(320px, 49%);
+  display: flex;
+  overflow: hidden;
+  /* The surface it is on: the canvas when it has the area to itself, the side panel's beside a task. */
+  --page: var(--bg);
+  background: var(--page);
+}
+.main-view ~ .plugin-page {
+  --page: var(--side);
+}
+.plugin-page:first-child {
+  flex: 1 1 0;
+}
+.plugin-page > .crashed.is-plugin {
+  position: static;
+  width: auto;
+  max-width: none;
+  margin: auto;
+  transform: none;
+}
 .sidebar-toggle {
   position: absolute;
   top: 6px;
@@ -2611,18 +2723,25 @@ body.is-resizing * {
   border-radius: 50%;
   background: var(--need);
 }
-.app.is-sidebar-collapsed .main > :not(.panes) > .topbar,
-.app.is-sidebar-collapsed .main > :not(.panes) > .task-col > .topbar,
-.app.is-sidebar-collapsed .main > .panes > .pane-row:first-of-type > .pane:first-of-type > .task > .task-col > .topbar {
+.app.is-sidebar-collapsed .main-view > :not(.panes) > .topbar,
+.app.is-sidebar-collapsed .main-view > :not(.panes) > .task-col > .topbar,
+.app.is-sidebar-collapsed .main-view > .panes > .pane-row:first-of-type > .pane:first-of-type > .task > .task-col > .topbar {
   padding-left: 44px;
+}
+/* .page-top: what a page has in its top left corner. */
+.app.is-sidebar-collapsed .plugin-page:first-child .page-top {
+  padding-left: 44px;
+}
+.mac .app.is-sidebar-collapsed .plugin-page:first-child .page-top {
+  padding-left: 112px;
 }
 /* On macOS the traffic lights occupy the top-left of the window when the sidebar is hidden. */
 .mac .app.is-sidebar-collapsed .sidebar-toggle {
   left: 78px;
 }
-.mac .app.is-sidebar-collapsed .main > :not(.panes) > .topbar,
-.mac .app.is-sidebar-collapsed .main > :not(.panes) > .task-col > .topbar,
-.mac .app.is-sidebar-collapsed .main > .panes > .pane-row:first-of-type > .pane:first-of-type > .task > .task-col > .topbar {
+.mac .app.is-sidebar-collapsed .main-view > :not(.panes) > .topbar,
+.mac .app.is-sidebar-collapsed .main-view > :not(.panes) > .task-col > .topbar,
+.mac .app.is-sidebar-collapsed .main-view > .panes > .pane-row:first-of-type > .pane:first-of-type > .task > .task-col > .topbar {
   padding-left: 112px;
 }
 
@@ -2649,9 +2768,6 @@ body.is-resizing * {
 }
 .dock-resizer:hover {
   background: rgba(var(--tint-rgb), 0.06);
-}
-.sidebar-foot .icon-btn.is-on {
-  background: var(--active);
 }
 
 /* Split view: two tasks side by side, each half of the main area. The active one has a brighter title and a
@@ -3872,6 +3988,35 @@ body.is-dragging-pane * {
   overflow-wrap: anywhere;
   box-shadow: 0 10px 30px rgba(var(--shadow-rgb), 0.45);
   user-select: text;
+}
+
+/* Error reports and logs (ErrorReports.tsx) */
+.reports-notice p {
+  margin: 0;
+}
+.dialog.reports-dialog {
+  width: 720px;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.reports-dialog h2 {
+  margin: 0;
+}
+.reports-text,
+.reports-text.text-input {
+  height: min(420px, calc(100vh - 280px));
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  resize: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.dialog p.reports-error {
+  color: var(--danger-text);
 }
 
 /* 右键菜单：跟着鼠标，挂在 body 上 */
@@ -8454,8 +8599,8 @@ html[data-page-hidden] :is(
 .ctx-search input { width: 0; flex: 1; border: 0; padding: 0; outline: 0; color: var(--text); background: transparent; }
 .ctx-search kbd { font-size: 11px; }
 @container (max-width: 820px) {
-  .task-footer:has(.task-models) .foot-merge .btn > span { display: none; }
-  .task-footer:has(.task-models) .ctx-trigger span { display: none; }
+  .task-footer:has(.task-models, .ctx-chips) .foot-merge .btn > span { display: none; }
+  .task-footer:has(.task-models, .ctx-chips) .ctx-trigger span { display: none; }
 }
 @container (max-width: 640px) {
   .task-footer .foot-agent > .ellipsis { display: none; }
@@ -8472,7 +8617,7 @@ html[data-page-hidden] :is(
     left: 10px;
     max-width: calc(100% - 20px);
   }
-  .task-footer:has(.task-models) .ctx-bar:has(.ctx-chips) { min-width: 88px; }
+  .task-footer .ctx-bar:has(.ctx-chips) { min-width: 88px; }
   .task-footer:has(.task-models) .ctx-insert span { display: none; }
 }
 @container (max-width: 475px) {
@@ -9256,10 +9401,11 @@ html[data-page-hidden] :is(
   border-left: 0;
 }
 
-/* Workspace Files tab (left read-only code viewer, right filterable tree with git dots) */
+/* Workspace Files tab: open files as tabs, the viewer or editor, and a filterable tree with git dots */
 .files-panel {
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
@@ -9400,6 +9546,431 @@ html[data-page-hidden] :is(
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.files-code-line.is-target {
+  background: var(--active);
+}
+.files-doc {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.files-doc img {
+  max-width: 100%;
+}
+.files-image {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  padding: 16px;
+}
+.files-image img {
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  object-fit: contain;
+}
+.files-page {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: #fff; /* fixed: pages that set no background are written for a white one */
+}
+/* A page would swallow the pointer while a divider is dragged over it. */
+.files-split.is-resizing .files-page {
+  pointer-events: none;
+}
+.files-note {
+  flex: none;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+/* A page beside the notes above it, or beside its own source. */
+.files-page-col {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The text editor, and next to it the preview when both are shown. */
+.files-both {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+.files-both > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.files-both > * + * {
+  border-left: 1px solid var(--line);
+}
+.files-conflict {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(var(--need-rgb), 0.12);
+  color: var(--text);
+  font-size: 12px;
+}
+.files-conflict > .grow {
+  min-width: 180px;
+}
+.files-tabs {
+  flex: none;
+  display: flex;
+  height: 32px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+}
+.files-tab {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 72px;
+  max-width: 180px;
+  padding: 0 6px 0 12px;
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: default;
+}
+.files-tab > .ellipsis {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.files-tab:hover {
+  background: var(--hover);
+}
+.files-tab.is-on {
+  background: var(--active);
+  color: var(--text);
+}
+.files-tab.is-passing > .ellipsis {
+  font-style: italic;
+}
+.files-tab-close {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--dim);
+}
+.files-tab-close:hover {
+  background: var(--control-hover);
+  color: var(--text);
+}
+.files-tab:not(:hover):not(.is-on) .files-tab-close > svg {
+  visibility: hidden;
+}
+/* A dot in the place of the close button while there are unsaved changes; the button is back under the pointer. */
+.files-tab.is-unsaved:not(:hover) .files-tab-close > svg {
+  visibility: hidden;
+}
+.files-tab.is-unsaved:not(:hover) .files-tab-close::before,
+.notes-unsaved {
+  content: "";
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-soft);
+}
+.files-name-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--focus);
+  border-radius: 4px;
+  background: var(--input);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+.tok-heading { color: var(--text-strong); font-weight: 600; }
+.tok-strong { font-weight: 600; }
+.tok-em { font-style: italic; }
+.tok-strike { text-decoration: line-through; }
+.code-editor {
+  min-height: 0;
+  overflow: hidden;
+}
+.code-editor .cm-editor {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+/* A statement in a plugin's page: on the page's own surface. */
+.sql-editor.code-editor .cm-editor,
+.sql-editor.code-editor .cm-editor .cm-gutters {
+  background: transparent;
+}
+.code-editor .cm-editor.cm-focused {
+  outline: none;
+}
+.code-editor .cm-scroller {
+  font-family: var(--mono);
+  line-height: 1.55;
+}
+.code-editor .cm-content {
+  padding: 8px 0;
+  caret-color: var(--text);
+}
+.code-editor .cm-line {
+  padding: 0 12px 0 8px;
+}
+.code-editor .cm-editor .cm-cursor,
+.code-editor .cm-editor .cm-dropCursor {
+  border-left-color: var(--text);
+}
+.code-editor .cm-editor .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: var(--selection);
+}
+.code-editor .cm-editor .cm-gutters {
+  border-right: 0;
+  background: var(--bg);
+  color: var(--dim);
+}
+.code-editor .cm-editor .cm-lineNumbers .cm-gutterElement {
+  min-width: 34px;
+  padding: 0 4px 0 8px;
+}
+.code-editor .cm-editor .cm-foldGutter .cm-gutterElement {
+  color: var(--dim);
+  cursor: default;
+}
+/* See-through, or it would cover the selection drawn below the text. */
+.code-editor .cm-editor .cm-activeLine {
+  background: rgba(var(--tint-rgb), 0.04);
+}
+.code-editor .cm-editor .cm-activeLineGutter {
+  background: transparent;
+  color: var(--text-soft);
+}
+.code-editor .cm-editor .cm-selectionMatch,
+.code-editor .cm-editor .cm-matchingBracket {
+  background: rgba(var(--focus-rgb), 0.22);
+}
+.code-editor .cm-editor .cm-nonmatchingBracket {
+  background: rgba(var(--danger-rgb), 0.22);
+}
+.code-editor .cm-editor .cm-searchMatch {
+  background: rgba(var(--need-rgb), 0.28);
+}
+.code-editor .cm-editor .cm-searchMatch-selected {
+  background: rgba(var(--need-rgb), 0.55);
+}
+.code-editor .cm-editor .cm-foldPlaceholder {
+  border: 1px solid var(--border);
+  background: var(--control);
+  color: var(--muted);
+}
+.code-editor .cm-editor .cm-panels {
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--text);
+}
+.code-editor .cm-editor .cm-panel.cm-search,
+.code-editor .cm-editor .cm-panel.cm-gotoLine {
+  padding: 6px 28px 6px 10px;
+  font-size: 12px;
+}
+.code-editor .cm-editor .cm-panel label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.code-editor .cm-editor .cm-panel button[name="close"],
+.code-editor .cm-editor .cm-dialog-close {
+  top: 6px;
+  right: 8px;
+  color: var(--muted);
+}
+.code-editor .cm-editor .cm-textfield {
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--input);
+  color: var(--text);
+  font-size: 12px;
+}
+.code-editor .cm-editor .cm-textfield:focus {
+  border-color: var(--focus);
+  outline: none;
+}
+.code-editor .cm-editor .cm-button {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--control);
+  color: var(--text);
+  font-size: 12px;
+}
+.code-editor .cm-editor .cm-button:hover {
+  background: var(--control-hover);
+}
+.cm-editor .cm-tooltip {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--text);
+}
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--active);
+  color: var(--text);
+}
+/* Compared with the version on disk. */
+.code-editor .cm-editor .cm-changedLine {
+  background: rgba(var(--diff-add-rgb), 0.14);
+}
+.code-editor .cm-editor .cm-changedText {
+  background: rgba(var(--diff-add-rgb), 0.3);
+}
+.code-editor .cm-editor .cm-deletedChunk {
+  background: rgba(var(--danger-rgb), 0.12);
+}
+.code-editor .cm-editor .cm-deletedChunk .cm-deletedText {
+  background: rgba(var(--danger-rgb), 0.28);
+}
+.code-editor .cm-editor .cm-deletedChunk .cm-chunkButtons button {
+  border: 1px solid var(--border);
+  background: var(--control);
+  color: var(--text);
+}
+/* The user's notes: the list on the left, the note on the right. */
+.notes-page {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.notes-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+.notes-list {
+  flex: none;
+  width: 260px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+}
+.notes-rows {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 8px;
+}
+.notes-heading {
+  padding: 8px 8px 4px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.notes-row,
+.notes-file {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+  border-radius: 6px;
+}
+.notes-row:hover,
+.notes-file:hover {
+  background: var(--hover);
+}
+.notes-row.is-on,
+.notes-file.is-on {
+  background: var(--active);
+}
+.notes-row > .files-name-input {
+  margin: 6px 4px 6px 8px;
+}
+.notes-row > .icon-btn,
+.notes-file > .icon-btn {
+  flex: none;
+  opacity: 0;
+}
+.notes-row:hover > .icon-btn,
+.notes-file:hover > .icon-btn,
+.notes-row > .icon-btn:focus-visible,
+.notes-file > .icon-btn:focus-visible {
+  opacity: 1;
+}
+.notes-row-open {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 8px;
+  text-align: left;
+}
+.notes-row-title {
+  color: var(--text);
+  font-size: 13px;
+}
+.notes-row-meta {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.notes-file-open {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.notes-unsaved {
+  position: static;
+  flex: none;
+}
+.notes-hint {
+  max-width: 340px;
+  overflow-wrap: anywhere;
+}
+.notes-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.notes-send {
+  width: 260px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+/* Notes are read as text more than as code. */
+.notes-page .code-editor .cm-editor {
+  font-size: 13px;
+}
 .files-status-letter {
   flex: none;
   font-family: var(--mono);
@@ -9424,6 +9995,9 @@ html[data-page-hidden] :is(
 .files-filter-wrap {
   flex: none;
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   padding: 8px;
 }
 .files-filter-ico {
@@ -9435,7 +10009,8 @@ html[data-page-hidden] :is(
   pointer-events: none;
 }
 .files-filter {
-  width: 100%;
+  flex: 1 1 0;
+  min-width: 0;
   height: 28px;
   padding: 0 8px 0 26px;
   border-radius: 6px;

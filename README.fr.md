@@ -59,7 +59,7 @@ Duolo est un cœur en Rust dans une coque Tauri qui utilise la WebView du systè
 
 - **Une saisie vocale qui connaît votre code.** Appuyez sur `⌥Space` et parlez. La reconnaissance connaît les noms de fichiers et les identifiants de la tâche, et recolle les noms prononcés en morceaux (« use state » → `useState`). Ça marche aussi sur votre téléphone.
 - **Montrez à l’agent exactement ce que vous voulez dire.** Tapez `@` dans la discussion, ou appuyez sur `⌘⇧U` dans le terminal, pour joindre un fichier, les modifications de la tâche, une branche, une table ou les lignes choisies dans le résultat d’une requête. L’agent reçoit ce que vous avez choisi, en tant que données, et rien ne part tant que vous ne l’envoyez pas.
-- **Des agents qui lisent votre base de données.** Ajoutez une connexion SQLite, PostgreSQL, MySQL, MariaDB ou Oracle à un projet, puis décidez tâche par tâche : lecture seule, confirmation de chaque écriture, ou lecture et écriture. L’agent demande quand il lui en faut plus, et à côté de la tâche vous voyez chaque requête exécutée, avec les résultats en tableau ou en graphique. Les mots de passe sont conservés dans le gestionnaire d’identifiants du système.
+- **Des agents qui lisent votre base de données.** Ajoutez une connexion SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse ou DuckDB à un projet, puis décidez tâche par tâche : lecture seule, confirmation de chaque écriture, ou lecture et écriture. L’agent demande quand il lui en faut plus, et à côté de la tâche vous voyez chaque requête exécutée, avec les résultats en tableau ou en graphique. Les mots de passe sont conservés dans le gestionnaire d’identifiants du système.
 - **Plugins.** Installez-les depuis le catalogue, ou demandez à Duolo Bot d’en créer un pour vous. Un plugin qui exécute du code reste désactivé tant que vous n’avez pas accepté ce qu’il peut faire.
 - **Pas d’arrêt à la limite d’utilisation.** Connectez plusieurs comptes Claude ou ChatGPT. Quand l’un est épuisé, la tâche passe au suivant et continue la même conversation.
 - **Voyez où partent les tokens.** Une page montre les tokens utilisés par vos agents sur un jour, une semaine ou jusqu’à 90 jours, par agent et par modèle, sessions lancées hors de Duolo comprises.
@@ -102,7 +102,7 @@ Une application Electron embarque son propre Chromium et son propre Node.js ; la
 | Vérification quotidienne des dossiers de tâches qui gaspillent le disque | ✓ sans dépenser de tokens | – |
 | Saisie vocale qui connaît les identifiants de la tâche | ✓ automatique | Dictée avec un vocabulaire que vous entretenez |
 | Interface terminal via SSH | ✓ | – |
-| Agents sur des machines distantes | – | ✓ hôtes SSH, serveur distant, VM cloud |
+| Agents sur des machines distantes | ✓ serveurs SSH | ✓ hôtes SSH, serveur distant, VM cloud |
 | Bots dans Slack, GitHub et Linear | – | ✓ |
 
 Mesuré sur un Mac Apple silicon avec [scripts/measure-resources.py](scripts/measure-resources.py) : Duolo 0.2.34 contre Orca 1.4.301, chacun avec dix tâches Claude Code, en comptant les processus propres à l’application et les commandes git qu’elle lance, sans les agents. Les tailles de téléchargement sont celles de Duolo 0.2.30 et d’Orca 1.4.309 ; les tailles mobiles sont celle de l’App Store et celle de l’APK universel. Les fonctionnalités d’Orca proviennent de son README et de son site en décembre 2026 ; « – » signifie que nous ne l’y avons pas trouvée.
@@ -156,7 +156,7 @@ duolo tui                                                      # interface termi
 
 ## Communauté
 
-- **Dans l’application.** Le bouton en forme de bulle en bas de la barre latérale ouvre la communauté de Duolo à côté de vos tâches. Signalez des bugs, demandez des fonctionnalités et obtenez des réponses, sans quitter votre travail.
+- **Dans l’application.** Le bouton avec des silhouettes en haut de la barre latérale ouvre la communauté de Duolo à côté de vos tâches. Signalez des bugs, demandez des fonctionnalités et obtenez des réponses, sans quitter votre travail.
 - **Groupe WeChat** (en chinois). Pour essayer les nouvelles versions en premier et décider de la suite, scannez le code avec WeChat. Un code de groupe est valable sept jours ; s’il a expiré, vous nous trouverez dans la communauté intégrée à l’application.
 - **GitHub.** Les [issues](https://github.com/OtterMind/duolo/issues) sont lues aussi.
 

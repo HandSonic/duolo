@@ -23,8 +23,11 @@ pub use history::{
 // 看改动、合并、提 PR：同样不拿着锁做，见 `changes.rs`。
 pub use crate::changes::{
     merge_check, merge_task, pr_target, pull_request, push_merge, set_base, task_branches, task_changes,
-    task_diff_text, task_file_diff, task_files, task_read_file, MergeResult, TaskFileContent, TaskFileEntry, TaskFiles,
+    task_diff_text, task_file_diff, task_files, MergeResult, TaskFileEntry, TaskFiles,
 };
+pub use crate::edit_file::{read_edit, save_edit, EditText, Saved};
+pub use crate::notes::{list_notes, notes_dir, Note};
+pub use crate::text_file::{read_text, TextFile};
 
 #[track_caller]
 fn lock(engine: &Mutex<Engine>) -> crate::held::Held<'_> {
@@ -843,10 +846,15 @@ pub fn create_project(engine: &Mutex<Engine>, name: Option<&str>, url: Option<&s
             if dest.exists() {
                 return Err(UserError::PathExists { path: dest.display().to_string() }.into());
             }
+            duolo_core::storage::make_dir(&parent)?;
             duolo_git::clone(url, &dest)?;
             lock(engine).add_project(&dest)
         }
-        None => lock(engine).create_project_folder(&parent, name.ok_or(UserError::NotAFolder { path: String::new() })?),
+        None => {
+            let name = name.ok_or(UserError::NotAFolder { path: String::new() })?;
+            duolo_core::storage::make_dir(&parent)?;
+            lock(engine).create_project_folder(&parent, name)
+        }
     }
 }
 
@@ -995,7 +1003,7 @@ pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Comma
                 }
                 for (url, dest) in &clones {
                     if !dest.exists() {
-                        std::fs::create_dir_all(&folder)?;
+                        duolo_core::storage::make_dir(&folder)?;
                         duolo_git::clone(url, dest)?;
                     }
                 }

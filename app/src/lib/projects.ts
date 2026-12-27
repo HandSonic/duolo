@@ -3,6 +3,7 @@
 // or repositories cloned from GitHub.
 
 import { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 import { api, type CloneProgress, type Repo } from "./api";
@@ -34,7 +35,7 @@ export interface ProjectAdder {
   cloneName: string | null;
   /** 取消正在进行的克隆。 */
   cancelClone(): void;
-  /** The remote host projects are added on (a WSL distro), null for this computer. */
+  /** The remote host projects are added on (a WSL distro, a server), null for this computer. */
   host: string | null;
   setHost(host: string | null): void;
   /** Connected remote hosts to choose from; empty without any, and then nothing about hosts shows. */
@@ -223,7 +224,17 @@ export function useProjectAdder(onAdded: () => Promise<unknown>, onError: (err: 
 export function useProjectsHome(host: string | null = null) {
   const [dir, setDir] = useState("");
   useEffect(() => {
-    (host ? hostCall<string>(host, "projects_home") : api.projectsHome()).then(setDir, () => {});
+    let current = true;
+    const ask = () => {
+      (host ? hostCall<string>(host, "projects_home") : api.projectsHome()).then((d) => current && setDir(d), () => {});
+    };
+    ask();
+    // Changed in Settings, or picked by Duolo at its first start, while the form is there.
+    const unlisten = host ? null : listen("storage-changed", ask);
+    return () => {
+      current = false;
+      void unlisten?.then((stop) => stop());
+    };
   }, [host]);
   return dir;
 }

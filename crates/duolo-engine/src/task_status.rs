@@ -1,7 +1,7 @@
 //! The live status file shared by the desktop and CLI.
 use crate::events::now_millis;
 use anyhow::Result;
-use duolo_core::{wire::TaskState, Paths, TaskId};
+use duolo_core::{wire::TaskState, FileLock, Paths, TaskId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -50,7 +50,7 @@ fn write_file(paths: &Paths, tasks: BTreeMap<u64, LiveTask>) -> Result<()> {
 #[derive(Debug)]
 pub struct LiveWriter {
     /// None while another process holds it, or where it can't be taken (no locks on this file system).
-    lock: Option<File>,
+    lock: Option<FileLock>,
     /// Without the lock: another process held it at the last try, so this one doesn't write.
     held: bool,
     last: Option<BTreeMap<u64, LiveTask>>,
@@ -120,11 +120,11 @@ impl LiveWriter {
 
 /// The lock, or whether another process holds it. Where it can't be taken (no locks on this file system, the file
 /// can't be opened for writing), asked as the command line asks ([`desktop_open`]).
-fn take_lock(paths: &Paths) -> std::result::Result<File, bool> {
+fn take_lock(paths: &Paths) -> std::result::Result<FileLock, bool> {
     let opened = OpenOptions::new().create(true).truncate(false).write(true).open(paths.live_lock());
     let Ok(file) = opened else { return Err(desktop_open(paths)) };
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(FileLock::held(file)),
         Err(TryLockError::WouldBlock) => Err(true),
         Err(TryLockError::Error(_)) => Err(desktop_open(paths)),
     }
@@ -143,7 +143,14 @@ pub fn read_live(paths: &Paths) -> Option<BTreeMap<TaskId, LiveTask>> {
 /// Someone holds [`Paths::live_lock`]. The system lets go of it when the holder exits, however it exits.
 fn desktop_open(paths: &Paths) -> bool {
     let Ok(file) = File::open(paths.live_lock()) else { return false };
-    matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
+    match file.try_lock_shared() {
+        Ok(()) => {
+            // Not left to closing the file: the desktop may be about to take it.
+            drop(FileLock::held(file));
+            false
+        }
+        Err(err) => matches!(err, TryLockError::WouldBlock),
+    }
 }
 
 #[cfg(test)]
@@ -181,7 +188,6 @@ mod tests {
         assert_eq!(read_live(&paths).unwrap()[&TaskId(3)], written);
         std::fs::write(paths.live_file(), old.to_string()).unwrap();
         drop(writer);
-        let_go(&paths);
         assert!(read_live(&paths).is_none(), "closed: the lock is gone and the file is old");
     }
 
@@ -202,29 +208,11 @@ mod tests {
         assert_eq!(read_live(&paths).unwrap()[&TaskId(1)], written, "the other process wrote nothing");
     }
 
-    /// Waits until nobody holds the lock: a process another test starts may hold a copy of a dropped writer's
-    /// lock for a moment, until it runs its program (which closes it).
-    fn let_go(paths: &Paths) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while desktop_open(paths) {
-            assert!(Instant::now() < deadline, "the lock is still held");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// Writes with the try for the lock due, until it is taken. One try isn't sure to: [`let_go`] takes the lock to
-    /// look, and a process another test starts just then holds a copy of that too.
-    fn write_once_taken(writer: &mut LiveWriter, paths: &Paths, live: LiveTask) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            writer.at = None; // the next try is due
-            writer.write(paths, [(TaskId(1), live)]).unwrap();
-            if writer.due_in().is_none() {
-                return;
-            }
-            assert!(Instant::now() < deadline, "the lock is never taken");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    /// Writes with the try for the lock due, which nobody holds.
+    fn write_taking_the_lock(writer: &mut LiveWriter, paths: &Paths, live: LiveTask) {
+        writer.at = None; // the next try is due
+        writer.write(paths, [(TaskId(1), live)]).unwrap();
+        assert_eq!(writer.due_in(), None, "taken");
     }
 
     #[test]
@@ -235,9 +223,8 @@ mod tests {
         let mut new = LiveWriter::open(&paths);
         assert!(new.due_in().is_some(), "still held by the process being replaced: tried again meanwhile");
         drop(old);
-        let_go(&paths);
         let idle = LiveTask { state: TaskState::Written, reviewing: false };
-        write_once_taken(&mut new, &paths, idle);
+        write_taking_the_lock(&mut new, &paths, idle);
     }
 
     #[test]
@@ -254,8 +241,7 @@ mod tests {
         // The process being replaced writes after the new one, then exits.
         old.write(&paths, [(TaskId(1), writing)]).unwrap();
         drop(old);
-        let_go(&paths);
-        write_once_taken(&mut new, &paths, written);
+        write_taking_the_lock(&mut new, &paths, written);
         assert_eq!(read_live(&paths).unwrap()[&TaskId(1)], written, "the old process's states are not left behind");
     }
 
@@ -268,12 +254,11 @@ mod tests {
         let idle = LiveTask { state: TaskState::Written, reviewing: false };
         new.write(&paths, [(TaskId(1), idle)]).unwrap();
         drop(old);
-        let_go(&paths);
         new.write(&paths, [(TaskId(1), idle)]).unwrap();
         assert!(new.due_in().is_some_and(|due| due > Duration::from_secs(1)), "not tried again yet");
         new.at = Some(Instant::now() - Duration::from_millis(LIVE_EVERY_MS));
         assert_eq!(new.due_in(), Some(Duration::ZERO), "due");
-        write_once_taken(&mut new, &paths, idle);
+        write_taking_the_lock(&mut new, &paths, idle);
     }
 
     /// A lock file this process can't open for writing: another process holds it all the same, so it writes nothing.
@@ -295,7 +280,6 @@ mod tests {
         assert_eq!(read_live(&paths).unwrap()[&TaskId(1)], written, "the other process wrote nothing");
         // Nobody holds it any more: the file is the heartbeat.
         drop(holder);
-        let_go(&paths);
         other.at = None;
         other.write(&paths, [(TaskId(1), writing)]).unwrap();
         assert_eq!(read_live(&paths).unwrap()[&TaskId(1)], writing);
