@@ -146,7 +146,6 @@ struct Due {
     watch: ReviewWatch,
     dir: PathBuf,
     branch: String,
-    base: String,
 }
 
 /// The loop's memory: when each watch is next looked at, and how long it waited last.
@@ -220,7 +219,6 @@ fn watched(engine: &Mutex<Engine>) -> Vec<Due> {
                 watch: watch.clone(),
                 dir: c.worktree.to_path_buf(),
                 branch: c.branch.to_string(),
-                base: c.base.to_string(),
             });
         }
     }
@@ -247,7 +245,7 @@ fn look(engine: &Mutex<Engine>, due: &Due, notify: &dyn Fn(TaskId, &str, &str)) 
     };
     let done = review.state != ReviewState::Open;
     if review.state == ReviewState::Merged {
-        crate::changes::merged(&due.dir, &due.base, &review);
+        crate::changes::merged(engine, due.task, &crate::hosted::Target::of(&due.watch.repo, &review));
     }
     // Under the lock, against what is stored now, not what was read before the look: the user may have commented
     // meanwhile (see [`heard`]), or turned the watch off. The head whose checks go to the writer is marked before

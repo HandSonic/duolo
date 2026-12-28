@@ -414,9 +414,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Ok(cli) => cli,
         Err(err) => exit_with(err),
     };
-    let ran = run(cli);
-    duolo_engine::changes::finish_fetches();
-    match ran.and_then(|()| Ok(output::finish()?)) {
+    match run(cli).and_then(|()| Ok(output::finish()?)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             match err.downcast_ref::<Plain>() {
@@ -1031,16 +1029,13 @@ fn hosted_action(engine: Engine, id: TaskId, action: PrCmd, by_bot: bool) -> Res
         if by_bot {
             bail!(UserError::ActionNeedsApproval { kind: "pr merge".into() });
         }
-        let target = hosted::Target {
-            repo: row.name.clone(),
-            number: pr.number,
-            url: pr.url.clone(),
-            head: pr.head.clone(),
-            base: pr.base.clone(),
-        };
+        let target = hosted::Target::of(&row.name, pr);
         let result =
             hosted::run(&engine, id, &target, hosted::Action::Merge { how: duolo_git::MergeHow::Merge, auto })?;
         println!("{}  {}", pr.url, t(if result.merged == Some(true) { "changes.prMerged" } else { "hosted.pending" }));
+        if result.merged == Some(true) {
+            duolo_engine::changes::merged_now(&engine, id, &target);
+        }
     } else {
         let mut engine = engine.into_inner().unwrap_or_else(|p| p.into_inner());
         let task = engine.state().task(id).ok_or(UserError::TaskNotFound)?;

@@ -5,13 +5,14 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
+use std::time::Duration;
 
 use anyhow::Result;
 use duolo_core::{TaskId, UserError};
 use duolo_git::{Changes, FileDiff, MergeCheck, Merged, PrTarget, PullRequest, PullRequestDraft};
 
 use crate::engine::Engine;
+use crate::hosted::Target;
 
 #[track_caller]
 fn lock(engine: &Mutex<Engine>) -> crate::held::Held<'_> {
@@ -85,44 +86,67 @@ fn task_checkouts(engine: &Mutex<Engine>, id: TaskId) -> Result<Vec<(Option<Stri
     Ok(checkouts.iter().map(|c| (c.name.map(str::to_string), c.worktree.to_path_buf(), c.base.to_string())).collect())
 }
 
-/// The fetches [`merged`] started in this process.
-#[derive(Debug, Default)]
-struct Fetches {
-    /// The reviews, by their URL, whose base was fetched or is being fetched.
-    reviews: HashSet<String>,
-    running: Vec<JoinHandle<()>>,
-}
+/// The merged reviews whose base this process fetched or is fetching: the review's URL and the task's base, which the
+/// user can change.
+static MERGED: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Mutex::default);
 
-static FETCHES: LazyLock<Mutex<Fetches>> = LazyLock::new(Mutex::default);
+/// When a merged review's base is fetched: the host may not answer, may have the merge a little later than it says
+/// so, and two fetches of one branch at once get in each other's way.
+const FETCH_WAITS: [Duration; 3] = [Duration::ZERO, Duration::from_secs(10), Duration::from_secs(60)];
 
-fn fetches() -> MutexGuard<'static, Fetches> {
-    FETCHES.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// `review`, of the checkout at `worktree`, was merged on the code host: fetches its base in the background, so that
-/// the task's changes no longer count what went in (a fetch makes them count again, see `diffs`). Once per review,
-/// however often it is looked at; a fetch that failed is tried again at the next look. A squashed or rebased merge
-/// has other commits than the task's, which still count after it.
-pub(crate) fn merged(worktree: &Path, base: &str, review: &duolo_git::Review) {
-    let mut fetches = fetches();
-    if !fetches.reviews.insert(review.url.clone()) {
+/// `review` of the task was merged on the code host: fetches its base in the background, so that the task's changes no
+/// longer count what went in (a fetch makes them count again, see `diffs`). Once per review, however often it is
+/// looked at; when the last try failed, again at the next look.
+pub fn merged(engine: &Mutex<Engine>, task: TaskId, review: &Target) {
+    let Some((worktree, base)) = checkout(engine, task, &review.repo) else { return };
+    let key = (review.url.clone(), base);
+    if !lock_merged().insert(key.clone()) {
         return;
     }
-    let (worktree, base, head, url) =
-        (worktree.to_path_buf(), base.to_string(), review.head.clone(), review.url.clone());
-    fetches.running.retain(|fetch| !fetch.is_finished());
-    fetches.running.push(std::thread::spawn(move || {
-        if let Err(err) = duolo_git::fetch_merged_base(&worktree, &base, &head) {
-            eprintln!("fetching {base} after {url} was merged: {err:#}");
-            self::fetches().reviews.remove(&url);
+    let (into, head) = (review.base.clone(), review.head.clone());
+    std::thread::spawn(move || {
+        if let Err(err) = fetch_merged(&worktree, &key.1, &into, &head, &FETCH_WAITS) {
+            eprintln!("fetching {} after {} was merged: {err:#}", key.1, key.0);
+            lock_merged().remove(&key);
         }
-    }));
+    });
 }
 
-/// Waits for the fetches after merged reviews: for a command, whose end would cut them off.
-pub fn finish_fetches() {
-    let running = std::mem::take(&mut fetches().running);
-    running.into_iter().for_each(|fetch| drop(fetch.join()));
+/// [`merged`] for a command that ends right after: one try, waited for briefly. One that fails is no error of the
+/// merge, and the app tries again when it sees the review.
+pub fn merged_now(engine: &Mutex<Engine>, task: TaskId, review: &Target) {
+    if let Some((worktree, base)) = checkout(engine, task, &review.repo) {
+        if let Ok(Some(merged)) = duolo_git::MergedBase::find(&worktree, &base, &review.base, &review.head) {
+            let _ = merged.fetch(Duration::from_secs(10));
+        }
+    }
+}
+
+fn lock_merged() -> MutexGuard<'static, HashSet<(String, String)>> {
+    MERGED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The worktree and base of the task's repository `repo` (empty for a task of one).
+fn checkout(engine: &Mutex<Engine>, task: TaskId, repo: &str) -> Option<(PathBuf, String)> {
+    let engine = lock(engine);
+    let checkouts = engine.state().task(task).filter(|t| !t.in_place)?.checkouts();
+    let found = checkouts.iter().find(|c| c.name.unwrap_or_default() == repo)?;
+    Some((found.worktree.to_path_buf(), found.base.to_string()))
+}
+
+/// Tries after each of `waits` until the base has the review's commits, which it never gets when they were squashed
+/// or rebased. An error is the last try's.
+fn fetch_merged(worktree: &Path, base: &str, into: &str, head: &str, waits: &[Duration]) -> Result<()> {
+    let Some(merged) = duolo_git::MergedBase::find(worktree, base, into, head)? else { return Ok(()) };
+    let mut last = Ok(false);
+    for wait in waits {
+        std::thread::sleep(*wait);
+        last = merged.fetch(duolo_git::FETCH_TIMEOUT);
+        if matches!(last, Ok(true)) {
+            break;
+        }
+    }
+    last.map(drop)
 }
 
 /// One repository's pull request for a task, as [`task_pull_requests`] finds it.
@@ -141,29 +165,22 @@ pub struct RepoPr {
 /// Each of the task's repositories with its branch's pull request, the main one first. One lookup per repository,
 /// all at once, without the engine's lock. The desktop refreshes visible open reviews with backoff.
 pub fn task_pull_requests(engine: &Mutex<Engine>, id: TaskId) -> Result<Vec<RepoPr>> {
-    let checkouts: Vec<(String, PathBuf, String, String)> = {
+    let checkouts: Vec<(String, PathBuf, String)> = {
         let engine = lock(engine);
         let task = engine.state().task(id).ok_or(UserError::TaskNotFound)?;
         if task.in_place {
             return Err(UserError::NeedsGit.into());
         }
-        let text = |text: &str| text.to_string();
         task.checkouts()
             .iter()
-            .map(|c| (text(c.name.unwrap_or_default()), c.worktree.to_path_buf(), text(c.branch), text(c.base)))
+            .map(|c| (c.name.unwrap_or_default().to_string(), c.worktree.to_path_buf(), c.branch.to_string()))
             .collect()
     };
     let asked: Vec<_> = checkouts
         .into_iter()
-        .map(|(name, worktree, branch, base)| {
+        .map(|(name, worktree, branch)| {
             let asking = branch.clone();
-            let thread = std::thread::spawn(move || {
-                let review = duolo_git::review_for_branch(&worktree, &asking)?;
-                if let Some(review) = review.as_ref().filter(|r| r.state == duolo_git::ReviewState::Merged) {
-                    merged(&worktree, &base, review);
-                }
-                Ok(review)
-            });
+            let thread = std::thread::spawn(move || duolo_git::review_for_branch(&worktree, &asking));
             (name, branch, thread)
         })
         .collect();
@@ -172,7 +189,7 @@ pub fn task_pull_requests(engine: &Mutex<Engine>, id: TaskId) -> Result<Vec<Repo
         .map(|(name, branch, thread)| {
             let (pr, error, unhosted) = match thread.join() {
                 Ok(Ok(pr)) => (pr, None, false),
-                Ok(Err::<_, anyhow::Error>(err)) => {
+                Ok(Err(err)) => {
                     let unhosted = matches!(
                         err.downcast_ref::<UserError>(),
                         Some(UserError::NoRemote | UserError::NoCodeHost { .. })
@@ -816,50 +833,74 @@ mod tests {
         assert_eq!(body, prompt);
     }
 
-    /// Looked at again and again, a merged review has its base fetched once; one that failed is tried again.
+    /// One that failed is tried again, and so is one whose merge the host doesn't have yet.
     #[test]
-    fn a_merged_review_has_its_base_fetched_once() {
-        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+    fn a_merged_review_has_its_base_fetched_until_the_merge_is_there() {
+        let (dir, mut engine, project) = crate::engine::tests::engine_with_repo();
+        let task = engine.create_task(&project, "Fix the cart").unwrap();
         let repo = engine.state().project(&project).unwrap().root.clone();
         let git = |args: &[&str]| {
-            let out = duolo_core::process::command("git").arg("-C").arg(&repo).args(args).output().unwrap();
+            let out = duolo_core::process::command("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
             assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
-        let base = git(&["symbolic-ref", "--short", "HEAD"]);
+        let (worktree, base) = task_place(&Mutex::new(engine), task).unwrap();
         let host = dir.path().join("host.git").to_string_lossy().into_owned();
         git(&["remote", "add", "origin", &host]);
-        git(&["update-ref", &format!("refs/remotes/origin/{base}"), "HEAD"]);
-        git(&["branch", "-q", &format!("--set-upstream-to=origin/{base}")]);
-        let review = duolo_git::Review {
-            forge: duolo_git::Forge::GitHub,
-            number: 1,
-            url: format!("https://example.test/{}/pull/1", dir.path().display()),
-            title: String::new(),
-            state: duolo_git::ReviewState::Merged,
-            draft: false,
-            checks: duolo_git::Checks::Success,
-            head: "0123456789012345678901234567890123456789".into(),
-            branch: "fix".into(),
-            base: base.clone(),
-            mergeable: duolo_git::Mergeable::Unknown,
-            reviewers: Vec::new(),
-            auto_merge: false,
-            notes: 0,
-        };
-        let known = || fetches().reviews.contains(&review.url);
-        let look = || {
-            merged(&repo, &base, &review);
-            finish_fetches();
-        };
-        look();
-        assert!(!known(), "the remote isn't there yet: to be tried again");
+        git(&["update-ref", &format!("refs/remotes/origin/{base}"), &base]);
+        git(&["branch", "-q", &format!("--set-upstream-to=origin/{base}"), &base]);
+        let head = git(&["commit-tree", "-p", &base, "-m", "the task's", &format!("{base}^{{tree}}")]);
+        let fetch = |waits: &[Duration]| fetch_merged(&worktree, &base, &base, &head, waits);
+        // Whether git fetched since this was last asked.
+        let fetched = || std::fs::remove_file(repo.join(".git/FETCH_HEAD")).is_ok();
+        assert!(fetch(&[Duration::ZERO; 2]).is_err(), "the host isn't there");
         git(&["clone", "-q", "--bare", ".", &host]);
-        look();
-        assert!(known() && repo.join(".git/FETCH_HEAD").exists());
-        std::fs::remove_file(repo.join(".git/FETCH_HEAD")).unwrap();
-        look();
-        assert!(!repo.join(".git/FETCH_HEAD").exists(), "not fetched again");
+        fetched();
+        fetch(&[Duration::ZERO]).unwrap();
+        assert!(fetched(), "not merged there yet, or squashed");
+        // The merge gets there between two tries.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                git(&["push", "-q", &host, &format!("{head}:refs/heads/{base}")]);
+            });
+            fetch(&[Duration::ZERO, Duration::from_secs(3)]).unwrap();
+        });
+        assert_eq!(git(&["rev-parse", &format!("origin/{base}")]), head);
+        fetched();
+        fetch(&[Duration::ZERO; 3]).unwrap();
+        assert!(!fetched(), "it has the merge: not asked again");
+    }
+
+    #[test]
+    fn a_merged_review_is_fetched_for_once_per_base_with_nothing_slow_under_the_lock() {
+        let (dir, mut engine, project) = crate::engine::tests::engine_with_repo();
+        let task = engine.create_task(&project, "Fix the cart").unwrap();
+        let base = engine.state().task(task).unwrap().base.clone();
+        let engine = Mutex::new(engine);
+        let url = format!("https://example.test/{}/pull/1", dir.path().display());
+        let review = Target { repo: String::new(), number: 1, url, head: "abc".into(), base: "main".into() };
+        let known = || lock_merged().iter().filter(|(url, _)| *url == review.url).count();
+        let slow = crate::held::slow_calls();
+        merged(&engine, task, &review);
+        merged(&engine, task, &review);
+        assert_eq!((known(), crate::held::slow_calls()), (1, slow));
+        assert!(lock_merged().contains(&(review.url.clone(), base)));
+        let rebased = lock(&engine).update(|state| {
+            state.task_mut(task).unwrap().base = "other".into();
+            Ok(())
+        });
+        rebased.unwrap();
+        merged(&engine, task, &review);
+        assert_eq!(known(), 2, "counted from another branch now");
+        merged(&engine, TaskId(999), &review);
+        assert_eq!(known(), 2);
     }
 
     #[test]
