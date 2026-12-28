@@ -798,7 +798,6 @@ export interface PhoneView {
   online: boolean;
   /** Unix 毫秒。 */
   pairedAt: number;
-  approval?: string | null;
   lastSeen?: number | null;
 }
 
@@ -2176,7 +2175,6 @@ export const api = {
   refusesFrames: (url: string) => invoke<boolean>("refuses_frames", { url }),
   linkStatus: () => invoke<LinkStatus>("link_status"),
   linkPhones: () => invoke<PhoneView[]>("link_phones"),
-  linkDecidePairing: (requestId: string, allow: boolean) => invoke<void>("link_decide_pairing", { requestId, allow }),
   linkHidePreviews: (hide?: boolean) => invoke<boolean>("link_hide_previews", { hide }),
   linkPair: () => invoke<Pairing>("link_pair"),
   /** The QR code that installs the phone app; null when this computer has no server. */

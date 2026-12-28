@@ -137,7 +137,7 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 Skrip memilih build untuk sistem Anda, memeriksanya, memasang aplikasi, dan menaruh perintah `duolo` di PATH Anda. Anda juga bisa mengunduh paket (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) dari [rilis terbaru](https://github.com/OtterMind/duolo/releases/latest). Duolo memperbarui dirinya sendiri.
 
-**Ponsel:** pindai kode QR unduhan di Pengaturan → Ponsel di komputer Anda, atau pasang Duolo dari [App Store](https://apps.apple.com/id/app/duolo/id6839929556) atau [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (atau `.apk` di rilis terbaru). Lalu pasangkan dengan kode QR di tempat yang sama dan setujui ponsel itu di komputer Anda.
+**Ponsel:** pindai kode QR unduhan di Pengaturan → Ponsel di komputer Anda, atau pasang Duolo dari [App Store](https://apps.apple.com/id/app/duolo/id6839929556) atau [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (atau `.apk` di rilis terbaru). Lalu pasangkan dengan kode QR di tempat yang sama.
 
 **Di server Linux, untuk dipakai dari browser:**
 

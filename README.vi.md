@@ -137,7 +137,7 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 Script chọn bản phù hợp với hệ thống của bạn, kiểm tra nó, cài ứng dụng và đưa lệnh `duolo` vào PATH. Bạn cũng có thể tải một gói (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) từ [bản phát hành mới nhất](https://github.com/OtterMind/duolo/releases/latest). Duolo tự cập nhật.
 
-**Điện thoại:** quét mã QR tải về trong Cài đặt → Điện thoại trên máy tính, hoặc tải Duolo từ [App Store](https://apps.apple.com/vn/app/duolo/id6839929556) hay [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (hoặc tệp `.apk` trong bản phát hành mới nhất). Sau đó ghép đôi bằng mã QR ở cùng chỗ và chấp thuận điện thoại trên máy tính.
+**Điện thoại:** quét mã QR tải về trong Cài đặt → Điện thoại trên máy tính, hoặc tải Duolo từ [App Store](https://apps.apple.com/vn/app/duolo/id6839929556) hay [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (hoặc tệp `.apk` trong bản phát hành mới nhất). Sau đó ghép đôi bằng mã QR ở cùng chỗ.
 
 **Trên máy chủ Linux, để dùng từ trình duyệt:**
 

@@ -137,7 +137,7 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 O script escolhe o build para o seu sistema, verifica, instala o app e coloca o comando `duolo` no seu PATH. Você também pode baixar um pacote (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) da [versão mais recente](https://github.com/OtterMind/duolo/releases/latest). O Duolo se atualiza sozinho.
 
-**Celular:** escaneie o QR code de download em Ajustes → Celular no seu computador, ou baixe o Duolo na [App Store](https://apps.apple.com/br/app/duolo/id6839929556) ou no [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (ou o `.apk` da versão mais recente). Depois pareie com o QR code no mesmo lugar e aprove o celular no seu computador.
+**Celular:** escaneie o QR code de download em Ajustes → Celular no seu computador, ou baixe o Duolo na [App Store](https://apps.apple.com/br/app/duolo/id6839929556) ou no [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (ou o `.apk` da versão mais recente). Depois pareie com o QR code no mesmo lugar.
 
 **Em um servidor Linux, para usar pelo navegador:**
 

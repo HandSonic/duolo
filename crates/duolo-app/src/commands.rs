@@ -1662,19 +1662,7 @@ pub fn set_link_paused(state: State<'_, AppState>, paused: bool) {
 /// 配好对的手机。
 #[tauri::command]
 pub fn link_phones(state: State<'_, AppState>) -> Vec<duolo_link::PhoneView> {
-    let Some((link, _)) = state.link.get() else { return Vec::new() };
-    let mut phones = link.phones();
-    phones.extend(link.pending_phone());
-    phones
-}
-
-#[tauri::command]
-pub async fn link_decide_pairing(app: AppHandle, request_id: String, allow: bool) -> Res<()> {
-    blocking(app, move |state| {
-        let (link, _) = state.link.get().ok_or(UserError::LinkNotConfigured)?;
-        link.decide_pairing(&request_id, allow).map_err(link_error)
-    })
-    .await
+    state.link.get().map_or_else(Vec::new, |(link, _)| link.phones())
 }
 
 #[tauri::command]

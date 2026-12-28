@@ -137,7 +137,7 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 腳本依你的系統挑選安裝檔、做驗證、裝好應用程式，並把 `duolo` 指令加到 PATH。也可以從[最新發布](https://github.com/OtterMind/duolo/releases/latest)下載安裝檔（`.dmg`、`.exe`、`.msi`、`.AppImage`、`.deb`、`.rpm`）。Duolo 會自己更新。
 
-**手機**：掃描電腦上「設定 → 手機」裡的下載 QR 碼，或者從 [App Store](https://apps.apple.com/tw/app/duolo/id6839929556)、[Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) 安裝（也可以用最新發布裡的 `.apk`）。然後掃描同一處的配對 QR 碼，在電腦上同意這支手機連線。
+**手機**：掃描電腦上「設定 → 手機」裡的下載 QR 碼，或者從 [App Store](https://apps.apple.com/tw/app/duolo/id6839929556)、[Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) 安裝（也可以用最新發布裡的 `.apk`）。然後掃描同一處的配對 QR 碼完成配對。
 
 **裝在 Linux 伺服器上，用瀏覽器打開：**
 

@@ -608,7 +608,6 @@ fn main() {
             commands::refuses_frames,
             commands::link_status,
             commands::link_phones,
-            commands::link_decide_pairing,
             commands::link_hide_previews,
             commands::link_localhost,
             commands::set_link_localhost,

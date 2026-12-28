@@ -137,7 +137,7 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 スクリプトがお使いのシステムに合ったビルドを選び、検証してアプリをインストールし、`duolo` コマンドを PATH に追加します。[最新リリース](https://github.com/OtterMind/duolo/releases/latest)からパッケージ（`.dmg`、`.exe`、`.msi`、`.AppImage`、`.deb`、`.rpm`）をダウンロードすることもできます。Duolo は自動でアップデートします。
 
-**スマートフォン：**パソコンの「設定 → スマホ」にあるダウンロード用 QR コードを読み取るか、[App Store](https://apps.apple.com/jp/app/duolo/id6839929556) または [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)（または最新リリースの `.apk`）から Duolo を入れてください。そのあと同じ場所の QR コードでペアリングし、パソコン側でそのスマートフォンを承認します。
+**スマートフォン：**パソコンの「設定 → スマホ」にあるダウンロード用 QR コードを読み取るか、[App Store](https://apps.apple.com/jp/app/duolo/id6839929556) または [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)（または最新リリースの `.apk`）から Duolo を入れてください。そのあと同じ場所の QR コードでペアリングします。
 
 **Linux サーバーに入れて、ブラウザーから使う：**
 

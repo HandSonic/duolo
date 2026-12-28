@@ -2,7 +2,6 @@ import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "../styles.css";
-import { PhoneApproval } from "../components/PhoneApproval";
 import { RunningIcon } from "../components/StatusIcon";
 import { WallpaperLayer } from "../components/WallpaperLayer";
 import { api, type Diff } from "./api";
@@ -137,32 +136,24 @@ it("keeps video wallpaper paused on hidden startup and releases the listener on 
   expect(play).toHaveBeenCalledTimes(1);
 });
 
-it("keeps a scanned phone out of the paired list until a decision, with rejection focused", async () => {
+it("puts the pairing code away and lists the phone once it has scanned the code", async () => {
   vi.spyOn(api, "linkStatus").mockResolvedValue({ state: "online" });
   const list = vi.spyOn(api, "linkPhones").mockResolvedValue([]);
   vi.spyOn(api, "linkPair").mockResolvedValue({ link: "test", svg: "QR", expiresAt: Date.now() + 60000 });
-  const decide = vi.spyOn(api, "linkDecidePairing").mockResolvedValue(undefined);
   function Paired() {
-    const { phones, pending } = usePhones(2000);
-    const { pairing, pair } = usePairing(phones, pending, vi.fn());
-    return <><output>{phones?.length}</output><button onClick={pair}>{pairing?.svg}</button></>;
+    const { phones } = usePhones(2000);
+    const { pairing, pair, paired } = usePairing(phones, vi.fn());
+    return <><output>{paired?.name}</output><button onClick={pair}>{pairing?.svg}</button></>;
   }
-  await act(async () => root.render(<><Paired /><PhoneApproval onError={vi.fn()} /></>));
+  await act(async () => root.render(<Paired />));
   const code = host.querySelector("button")!;
   await act(async () => code.click());
-  expect(code.textContent).toBe("QR");
-  list.mockResolvedValue([{ id: "p", name: "Test phone", platform: "ios", pairedAt: 0, online: false, approval: "offer" }]);
   await act(async () => vi.advanceTimersByTimeAsync(2000));
-  expect(host.querySelector("output")?.textContent).toBe("0");
-  const dialog = host.querySelector('[role="alertdialog"]')!;
-  expect(dialog).toBeTruthy();
-  expect(document.activeElement).toBe(dialog.querySelector("button"));
-  expect(decide).not.toHaveBeenCalled();
-  list.mockResolvedValue([]);
-  await act(async () => dialog.querySelector("button")!.click());
-  expect(decide).toHaveBeenCalledWith("offer", false);
+  expect(code.textContent).toBe("QR");
+  list.mockResolvedValue([{ id: "p", name: "Test phone", platform: "ios", pairedAt: 1, online: true }]);
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
   expect(code.textContent).toBe("");
-  expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(host.querySelector("output")?.textContent).toBe("Test phone");
 });
 
 it("resumes a single shared phone poll at the fastest visible reader's interval", async () => {

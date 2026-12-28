@@ -137,7 +137,7 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 Betik sisteminize uygun sürümü seçer, doğrular, uygulamayı kurar ve `duolo` komutunu PATH'inize ekler. [En son sürümden](https://github.com/OtterMind/duolo/releases/latest) bir paket (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) de indirebilirsiniz. Duolo kendini günceller.
 
-**Telefon:** bilgisayarınızda Ayarlar → Telefon'daki indirme QR kodunu taratın ya da Duolo'yu [App Store](https://apps.apple.com/tr/app/duolo/id6839929556) veya [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)'den (ya da en son sürümdeki `.apk` ile) yükleyin. Ardından aynı yerdeki QR koduyla eşleyin ve telefonu bilgisayarınızda onaylayın.
+**Telefon:** bilgisayarınızda Ayarlar → Telefon'daki indirme QR kodunu taratın ya da Duolo'yu [App Store](https://apps.apple.com/tr/app/duolo/id6839929556) veya [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)'den (ya da en son sürümdeki `.apk` ile) yükleyin. Ardından aynı yerdeki QR koduyla eşleyin.
 
 **Bir Linux sunucusunda, tarayıcıdan kullanmak için:**
 

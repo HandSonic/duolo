@@ -137,7 +137,7 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 스크립트가 시스템에 맞는 빌드를 골라 검증하고, 앱을 설치하고, `duolo` 명령을 PATH에 넣습니다. [최신 릴리스](https://github.com/OtterMind/duolo/releases/latest)에서 패키지(`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`)를 내려받을 수도 있습니다. Duolo는 스스로 업데이트합니다.
 
-**휴대폰:** 컴퓨터의 설정 → 휴대폰에 있는 다운로드 QR 코드를 스캔하거나, [App Store](https://apps.apple.com/kr/app/duolo/id6839929556)나 [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)(또는 최신 릴리스의 `.apk`)에서 Duolo를 받으세요. 그런 다음 같은 곳의 QR 코드로 페어링하고 컴퓨터에서 휴대폰을 승인합니다.
+**휴대폰:** 컴퓨터의 설정 → 휴대폰에 있는 다운로드 QR 코드를 스캔하거나, [App Store](https://apps.apple.com/kr/app/duolo/id6839929556)나 [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)(또는 최신 릴리스의 `.apk`)에서 Duolo를 받으세요. 그런 다음 같은 곳의 QR 코드로 페어링하세요.
 
 **Linux 서버에 설치해 브라우저로 사용하기:**
 

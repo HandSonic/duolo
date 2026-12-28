@@ -137,7 +137,7 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 Скрипт выбирает сборку для вашей системы, проверяет её, устанавливает приложение и добавляет команду `duolo` в PATH. Можно также скачать пакет (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) из [последнего релиза](https://github.com/OtterMind/duolo/releases/latest). Duolo обновляется сам.
 
-**Телефон:** отсканируйте QR-код для загрузки в «Настройки → Телефон» на компьютере или установите Duolo из [App Store](https://apps.apple.com/us/app/duolo/id6839929556) или [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (или `.apk` из последнего релиза). Затем свяжите его по QR-коду там же и подтвердите телефон на компьютере.
+**Телефон:** отсканируйте QR-код для загрузки в «Настройки → Телефон» на компьютере или установите Duolo из [App Store](https://apps.apple.com/us/app/duolo/id6839929556) или [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (или `.apk` из последнего релиза). Затем свяжите его по QR-коду там же.
 
 **На Linux-сервере, для работы из браузера:**
 
