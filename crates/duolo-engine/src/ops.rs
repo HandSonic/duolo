@@ -1198,6 +1198,14 @@ pub fn find_writer(engine: &Mutex<Engine>, task: TaskId) {
     }
 }
 
+/// Removes an account. One added in Duolo goes with its folder, which is kept elsewhere when it holds conversations or
+/// settings of its own; a sign-in from elsewhere only leaves the list and can be brought back.
+pub fn remove_account(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) -> Result<()> {
+    let removal = lock(engine).account_removal(kind, id)?;
+    let removed = removal.run()?;
+    lock(engine).account_removed(removed)
+}
+
 /// [`find_writer`] for one agent, before what was read of its account's usage has it started again
 /// ([`Engine::limit_checked`], [`Engine::end_quota_wait`]).
 pub fn find_to_restart(engine: &Mutex<Engine>, key: AgentKey) {

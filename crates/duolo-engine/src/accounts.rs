@@ -6,7 +6,7 @@
 //! 会话的上下文太大时不接回（新账号要把它整个重读一遍），开新会话接着做，见 docs/agents.md「额度用完换账号」。
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -194,6 +194,60 @@ impl AccountReader {
                 )
             })
             .collect()
+    }
+}
+
+/// An account on its way out ([`Engine::account_removal`]).
+#[derive(Debug)]
+pub(crate) struct Removal {
+    reader: AccountReader,
+    kind: AgentKind,
+    id: String,
+    /// The folder of one added in Duolo. A sign-in from elsewhere only leaves the list, and can be brought back.
+    own: Option<PathBuf>,
+    /// Where a folder goes that holds something only it has.
+    keep_in: PathBuf,
+}
+
+/// The accounts before and after, for [`Engine::account_removed`].
+#[derive(Debug)]
+pub(crate) struct Removed {
+    kind: AgentKind,
+    id: String,
+    own: bool,
+    before: AccountList,
+    after: AccountList,
+}
+
+impl Removal {
+    /// Scans the accounts and puts the folder away: not under the engine's lock.
+    pub fn run(mut self) -> Result<Removed> {
+        let before = self.reader.read();
+        match &self.own {
+            Some(dir) => self.put_away(dir)?,
+            // The only one stays: there would be none to start with.
+            None if before.accounts.len() < 2 || !before.accounts.iter().any(|a| a.id() == self.id) => {
+                return Err(UserError::AccountNotFound.into());
+            }
+            None => self.reader.notes.entry(self.id.clone()).or_default().removed = true,
+        }
+        let after = self.reader.read();
+        Ok(Removed { kind: self.kind, id: self.id, own: self.own.is_some(), before, after })
+    }
+
+    fn put_away(&self, dir: &Path) -> Result<()> {
+        let plugin = &self.reader.plugin;
+        if plugin.sessions_apart() || plugin.keeps_own_files(dir) {
+            // Move the whole profile in one operation: the database, WAL and other session files stay together.
+            // If the move fails, leave the original untouched. Never enumerate backups as active accounts.
+            std::fs::create_dir_all(&self.keep_in)?;
+            let name = dir.file_name().ok_or(UserError::AccountNotFound)?.to_string_lossy();
+            std::fs::rename(dir, self.keep_in.join(format!("{name}-{}", uuid::Uuid::new_v4())))?;
+        } else {
+            // Only a sign-in is left in it: shared conversations remain at the other end of the links.
+            std::fs::remove_dir_all(dir)?;
+        }
+        Ok(())
     }
 }
 
@@ -528,7 +582,8 @@ impl Engine {
         Ok(())
     }
 
-    /// 新账号的文件夹（建好、对话记录链接好），在里面登录。登录没成功时用 [`Engine::remove_account`] 删掉。
+    /// A new account's folder, made and with the conversations linked, to sign in with. Removed with
+    /// [`crate::ops::remove_account`] when that fails.
     pub fn new_account_dir(&self, kind: &AgentKind) -> Result<PathBuf> {
         let plugin = self.agents.get(kind)?;
         if plugin.account_env().is_none() {
@@ -546,58 +601,43 @@ impl Engine {
         Ok(dir)
     }
 
-    /// Remove a local account, preserving private sessions. External sign-ins only leave the list and can be restored.
-    /// Removing the one new tasks use makes the first one left the new default.
-    pub fn remove_account(&mut self, kind: &AgentKind, id: &str) -> Result<()> {
-        let root = self.own_accounts(kind);
+    /// What removing account `id` needs, taken under the lock: `run` it outside, then [`Engine::account_removed`]
+    /// ([`crate::ops::remove_account`]).
+    pub(crate) fn account_removal(&self, kind: &AgentKind, id: &str) -> Result<Removal> {
         let dir = PathBuf::from(id);
-        let chosen = self.chosen_account(kind).id() == id;
-        if id.is_empty() || dir.parent() != Some(root.as_path()) {
-            // The only one stays: there would be none to start with.
-            if self.accounts_of(kind)?.len() < 2 {
-                return Err(UserError::AccountNotFound.into());
-            }
-            self.change_note(kind, id, |note| note.removed = true)?;
-            self.after_removal(kind, id, chosen)?;
-            return Ok(());
-        }
-        let plugin = self.agents.get(kind)?;
-        if plugin.sessions_apart() || plugin.keeps_own_files(&dir) {
-            // Move the whole profile in one operation: the database, WAL and other session files stay together.
-            // If the move fails, leave the original untouched. Never enumerate backups as active accounts.
-            let saved = self.paths.root().join("removed-accounts").join(&kind.0);
-            std::fs::create_dir_all(&saved)?;
-            let name = dir.file_name().ok_or(UserError::AccountNotFound)?.to_string_lossy();
-            std::fs::rename(&dir, saved.join(format!("{name}-{}", uuid::Uuid::new_v4())))?;
-        } else {
-            // Only a sign-in is left in it: shared conversations remain at the other end of the links.
-            std::fs::remove_dir_all(&dir)?;
-        }
-        self.models.forget(kind, Some(id));
-        self.after_removal(kind, id, chosen)?;
-        let (mut notes, mut order) = (self.accounts.notes.clone(), self.accounts.order.clone());
-        let named = notes.get_mut(&kind.0).is_some_and(|of| of.remove(id).is_some());
-        let placed = order.get_mut(&kind.0).is_some_and(|ids| {
-            let before = ids.len();
-            ids.retain(|other| other != id);
-            ids.len() < before
-        });
-        if named || placed {
-            self.save_account_notes(notes, order)?;
-        }
-        Ok(())
+        let own = !id.is_empty() && dir.parent() == Some(self.own_accounts(kind).as_path());
+        Ok(Removal {
+            reader: self.account_reader(kind)?,
+            kind: kind.clone(),
+            id: id.to_string(),
+            own: own.then_some(dir),
+            keep_in: self.paths.root().join("removed-accounts").join(&kind.0),
+        })
     }
 
-    /// Account `id` was just removed. `chosen`: it was the one new tasks use.
-    fn after_removal(&mut self, kind: &AgentKind, id: &str, chosen: bool) -> Result<()> {
-        self.accounts.waits.account_removed(kind, id);
+    /// Notes that an account is gone. Removing the one new tasks use makes the first one left the new default.
+    pub(crate) fn account_removed(&mut self, removed: Removed) -> Result<()> {
+        let Removed { kind, id, own, before, after } = removed;
+        // Asked now: another may have been chosen while the lock was let go.
+        let chosen = before.chosen(self.chosen_account_id(&kind)) == id;
+        // First: its folder is gone whether the rest can be saved or not.
+        self.accounts.waits.account_removed(&kind, &id);
+        let (mut notes, mut order) = (self.accounts.notes.clone(), self.accounts.order.clone());
+        if own {
+            self.models.forget(&kind, Some(&id));
+            notes.entry(kind.0.clone()).or_default().remove(&id);
+            order.entry(kind.0.clone()).or_default().retain(|other| *other != id);
+        } else {
+            notes.entry(kind.0.clone()).or_default().entry(id.clone()).or_default().removed = true;
+        }
+        self.save_account_notes(notes, order)?;
         if chosen {
-            let first = self.ordered_accounts(kind)?.first().map(Account::id).unwrap_or_default();
+            let first = after.accounts.first().map(Account::id).unwrap_or_default();
             let mut all = self.accounts.chosen.clone();
             all.insert(kind.0.clone(), first);
             self.save_account_settings(all, self.accounts.auto_switch, self.accounts.fresh_session)?;
         }
-        self.refresh_waiting_accounts(kind);
+        self.waiting_accounts_are(&kind, &after.accounts);
         Ok(())
     }
 
@@ -1018,6 +1058,15 @@ fn email_in(out: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+impl Engine {
+    /// The steps of [`crate::ops::remove_account`], for a test that holds the engine itself.
+    pub(crate) fn remove_account(&mut self, kind: &AgentKind, id: &str) -> Result<()> {
+        let removed = self.account_removal(kind, id)?.run()?;
+        self.account_removed(removed)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use duolo_agent::AccountSource;
@@ -1203,6 +1252,25 @@ mod tests {
         let backup = std::fs::read_dir(saved).unwrap().next().unwrap().unwrap().path().join("opencode");
         assert_eq!(std::fs::read(backup.join("opencode.db")).unwrap(), b"session");
         assert_eq!(std::fs::read(backup.join("opencode.db-wal")).unwrap(), b"pending");
+    }
+
+    /// The folder is put away without the engine: what the user chose meanwhile stays chosen.
+    #[test]
+    fn a_choice_made_while_an_account_is_removed_stays() {
+        let (_dir, mut engine, _) = crate::engine::tests::engine_with_repo();
+        let claude = AgentKind("claude".into());
+        let add = || engine.new_account_dir(&claude).unwrap().display().to_string();
+        let (a, b, c) = (add(), add(), add());
+        engine.choose_account(&claude, &a).unwrap();
+        let removed = engine.account_removal(&claude, &a).unwrap().run().unwrap();
+        assert_eq!(engine.chosen_account(&claude).id(), "", "its folder is gone: the first one left");
+        engine.choose_account(&claude, &c).unwrap();
+        engine.account_removed(removed).unwrap();
+        assert_eq!(engine.chosen_account_id(&claude), c);
+        // Still chosen: the first one left takes over.
+        engine.remove_account(&claude, &c).unwrap();
+        assert_eq!(engine.chosen_account_id(&claude), "");
+        assert!(engine.has_account(Some(&claude), &b));
     }
 
     /// Added while the default account had no conversations yet, and the link to them made too late or by hand undone:

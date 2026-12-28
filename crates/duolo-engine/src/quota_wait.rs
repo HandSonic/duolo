@@ -173,6 +173,12 @@ impl Engine {
             return;
         }
         let all = self.ordered_accounts(kind).unwrap_or_default();
+        self.waiting_accounts_are(kind, &all);
+    }
+
+    /// The accounts of `kind` are `all` now, in the user's order.
+    pub(crate) fn waiting_accounts_are(&mut self, kind: &AgentKind, all: &[Account]) {
+        let automatic = |w: &QuotaWait| w.kind == *kind && w.any && !w.now;
         let on: Vec<_> = all.iter().filter(|a| !self.account_note(kind, &a.id()).paused).cloned().collect();
         for wait in self.accounts.waits.waiting.values_mut().filter(|w| automatic(w)) {
             let next =

@@ -145,16 +145,12 @@ pub fn set_usage_keys(
 
 /// Removes an account, and what was saved for reading its usage when its folder goes with it.
 pub fn remove_account(host: &HostState, kind: &AgentKind, id: &str) -> Result<()> {
-    let names = {
-        let mut engine = host.engine();
-        let names = engine.account_note(kind, id).usage_keys;
-        engine.remove_account(kind, id)?;
-        // One only taken off the list can be brought back: its note stays, and so do they.
-        if engine.account_note(kind, id).removed {
-            return Ok(());
-        }
-        names
-    };
+    let names = host.engine().account_note(kind, id).usage_keys;
+    duolo_engine::ops::remove_account(&host.engine, kind, id)?;
+    // One only taken off the list can be brought back: its note stays, and so do they.
+    if host.engine().account_note(kind, id).removed {
+        return Ok(());
+    }
     for name in names {
         if let Err(err) = host.usage_keys.0.delete(&kind.0, &UsageKeyStore::key(id, &name)) {
             eprintln!("cannot delete the saved {name} of a removed {} account: {err}", kind.0);
