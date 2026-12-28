@@ -26,6 +26,7 @@ mod minimax;
 mod mistral_vibe;
 mod muse;
 mod opencode;
+mod zcode;
 
 /// A token that expires within this many seconds is treated as expired.
 const EXPIRY_MARGIN: u64 = 60;
@@ -46,6 +47,7 @@ pub fn usage_source(name: &str) -> Option<&'static dyn UsageSource> {
         "mistral-vibe" => Some(&mistral_vibe::MistralVibe),
         "muse" => Some(&muse::Muse),
         "opencode" => Some(&opencode::OpenCode),
+        "zcode" => Some(&zcode::Zcode),
         _ => None,
     }
 }

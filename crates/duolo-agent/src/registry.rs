@@ -72,6 +72,7 @@ builtin!(
     "minimax" + logo,
     "mistral-vibe" + logo,
     "muse" + logo,
+    "zcode",
     "rovo" + logo,
     "command-code",
     "continue-cli",

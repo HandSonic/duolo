@@ -34,6 +34,7 @@ mod kiro;
 mod muse;
 mod script;
 mod text;
+mod zcode;
 
 /// What Duolo uses from a hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +97,7 @@ pub(crate) fn format(name: &str) -> Option<&'static dyn Format> {
         "kimi" => Some(&kimi::Kimi),
         "kiro" => Some(&kiro::Kiro),
         "muse" => Some(&muse::Muse),
+        "zcode" => Some(&zcode::Zcode),
         // No hook commands: a script of theirs reports the same events (see the `script` module).
         "opencode" => Some(&script::OPENCODE),
         "pi" => Some(&script::PI),
