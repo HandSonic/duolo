@@ -190,6 +190,24 @@ pub fn fetch_branches(root: &Path) -> Result<()> {
     git_within(root, &["fetch", "--quiet", "--all", "--prune", "--no-tags"], FETCH_TIMEOUT)
 }
 
+/// Fetches the remote branch that changes against `base` are counted from (see [`fork_point`]), unless it has `head`
+/// already: a review of `head` was merged on the code host, which this repository doesn't know until it fetches.
+/// Nothing to do for a base without a remote branch. Moves no local branch. Needs the network: never while holding the
+/// engine's lock.
+pub fn fetch_merged_base(worktree: &Path, base: &str, head: &str) -> Result<()> {
+    let base = base_ref(worktree, base);
+    let full = |name: &str| git(worktree, &["rev-parse", "--verify", "--quiet", "--symbolic-full-name", name]);
+    let Ok(tracking) = full(&format!("{base}@{{upstream}}")).or_else(|_| full(&base)) else { return Ok(()) };
+    let remotes: Vec<String> = git(worktree, &["remote"])?.lines().map(String::from).collect();
+    let name = tracking.strip_prefix("refs/remotes/").and_then(|name| split_remote(name, &remotes));
+    let Some((remote, branch)) = name else { return Ok(()) };
+    if git(worktree, &["merge-base", "--is-ancestor", head, &tracking]).is_ok() {
+        return Ok(());
+    }
+    let refspec = format!("+refs/heads/{branch}:{tracking}");
+    git_within(worktree, &["fetch", "--quiet", "--no-tags", remote, &refspec], FETCH_TIMEOUT)
+}
+
 /// The local branch to start a task from when `base` is a remote-tracking branch (`origin/topic`); None for any other
 /// base. The remote's branch is fetched first, so the task starts from what is on the remote now (when that fails, from
 /// what was fetched before), then a local branch tracking it is made: the task's base is that local branch, so its
@@ -2379,6 +2397,42 @@ mod tests {
         std::fs::write(repo.join("other.txt"), "1\n").unwrap();
         commit_all(&repo, "others").unwrap();
         assert_ne!(glance(&paths), committed, "the base branch moved");
+    }
+
+    /// A task whose pull request was merged on the code host has no changes once its base was fetched.
+    #[test]
+    fn a_merge_on_the_remote_counts_once_its_base_is_fetched() {
+        let (dir, repo, wt) = repo_with_worktree();
+        let main = current_branch(&repo).unwrap();
+        // Without a remote there is nothing to fetch.
+        fetch_merged_base(&wt, &main, "HEAD").unwrap();
+
+        let host = dir.path().join("host.git");
+        git(dir.path(), &["clone", "-q", "--bare", &repo.to_string_lossy(), &host.to_string_lossy()]).unwrap();
+        git(&repo, &["remote", "add", "origin", &host.to_string_lossy()]).unwrap();
+        git(&repo, &["fetch", "-q", "origin"]).unwrap();
+        git(&repo, &["branch", "-q", &format!("--set-upstream-to=origin/{main}"), &main]).unwrap();
+        std::fs::write(wt.join("mine.txt"), "1\n").unwrap();
+        commit_all(&wt, "mine").unwrap();
+        let head = git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        // Merged there, as the code host does: this repository hears nothing of it.
+        git(&wt, &["push", "-q", "origin", &format!("HEAD:refs/heads/{main}")]).unwrap();
+        git(&repo, &["update-ref", &format!("refs/remotes/origin/{main}"), &main]).unwrap();
+        assert_eq!(diff_stat(&wt, &main).unwrap().files, 1);
+        let (stamp, local) = (refs_stamp(&wt, &main), git(&repo, &["rev-parse", &main]).unwrap());
+
+        fetch_merged_base(&wt, &main, &head).unwrap();
+        assert!(diff_stat(&wt, &main).unwrap().is_empty());
+        assert_ne!(refs_stamp(&wt, &main), stamp, "the task is counted again");
+        assert_eq!(git(&repo, &["rev-parse", &main]).unwrap(), local, "the user's branch stays");
+
+        // It has the merge now: the remote isn't asked again.
+        std::fs::remove_dir_all(&host).unwrap();
+        fetch_merged_base(&wt, &main, &head).unwrap();
+        assert!(
+            fetch_merged_base(&wt, &main, "0123456789012345678901234567890123456789").is_err(),
+            "asked for another"
+        );
     }
 
     /// A stamp proves nothing while a file it stamps was just written: another write could share its timestamp.

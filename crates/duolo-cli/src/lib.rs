@@ -414,7 +414,9 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Ok(cli) => cli,
         Err(err) => exit_with(err),
     };
-    match run(cli).and_then(|()| Ok(output::finish()?)) {
+    let ran = run(cli);
+    duolo_engine::changes::finish_fetches();
+    match ran.and_then(|()| Ok(output::finish()?)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             match err.downcast_ref::<Plain>() {

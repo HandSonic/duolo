@@ -140,7 +140,7 @@ fn discussion(host: &dyn Hosting, review: &Review, id: &str) -> Result<Thread> {
 }
 
 pub fn run(engine: &Mutex<Engine>, task: TaskId, target: &Target, action: Action) -> Result<Outcome> {
-    let (dir, branch) = {
+    let (dir, branch, base) = {
         let engine = lock(engine);
         engine.check_open(task)?;
         let task = engine.state().task(task).ok_or(UserError::TaskNotFound)?;
@@ -149,7 +149,7 @@ pub fn run(engine: &Mutex<Engine>, task: TaskId, target: &Target, action: Action
         }
         let checkouts = task.checkouts();
         let c = checkouts.iter().find(|c| c.name.unwrap_or_default() == target.repo).ok_or(UserError::RefreshPr)?;
-        (c.worktree.to_path_buf(), c.branch.to_string())
+        (c.worktree.to_path_buf(), c.branch.to_string(), c.base.to_string())
     };
     let host = duolo_git::hosting(&dir, &branch)?;
     let host = host.as_ref();
@@ -245,6 +245,7 @@ pub fn run(engine: &Mutex<Engine>, task: TaskId, target: &Target, action: Action
             let below = duolo_git::stack_of(&review, &out.read(host.open_reviews())).0;
             out.merged = Some(host.merge(&review, how, auto)?);
             if out.merged == Some(true) {
+                crate::changes::merged(&dir, &base, &review);
                 retarget_stacked(host, &review, &below, &mut out);
             }
         }

@@ -34,6 +34,10 @@ A review's files, people and stack load on demand: one paged files call (GitHub 
 
 Verified against CE 14.10.5 and 19.7. Before 15.7 there is no `merge_requests/:iid/diffs`, so the files fall back to `changes`, whose `overflow` marks a cut list. `detailed_merge_status` (15.6) falls back to `merge_status`, `draft` (14.0) to `work_in_progress`, and the auto-merge flag is read from `merge_when_pipeline_succeeds`. glab reports errors as `glab: HTTP 404` on older servers and `(HTTP 404)` on newer ones; both are recognised.
 
+### After a merge
+
+A merge on the code host changes nothing in the local repository, so the task's changes would still count what went in. Whoever sees that a review is merged (the Changes panel's lookup, a merge from Duolo, the background watch, `duolo pr status`) calls `changes::merged`: the remote branch the task's base tracks is fetched in the background, once per review and process, and not when it already has the review's head. No local branch moves. The count then goes by the refs (`diffs.rs`) and drops to what is left. It does not after a squashed or rebased merge, whose commits are not the task's, and a merge nobody looks at (no open Changes panel, no watch) is not noticed.
+
 ## Comparison with Orca
 
 Compared with the local Orca 1.4.214 sources under `src/main/ipc/source-control`, `src/main/github`, `src/main/gitlab` and `src/main/source-control`. This table distinguishes the task review flow from the rest of Orca's work-item and repository tools.
