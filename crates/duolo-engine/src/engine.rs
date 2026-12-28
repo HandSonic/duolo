@@ -2640,7 +2640,7 @@ impl Engine {
         // account spent (or switching off), the failure stands and says why.
         // Not run again (it can't start), the failure stands.
         for (id, kind, used, _) in ran_out {
-            let Some((next, _)) = self.ran_out(&kind, &used) else { continue };
+            let Some(next) = self.ran_out(&kind, &used, None) else { continue };
             let Some(job) = self.reviews.remove(&id) else { continue };
             match self.start_review_as(id, job.reason.clone(), job.focus.clone(), job.self_review, Some((kind, next))) {
                 Ok(()) => results.retain(|(task, _)| *task != id),
@@ -2814,14 +2814,24 @@ impl Engine {
         duolo_git::fork_point(&task.worktree, &task.base).unwrap_or_else(|_| task.base.clone())
     }
 
-    /// 启动进程。`fresh` 为真时不恢复会话，重新带上需求。
+    /// Starts the process with the account it uses now. `fresh`: not in the session it had, given the request again.
     pub(crate) fn spawn(&mut self, key: AgentKey, fresh: bool) -> Result<()> {
+        self.spawn_as(key, fresh, None)
+    }
+
+    /// [`Engine::spawn`] with this account, when given: what goes on after one ran out.
+    pub(crate) fn spawn_as(
+        &mut self,
+        key: AgentKey,
+        fresh: bool,
+        account: Option<&duolo_agent::Account>,
+    ) -> Result<()> {
         self.check_staying()?;
         let keep_session = self.keep_session.remove(&key);
         self.require_task_plugin(key.task)?;
         self.check_open(key.task)?;
         let plugin = self.available_agent(&self.plugin_of(key)?.kind())?;
-        let account = self.account_to_use(key).context("agent not found")?;
+        let account = account.cloned().or_else(|| self.account_to_use(key)).context("agent not found")?;
         let change = self.session_change(key, fresh, &account);
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
         let agent = task.agent(key.agent).context("agent not found")?;
@@ -2839,6 +2849,8 @@ impl Engine {
         self.carry_chat_queue(key);
         let previous = self.accounts.used.remove(&key);
         let env = self.launch_env.remove(&key);
+        // It starts: whatever it waited for is over.
+        let phase = self.accounts.limits.end(key);
         self.use_account(key, account);
         let started = if self.runs_in_chat(key) {
             self.spawn_chat(key, fresh, &change)
@@ -2850,6 +2862,7 @@ impl Engine {
             self.accounts.used.extend(previous.map(|a| (key, a)));
             self.launch_env.remove(&key);
             self.launch_env.extend(env.map(|env| (key, env)));
+            self.accounts.limits.start_failed(key, phase);
         }
         started
     }

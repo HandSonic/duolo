@@ -1207,7 +1207,7 @@ pub fn remove_account(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) -> Res
 }
 
 /// [`find_writer`] for one agent, before what was read of its account's usage has it started again
-/// ([`Engine::limit_checked`], [`Engine::end_quota_wait`]).
+/// ([`Engine::limit_checked`], [`Engine::quota_checked`]).
 pub fn find_to_restart(engine: &Mutex<Engine>, key: AgentKey) {
     find_programs(engine, key, true);
 }

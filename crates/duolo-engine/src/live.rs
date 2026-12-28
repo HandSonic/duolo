@@ -664,7 +664,7 @@ impl Engine {
                 }
                 EventKind::ReviewStarted { .. } => self.set_review_run(event.task, event.seq),
                 EventKind::NoAccountLeft { .. } | EventKind::AccountSwitched { .. } => {
-                    self.accounts.waits.recorded(event);
+                    self.accounts.limits.recorded(event);
                 }
                 _ => {}
             }
@@ -911,7 +911,7 @@ impl Engine {
                     HookEvent::Failed(error) => {
                         // A waiting process may already have recovered later in this batch. Discard the rest
                         // only after a restart, when the events belong to the old process.
-                        if self.agent_failed(key, &error) && !self.accounts.waits.waiting_for_usage(key) {
+                        if self.agent_failed(key, &error) && !self.accounts.limits.waiting_for_usage(key) {
                             break;
                         }
                     }
@@ -3105,7 +3105,7 @@ mod tests {
         let key = engine.writer_key(task).unwrap();
         let lock = duolo_core::Store::new(engine.paths.events().join(format!("{}.jsonl", task.0))).lock().unwrap();
         let kind = engine.state.task(task).unwrap().agent(key.agent).unwrap().kind.clone();
-        engine.wait_for_quota(key, &kind, "", None, None);
+        engine.wait_for_quota(key, &kind, "", None, Default::default());
         assert!(engine.busy());
         assert!(engine.poll_events().iter().all(|e| !matches!(e.kind, EventKind::NoAccountLeft { .. })));
         drop(lock);
@@ -6259,7 +6259,7 @@ mod tests {
         engine.start_agent(key).unwrap();
         let b = engine.new_account_dir(&kind).unwrap();
         let other = engine.accounts_of(&kind).unwrap().into_iter().find(|a| a.dir.as_ref() == Some(&b)).unwrap();
-        engine.wait_for_quota(key, &kind, "", None, None);
+        engine.wait_for_quota(key, &kind, "", None, Default::default());
         (dir, engine, key, kind, other)
     }
 
@@ -6271,7 +6271,8 @@ mod tests {
         let before = engine.session_id(key);
         engine.pause_account(&kind, &b.id(), true).unwrap();
         assert!(!engine.quota_wait(key.task).unwrap().accounts.contains(&b));
-        engine.end_quota_wait(key, wait.seq, Some(b));
+        engine.quota_checked(&wait, &[], crate::WaitStep::GoOn(Some(b.clone())));
+        engine.end_quota_wait(key, Some(b));
         assert_eq!(engine.session_id(key), before);
         assert!(engine.quota_wait(key.task).is_some());
     }
@@ -6297,12 +6298,12 @@ mod tests {
         for pinned in [true, false] {
             let (_dir, mut engine, key, kind, b) = waiting_account();
             engine.set_auto_switch_account(false).unwrap();
-            engine.wait_for_quota(key, &kind, &b.id(), pinned.then(|| b.clone()), None);
+            engine.wait_for_quota(key, &kind, &b.id(), pinned.then(|| b.clone()), Default::default());
             assert_eq!(engine.quota_wait(key.task).unwrap().accounts, std::slice::from_ref(&b));
             engine.remove_account(&kind, &b.id()).unwrap();
             let wait = engine.quota_wait(key.task).unwrap().clone();
             assert!(wait.now && wait.accounts.is_empty());
-            engine.end_quota_wait(key, wait.seq, None);
+            engine.quota_checked(&wait, &[], crate::WaitStep::GoOn(None));
             assert_eq!(engine.started_account(key).as_deref(), Some(""));
         }
     }
@@ -6331,8 +6332,9 @@ mod tests {
         let (_dir, mut engine, key, kind, b) = waiting_account();
         let old = engine.quota_wait(key.task).unwrap().clone();
         engine.order_accounts(&kind, vec![b.id(), String::new()]).unwrap();
-        let now = engine.quota_wait(key.task).unwrap();
-        assert!(!engine.quota_wait_current(&old));
+        let now = engine.quota_wait(key.task).unwrap().clone();
+        engine.quota_checked(&old, &[], crate::WaitStep::GoOn(None));
+        assert_eq!(engine.quota_wait(key.task), Some(&now), "what was read for the old order says nothing");
         assert_ne!(old.accounts, now.accounts);
         assert_eq!(now.accounts[0], b);
     }
@@ -6430,7 +6432,7 @@ mod tests {
         // It tried again by itself and goes on: not started again, and the account isn't skipped any more.
         engine.goes_on_itself(key);
         assert!(engine.quota_wait(task).is_none() && engine.is_running(key));
-        assert_eq!(engine.exhausted_until(&kind, &second.display().to_string()), None);
+        assert_eq!(engine.accounts.limits.back_at(&kind, &second.display().to_string()), None);
         engine.stop_agent(key);
     }
 
@@ -6610,13 +6612,16 @@ mod tests {
         assert_eq!(engine.quota_waits().len(), 1);
 
         // What was read for an earlier wait (it went on and ran out again meanwhile) changes nothing.
-        engine.set_quota_until(key, seq - 1, Some(1));
-        engine.end_quota_wait(key, seq - 1, None);
+        let read = waits[0].clone();
+        let earlier = crate::QuotaWait { seq: seq - 1, ..read.clone() };
+        engine.quota_checked(&earlier, &[], crate::WaitStep::Wait { until: Some(1) });
+        engine.quota_checked(&earlier, &[], crate::WaitStep::GoOn(None));
         assert_eq!(engine.quota_wait(task).map(|w| (w.seq, w.until)), Some((seq, None)));
         // The host read when it's back; then usage is back.
-        engine.set_quota_until(key, seq, Some(4_000_000_000));
+        engine.quota_checked(&read, &[], crate::WaitStep::Wait { until: Some(4_000_000_000) });
         assert_eq!(engine.quota_wait(task).map(|w| (w.seq, w.until)), Some((seq, Some(4_000_000_000))));
-        engine.end_quota_wait(key, seq, None);
+        let read = engine.quota_waits().remove(0);
+        engine.quota_checked(&read, &[], crate::WaitStep::GoOn(None));
         assert!(engine.quota_wait(task).is_none());
         let events = wait_for(&mut engine, "going on and waiting again", |events| {
             events.iter().any(|e| matches!(e.kind, EventKind::AccountSwitched { .. }))

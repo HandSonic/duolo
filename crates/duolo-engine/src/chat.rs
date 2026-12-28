@@ -497,7 +497,7 @@ impl Engine {
                 Update::Failed(error) => limited |= self.agent_failed(key, &error),
                 // Running out of usage is said by switching accounts or waiting (`agent_failed`), not again as an error:
                 // switched at once (above), or reported while it already waits.
-                Update::TurnFailed(text) if !limited && !self.accounts.waits.busy(key) => {
+                Update::TurnFailed(text) if !limited && !self.accounts.limits.busy(key) => {
                     self.record(key.task, EventKind::AgentError { agent: key.agent, text });
                 }
                 Update::TurnFailed(_) => {}
@@ -2629,7 +2629,7 @@ submit_delay_ms = 400
 
     #[test]
     fn restarting_after_a_limit_keeps_chat_findings_tracked() {
-        check_finding_handoff(|engine, key| engine.restart_after_limit(key, ""));
+        check_finding_handoff(|engine, key| engine.restart_after_limit(key, "", crate::Account::default_account()));
     }
 
     fn check_finding_handoff(restart: impl FnOnce(&mut Engine, AgentKey)) {

@@ -35,7 +35,7 @@ pub mod ops;
 pub mod patrol;
 mod permissions;
 mod prompt;
-mod quota_wait;
+mod quota;
 mod restart;
 mod review;
 pub mod review_watch;
@@ -55,7 +55,7 @@ mod updates;
 pub mod usage;
 mod waiting;
 
-pub use accounts::{account_status, account_token, AccountList, AccountReader, AccountStatus, LimitCheck};
+pub use accounts::{account_status, account_token, AccountList, AccountReader, AccountStatus};
 pub use automation::AutomationDraft;
 pub use changes::LineComment;
 pub use duolo_agent::custom::{CustomAgent, NewAgent};
@@ -68,7 +68,7 @@ pub use env::{check_environment, check_location, Check, CheckKind, ChosenAccount
 pub use handoff::{LOG_LIMIT, LOG_MESSAGE_CHARS};
 pub use live::{Digest, DigestPrompt, FreshSession, Switched};
 pub use permissions::chat_permissions;
-pub use quota_wait::QuotaWait;
+pub use quota::{LimitCheck, QuotaWait, WaitStep};
 pub use restart::RestartMarks;
 pub use setup::{helpers, npm_install_of, start_fix, start_limit_reset, start_login_command, start_setup, SetupStep};
 pub use status::{AgentStatus, Summary};

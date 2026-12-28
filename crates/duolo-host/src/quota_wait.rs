@@ -3,7 +3,7 @@
 //! it ran out ([`check_failures`]). Usage is read here, outside the engine's lock: a read may take seconds.
 
 use duolo_engine::usage::{AccountUsage, UsageTarget};
-use duolo_engine::{Account, LimitCheck, QuotaWait};
+use duolo_engine::{Account, LimitCheck, QuotaWait, WaitStep as Step};
 
 use crate::HostState;
 
@@ -13,15 +13,6 @@ const SHORTEST_WAIT: u64 = 5 * 60;
 const LONGEST_WAIT: u64 = 60 * 60;
 /// How long to wait when no account's usage can be read since the wait started.
 const UNKNOWN_WAIT: u64 = 60 * 60;
-
-/// What to do with a waiting agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// Keep waiting; usage is back at `until` (Unix seconds) as far as known.
-    Wait { until: Option<u64> },
-    /// Go on, with this account when given, otherwise the one chosen now.
-    GoOn(Option<Account>),
-}
 
 /// When each account is back, read from its usage (`reads`: None when it can't be read): the windows at their
 /// limit are back when the last of them resets. None when unknown or not at a limit.
@@ -38,6 +29,7 @@ fn free(usage: &AccountUsage, since: u64) -> bool {
     usage.checked_at.is_some_and(|at| at > since) && usage.windows.iter().all(|w| w.percent < 100.0)
 }
 
+/// What the usage read for `wait` says to do.
 pub(crate) fn step(wait: &QuotaWait, reads: &[(Account, Option<AccountUsage>)], now: u64) -> Step {
     if wait.now {
         return Step::GoOn(None);
@@ -112,21 +104,9 @@ pub fn resume_due(host: &HostState) {
         if matches!(next, Step::GoOn(_)) {
             duolo_engine::ops::find_to_restart(&host.engine, wait.key);
         }
-        let mut engine = host.engine();
-        if !engine.quota_wait_current(&wait) {
-            continue;
-        }
-        for (account, usage) in &reads {
-            if let Some(back) = usage.as_ref().and_then(back_at) {
-                engine.note_exhausted_until(&wait.kind, &account.id(), back);
-            }
-        }
-        // By its `seq`: a wait that started while usage was read (it went on and ran out again) is left for the next check.
-        match next {
-            Step::Wait { until } if until != wait.until => engine.set_quota_until(wait.key, wait.seq, until),
-            Step::Wait { .. } => {}
-            Step::GoOn(account) => engine.end_quota_wait(wait.key, wait.seq, account),
-        }
+        let back = |(account, usage): &(Account, Option<AccountUsage>)| Some((account.id(), back_at(usage.as_ref()?)?));
+        let back: Vec<(String, u64)> = reads.iter().filter_map(back).collect();
+        host.engine().quota_checked(&wait, &back, next);
     }
 }
 
