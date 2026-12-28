@@ -1140,8 +1140,8 @@ body.is-resizing * {
   flex: none;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   overflow: hidden;
   background: var(--sunken);
@@ -1164,12 +1164,12 @@ body.is-resizing * {
 .usage-ball-label {
   position: relative;
   color: var(--text);
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 600;
   letter-spacing: -0.02em;
 }
 .usage-ball-label.is-long {
-  font-size: 7px;
+  font-size: 6px;
 }
 .usage-unknown .usage-ball-label {
   color: var(--dim);

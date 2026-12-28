@@ -490,7 +490,7 @@ describe("Sidebar footer and quota balls", () => {
       assertNoHorizontalOverlap(rows, `quota balls (${ctx})`);
       for (const row of rows) {
         const ball = row.querySelector<HTMLElement>(".usage-ball")!.getBoundingClientRect();
-        expect([ball.width, ball.height], ctx).toEqual([22, 22]);
+        expect([ball.width, ball.height], ctx).toEqual([18, 18]);
         expect(row.getBoundingClientRect().right, ctx).toBeLessThanOrEqual(meterRect.right + 0.5);
         assertNoHorizontalOverlap(visibleLeafItems(row), `quota ball parts (${ctx})`);
       }
