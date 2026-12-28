@@ -47,7 +47,7 @@ pub fn start_setup(
     // The one a desktop app carries is updated by installing the CLI of the user's own, which goes ahead of it; one
     // that says so is updated by installing it again.
     let step = if step == SetupStep::Update && plugin.updates_by_installing() { SetupStep::Install } else { step };
-    let (program, args, env) = match step {
+    let (program, mut args, mut env) = match step {
         SetupStep::Install => {
             let (program, args) = shell(plugin.install_runnable().ok_or_else(missing)?);
             (program, args, Vec::new())
@@ -64,12 +64,10 @@ pub fn start_setup(
         }
         SetupStep::ChatLogin | SetupStep::Fix | SetupStep::LimitReset => return Err(missing().into()),
     };
-    // 登录某个账号：在它的文件夹里登录（见 `accounts.rs`）。
-    let env = env.into_iter().chain(account.map(|a| plugin.account_vars(a)).unwrap_or_default()).collect();
-    let args = match account.filter(|_| step == SetupStep::Login) {
-        Some(account) => [plugin.account_args(account), args].concat(),
-        None => args,
-    };
+    // Signing in to an account: in its folder (see `accounts.rs`).
+    if let Some(account) = account.filter(|_| step == SetupStep::Login) {
+        plugin.run_as(account, &[]).launch(&mut args, &mut env);
+    }
     let session = Session::spawn(SessionSpec {
         program,
         args,
@@ -141,7 +139,7 @@ fn start_with(
     std::fs::create_dir_all(dir)?;
     // Not trusted when it can't be written down: then it asks, and still starts.
     let _ = plugin.trust(&plugin.home_for(&Home::User.with_vars(plugin.start_env()), account), dir, dir);
-    let launch = plugin.launch(Start {
+    let mut launch = plugin.launch(Start {
         role: AgentRole::Writer,
         resume: false,
         session: None,
@@ -155,11 +153,12 @@ fn start_with(
     if launch.paste.is_some() {
         return Err(UserError::CommandNotFound { program: plugin.command().into() }.into());
     }
+    plugin.run_as(account, &[]).launch(&mut launch.args, &mut launch.env);
     let session = Session::spawn(SessionSpec {
         program: launch.program,
-        args: [plugin.account_args(account), launch.args].concat(),
+        args: launch.args,
         cwd: dir.to_path_buf(),
-        env: launch.env.into_iter().chain(plugin.account_vars(account)).collect(),
+        env: launch.env,
         env_remove: agents.env_remove(),
         size,
         rules: Rules::default(),

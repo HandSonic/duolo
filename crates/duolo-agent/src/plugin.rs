@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use duolo_core::paths::same_folder;
 use duolo_core::text::{is_older, version_in};
 
-use crate::accounts::{self, Account};
+use crate::accounts::{self, Account, RunAs};
 use crate::hooks::{self, HookEvent};
 use crate::manifest::{
     AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, PromptVia, Screen, TrustScope, TrustSpec, EFFORT, INSTRUCTIONS,
@@ -349,10 +349,7 @@ impl Plugin {
 
     /// 查某个账号有没有登录的命令。
     pub fn account_status_of(&self, account: &Account) -> Option<OneShot> {
-        let mut status = self.account_status()?;
-        status.env.extend(self.account_vars(account));
-        status.argv.splice(1..1, self.account_args(account));
-        Some(status)
+        Some(self.run_as(account, &[]).command(self.account_status()?))
     }
 
     /// Whether the account is signed in and who it is, from the file it keeps that in (`[account].login_file`).
@@ -490,14 +487,36 @@ impl Plugin {
         found
     }
 
-    /// The variables every run as this account has; none for the default one.
-    pub fn account_vars(&self, account: &Account) -> Vec<(String, String)> {
-        self.account_vars_over(account, &[])
+    /// What makes a command of this agent run as `account`. `set`: the variables the user gave the agent in Settings, for
+    /// a command that has them.
+    pub fn run_as(&self, account: &Account, set: &[(String, String)]) -> RunAs {
+        let own = self.account_vars(account, set);
+        let kept = set.iter().filter(|(name, _)| own.iter().all(|(other, _)| other != name));
+        RunAs { vars: kept.chain(&own).cloned().collect(), args: self.account_args(account) }
     }
 
-    /// [`Plugin::account_vars`] for a run that also has `set`, the variables the user gave this agent in Settings: where
-    /// they, or the user's environment, already say where the shared conversations are, that stays.
-    pub fn account_vars_over(&self, account: &Account, set: &[(String, String)]) -> Vec<(String, String)> {
+    /// Those of `set` that say where its conversations are, for a command line the user copies: the others may hold a
+    /// key.
+    pub fn data_vars(&self, set: &[(String, String)]) -> Vec<(String, String)> {
+        let manifest = &self.manifest;
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(account) = &manifest.account {
+            names.extend(account.home_env.as_deref());
+            names.extend(account.shared_vars.keys().map(String::as_str));
+        }
+        if let Some(transcript) = &manifest.transcript {
+            names.extend(transcript.home_env.as_deref().into_iter().chain(transcript.data_env.as_deref()));
+        }
+        names.extend(manifest.history.as_ref().map(|h| h.home_env.as_str()));
+        if let Some(db) = manifest.session_list.as_ref().and_then(|list| list.database.as_ref()) {
+            names.extend(std::iter::once(db.home_env.as_str()).chain(db.file_env.as_deref()));
+        }
+        set.iter().filter(|(name, _)| names.contains(&name.as_str())).cloned().collect()
+    }
+
+    /// The account's own variables; none for the default one. Where `set`, or the user's environment, already says where
+    /// the shared conversations are, that stays.
+    fn account_vars(&self, account: &Account, set: &[(String, String)]) -> Vec<(String, String)> {
         let (Some(spec), Some(env), Some(dir)) = (&self.manifest.account, self.account_env(), &account.dir) else {
             return Vec::new();
         };
@@ -529,7 +548,7 @@ impl Plugin {
     }
 
     /// The arguments every run as this account has right after the command (`[account].home_args`).
-    pub fn account_args(&self, account: &Account) -> Vec<String> {
+    fn account_args(&self, account: &Account) -> Vec<String> {
         let (Some(spec), Some(dir)) = (&self.manifest.account, &account.dir) else { return Vec::new() };
         spec.home_args.iter().map(|arg| arg.replace("{home}", &dir.display().to_string())).collect()
     }
@@ -614,15 +633,14 @@ impl Plugin {
         }
         let explicit = account.dir.clone().or_else(|| spec.home_env.as_deref().and_then(|var| home.env_dir(var)));
         let default = spec.home.as_deref().map(expand).unwrap_or_else(|| home.home());
-        let mut env = self.start_env();
-        env.extend(home.vars());
-        env.extend(self.account_vars_over(account, &home.vars()));
+        let (mut args, mut env) = (Vec::new(), self.start_env());
+        self.run_as(account, &home.vars()).launch(&mut args, &mut env);
         Some(UsageLocation {
             explicit,
             added: account.dir.is_some(),
             default,
             command: self.command().to_string(),
-            args: self.account_args(account),
+            args,
             env,
             env_remove: Vec::new(),
             saved: Vec::new(),
@@ -656,7 +674,7 @@ impl Plugin {
 
     /// 用某个账号时的数据目录（读会话记录、写信任）。
     pub fn home_for(&self, home: &Home, account: &Account) -> Home {
-        match self.account_vars_over(account, &home.vars()) {
+        match self.account_vars(account, &home.vars()) {
             vars if vars.is_empty() => home.clone(),
             vars => home.with_vars(vars),
         }
@@ -1168,12 +1186,11 @@ impl Plugin {
     /// A review command ([`Plugin::review`], [`Plugin::self_review`]) run as `account`: with its variables, and its
     /// arguments unless the command is the user's own, which may run another program.
     pub fn review_as(&self, command: OneShot, account: &Account) -> OneShot {
-        let mut command = command;
-        command.env.extend(self.account_vars(account));
-        if self.review_command.is_none() {
-            command.argv.splice(1..1, self.account_args(account));
+        let mut run = self.run_as(account, &[]);
+        if self.review_command.is_some() {
+            run.args.clear();
         }
-        command
+        run.command(command)
     }
 
     /// [`Plugin::review`] is some, without putting the command together (that reads the agent's version).
@@ -2742,7 +2759,7 @@ disable = ["--disable", "{feature}"]
         assert_eq!(status.argv, ["x", "--dir", folder.as_str(), "login", "--status"], "before the subcommand");
         assert_eq!(status.env, [("X_HOME".to_string(), folder), ("X_FILE".into(), "1".into())]);
         assert_eq!(p.account_status_of(&default).unwrap().argv, ["x", "login", "--status"]);
-        assert!(p.account_vars(&default).is_empty(), "the default account runs as it always did");
+        assert!(p.account_vars(&default, &[]).is_empty(), "the default account runs as it always did");
 
         let p = of("login_file = { file = \"a.json\", key = \"user\", name = \"/user/login\" }");
         assert_eq!(p.login_on_file(&own), (Some(false), None));
@@ -2789,7 +2806,7 @@ disable = ["--disable", "{feature}"]
         let account = Account { dir: Some(own.clone()), source: crate::AccountSource::Duolo };
         let default = dir.path().join("default");
         let vars = |p: &Plugin| -> Vec<(String, PathBuf)> {
-            p.account_vars(&account).into_iter().map(|(k, v)| (k, PathBuf::from(v))).collect()
+            p.account_vars(&account, &[]).into_iter().map(|(k, v)| (k, PathBuf::from(v))).collect()
         };
         let shared = plugin("");
         let folder = ("DUOLO_TEST_NO_HOME".to_string(), own.clone());
@@ -2798,10 +2815,15 @@ disable = ["--disable", "{feature}"]
         let elsewhere = dir.path().join("mine.db").display().to_string();
         let names = |set: &str| -> Vec<String> {
             let set = [("DB".to_string(), set.to_string())];
-            shared.account_vars_over(&account, &set).into_iter().map(|(name, _)| name).collect()
+            shared.account_vars(&account, &set).into_iter().map(|(name, _)| name).collect()
         };
         assert_eq!(names(&elsewhere), ["DUOLO_TEST_NO_HOME", "USER"], "the user's own place for them stays");
         assert_eq!(names("mine.db"), ["DUOLO_TEST_NO_HOME", "USER", "DB"], "one in each account's folder doesn't");
+        let set = [("KEY".to_string(), "secret".to_string()), ("DB".into(), elsewhere.clone())];
+        let run = shared.run_as(&account, &set);
+        assert_eq!(run.vars.iter().filter(|(name, _)| name == "DB").collect::<Vec<_>>(), [&set[1]]);
+        assert!(run.vars.contains(&set[0]));
+        assert_eq!(shared.data_vars(&set), set[1..], "a copied command line holds no key");
         assert!(!shared.sessions_apart());
         shared.prepare_account(&own).unwrap();
         assert!(default.join("app").is_dir(), "the agent makes the database, not its folder");
@@ -2809,7 +2831,7 @@ disable = ["--disable", "{feature}"]
         let apart = plugin("own_sessions_since = \"2.0.0\"\n");
         assert_eq!(vars(&apart), [folder, user, ("STATE".into(), own.join("state"))]);
         assert!(apart.sessions_apart());
-        assert!(apart.account_vars(&Account::default_account()).is_empty());
+        assert!(apart.account_vars(&Account::default_account(), &[]).is_empty());
     }
 
     #[test]

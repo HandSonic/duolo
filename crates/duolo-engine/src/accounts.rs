@@ -680,20 +680,9 @@ impl Engine {
         self.accounts.used.get(&key).cloned().unwrap_or_else(|| self.chosen_account(kind))
     }
 
-    /// The variables of the account this agent uses, over the ones the user `set` for it in Settings.
-    pub(crate) fn account_vars(&self, key: AgentKey, set: &[(String, String)]) -> Vec<(String, String)> {
-        match (self.accounts.used.get(&key), self.plugin_of(key)) {
-            (Some(account), Ok(plugin)) => plugin.account_vars_over(account, set),
-            _ => Vec::new(),
-        }
-    }
-
-    /// The arguments that run this agent as the account it uses, right after its command.
-    pub(crate) fn account_args(&self, key: AgentKey) -> Vec<String> {
-        match (self.accounts.used.get(&key), self.plugin_of(key)) {
-            (Some(account), Ok(plugin)) => plugin.account_args(account),
-            _ => Vec::new(),
-        }
+    /// The account this agent started with, or is being started with.
+    pub(crate) fn used_account(&self, key: AgentKey) -> Account {
+        self.accounts.used.get(&key).cloned().unwrap_or_else(Account::default_account)
     }
 
     /// Where the agent keeps its data, with the environment it was started with (terminal or chat mode, kept at

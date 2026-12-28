@@ -82,12 +82,10 @@ const ENTER_DELAY: Duration = Duration::from_millis(500);
 pub(crate) struct Interactive {
     pub(crate) plugin: Plugin,
     pub(crate) permission: Permission,
-    /// Those that run it as the account, right after its command.
-    pub(crate) account_args: Vec<String>,
     /// The user's arguments for this kind of agent.
     pub(crate) args: Vec<String>,
-    /// The user's variables for this kind of agent and the account's.
-    pub(crate) env: Vec<(String, String)>,
+    /// As the account, with the user's variables for this kind of agent.
+    pub(crate) run: duolo_agent::RunAs,
     pub(crate) env_remove: Vec<String>,
     /// Where it keeps its data, to note that the copy is trusted.
     pub(crate) home: Home,
@@ -141,7 +139,7 @@ impl Interactive {
         let file = copy.join(CONCLUSION_FILE);
         let _ = std::fs::remove_file(&file);
         // As a writer: read-only, it couldn't write its conclusion.
-        let launch = self.plugin.launch(Start {
+        let mut launch = self.plugin.launch(Start {
             role: AgentRole::Writer,
             resume: false,
             session: None,
@@ -153,14 +151,14 @@ impl Interactive {
             model: None,
         });
         let screen = self.plugin.screen();
-        let mut env: Vec<_> = launch.env.into_iter().chain(self.env.iter().cloned()).collect();
+        self.run.launch(&mut launch.args, &mut launch.env);
         let mut env_remove = self.env_remove.clone();
-        withhold(&mut env, &mut env_remove);
+        withhold(&mut launch.env, &mut env_remove);
         let session = Session::spawn(SessionSpec {
             program: launch.program,
-            args: [self.account_args.clone(), launch.args].concat(),
+            args: launch.args,
             cwd: copy.to_path_buf(),
-            env,
+            env: launch.env,
             env_remove,
             size: Size::new(40, 120),
             rules: Rules { approval: screen.approval.clone(), busy: screen.busy.clone() },

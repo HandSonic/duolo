@@ -2194,9 +2194,9 @@ impl Engine {
             return Err(UserError::ReviewNotConfigured.into());
         }
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
-        let mut env = settings.env_for(&kind.0);
-        env.extend(plugin.account_vars_over(account, &env));
-        let home = self.live.home.with_vars(plugin.start_env().into_iter().chain(env.iter().cloned()));
+        let env = settings.env_for(&kind.0);
+        let run = plugin.run_as(account, &env);
+        let home = self.live.home.with_vars(plugin.start_env().into_iter().chain(env));
         // Edits without asking, to write its conclusion; asks to run commands, which ends the review. Only an agent
         // without that mode gets the permission it has for writing.
         let permission = if plugin.permissions().contains(&Permission::Edits) {
@@ -2208,17 +2208,7 @@ impl Engine {
         let project = self.state.project(&task.project).map(|p| p.root.clone());
         let repo = task.repo.clone().or(project).unwrap_or_else(|| task.worktree.clone());
         let home = plugin.home_for(&home, account);
-        let account_args = plugin.account_args(account);
-        Ok(Interactive {
-            plugin,
-            permission,
-            account_args,
-            args,
-            env,
-            env_remove: self.agents.env_remove(),
-            home,
-            repo,
-        })
+        Ok(Interactive { plugin, permission, args, run, env_remove: self.agents.env_remove(), home, repo })
     }
 
     // ---- 后台审阅 ----
@@ -3443,21 +3433,19 @@ impl Engine {
             args: &args,
             model: model.as_deref(),
         };
-        let launch = plugin.launch(start);
+        let mut launch = plugin.launch(start);
         let screen = plugin.screen();
         let reviewer_env = if agent.role == AgentRole::Reviewer { plugin.review_env() } else { Vec::new() };
-        let account = self.account_vars(key, &prefs.env);
+        plugin.run_as(&self.used_account(key), &prefs.env).launch(&mut launch.args, &mut launch.env);
         let spec = SessionSpec {
             program: launch.program,
-            args: [self.account_args(key), launch.args].concat(),
+            args: launch.args,
             cwd: task.folder().to_path_buf(),
             env: [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
                 .into_iter()
                 .chain(self.cli_path_var())
                 .chain(hooks.map(|_| (HOOK_DIR_ENV.to_string(), self.hook_dir(key).display().to_string())))
                 .chain(launch.env)
-                .chain(prefs.env)
-                .chain(account)
                 // Last, so the user's own variables for this agent cannot lift a reviewer's read-only mode.
                 .chain(reviewer_env)
                 .collect(),

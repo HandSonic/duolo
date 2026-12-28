@@ -188,24 +188,21 @@ impl Engine {
         let brief = self.prepare_bot_instructions(key, plugin, true, text.as_deref(), !instructions.is_empty())?;
         let rebrief = Self::with_bot_brief(brief, None);
         launch.args.extend(instructions);
-        launch.args.splice(0..0, self.account_args(key));
         let protocol = Protocol::from_name(&launch.protocol).ok_or(UserError::ChatUnsupported)?;
         if protocol != Protocol::Acp {
             launch.args.extend(self.tool_args(key, plugin));
         }
         let prefs = self.launch_prefs(key);
-        let account = self.account_vars(key, &prefs.env);
         let hooks = if plugin.chat_hooks() { self.prepare_hooks(key, plugin) } else { None };
-        let env: Vec<_> = [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
+        let mut env: Vec<_> = [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
             .into_iter()
             .chain(self.cli_path_var())
             .chain(
                 hooks.map(|_| (duolo_core::hook::HOOK_DIR_ENV.to_string(), self.hook_dir(key).display().to_string())),
             )
             .chain(launch.env)
-            .chain(prefs.env)
-            .chain(account)
             .collect();
+        plugin.run_as(&self.used_account(key), &prefs.env).launch(&mut launch.args, &mut env);
         // The first message, sent only in a new session.
         let prompt = agent.prompt.clone().or_else(|| Self::has_request(task).then(|| task.prompt.clone()));
         // Older versions saved ids from startup notifications, before a conversation

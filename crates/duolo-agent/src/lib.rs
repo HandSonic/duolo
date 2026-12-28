@@ -18,7 +18,7 @@ mod trust;
 mod usage;
 mod usage_sources;
 
-pub use accounts::{Account, AccountSource};
+pub use accounts::{Account, AccountSource, RunAs};
 pub use hooks::HookEvent;
 pub use manifest::{
     AskSpec, Keys, Manifest, PromptVia, Screen, SubmitRetry, UsageKeyKind, UsageKeySpec, CHAT_PROTOCOLS,

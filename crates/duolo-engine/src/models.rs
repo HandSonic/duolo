@@ -138,8 +138,8 @@ fn can_list(plugin: &Plugin) -> bool {
 pub struct ModelTarget {
     plugin: Plugin,
     account: Account,
-    /// The variables it starts with: the user's for this kind of agent, then the account's.
-    env: Vec<(String, String)>,
+    /// With the user's variables for this kind of agent.
+    run: duolo_agent::RunAs,
     env_remove: Vec<String>,
     version: Option<String>,
     /// User-supplied terminal arguments take precedence over both task controls.
@@ -176,10 +176,7 @@ impl ModelTarget {
         let dir = std::env::temp_dir().join(format!("duolo-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let (models, source, terminal) = if let Some(command) = self.plugin.model_list() {
-            let mut env = command.env.clone();
-            env.extend(self.env.iter().cloned());
-            let mut command = OneShot { env, env_remove: self.env_remove.clone(), ..command };
-            command.argv.splice(1..1, self.plugin.account_args(&self.account));
+            let command = OneShot { env_remove: self.env_remove.clone(), ..self.run.command(command) };
             let run = Prompted::new_in(&command, None, Some(&dir)).context("cannot run the model list")?;
             let run = match self.plugin.model_list_input() {
                 Some(input) => run.with_stdin(format!("{input}\n")),
@@ -190,13 +187,14 @@ impl ModelTarget {
                 bail!("the model list failed: {status}");
             }
             (self.plugin.parse_models(&out), ListSource::Command, true)
-        } else if let Some((protocol, launch)) = self.handshake() {
+        } else if let Some((protocol, mut launch)) = self.handshake() {
+            self.run.launch(&mut launch.args, &mut launch.env);
             let spec = duolo_chat::Spec {
                 protocol,
                 acp_model_list: self.plugin.acp_model_list().map(String::from),
                 program: launch.program,
-                args: [self.plugin.account_args(&self.account), launch.args].concat(),
-                env: launch.env.into_iter().chain(self.env.iter().cloned()).collect(),
+                args: launch.args,
+                env: launch.env,
                 env_remove: self.env_remove.clone(),
                 cwd: dir,
                 ..Default::default()
@@ -387,8 +385,7 @@ impl Engine {
             None => self.chosen_account(kind),
         };
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
-        let mut env = settings.env_for(&kind.0);
-        env.extend(plugin.account_vars_over(&account, &env));
+        let run = plugin.run_as(&account, &settings.env_for(&kind.0));
         let version = plugin.version();
         let args = settings.args_for(&kind.0);
         Ok(ModelTarget {
@@ -396,7 +393,7 @@ impl Engine {
             effort_overridden: plugin.sets_effort(&args),
             plugin,
             account,
-            env,
+            run,
             env_remove: self.agents.env_remove(),
             version,
         })
@@ -558,7 +555,7 @@ impl Engine {
         if !plugin.picks_model() || plugin.sets_model(&self.launch_prefs(key).args) {
             return none;
         }
-        let account = self.accounts.used.get(&key).cloned().unwrap_or_else(Account::default_account);
+        let account = self.used_account(key);
         let cache_key = key_of(&plugin.kind(), &account.id());
         let list = {
             let mut cache = self.models.lock();

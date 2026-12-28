@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use duolo_core::process::OneShot;
+
 use crate::manifest::AppSpec;
 
 /// 一个账号。
@@ -56,6 +58,30 @@ pub(crate) fn imported(spec: &AppSpec, expand: impl Fn(&str) -> PathBuf) -> Vec<
         found.extend(dirs);
     }
     found.into_iter().map(|dir| Account { dir: Some(dir), source: AccountSource::App(spec.name.clone()) }).collect()
+}
+
+/// What makes a command of an agent run as one of its accounts: the variables the user gave the agent in Settings, then
+/// the account's, and the arguments right after the command. Only [`crate::Plugin::run_as`] makes one, and every command
+/// line is completed with it, so none can leave a part out.
+#[derive(Debug, Clone)]
+pub struct RunAs {
+    pub(crate) vars: Vec<(String, String)>,
+    pub(crate) args: Vec<String>,
+}
+
+impl RunAs {
+    /// Completes the arguments and the variables of a launch.
+    pub fn launch(&self, args: &mut Vec<String>, env: &mut Vec<(String, String)>) {
+        args.splice(0..0, self.args.iter().cloned());
+        env.extend(self.vars.iter().cloned());
+    }
+
+    /// Completes a command that runs once.
+    pub fn command(&self, mut command: OneShot) -> OneShot {
+        command.argv.splice(1..1, self.args.iter().cloned());
+        command.env.extend(self.vars.iter().cloned());
+        command
+    }
 }
 
 /// 在 Duolo 里添加的账号：`root` 下每个文件夹一个，按名字（添加的先后）排序。

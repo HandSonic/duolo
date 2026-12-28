@@ -35,7 +35,7 @@ impl Engine {
         // The model it was started on: a model it doesn't know is one reason it quits at once.
         let model = self.terminal_model(key).model;
         prefs.args.extend(self.terminal_effort_args(key, model.as_deref(), &prefs.args));
-        let launch = plugin.launch(Start {
+        let mut launch = plugin.launch(Start {
             role: agent.role,
             resume: false,
             session: None,
@@ -46,10 +46,8 @@ impl Engine {
             args: &prefs.args,
             model: model.as_deref(),
         });
-        let account = self.account_vars(key, &prefs.env);
-        let env: Vec<(String, String)> = launch.env.into_iter().chain(prefs.env).chain(account).collect();
-        let args = [self.account_args(key), launch.args].concat();
-        Ok(duolo_core::process::shell_line(&env, &launch.program, &args))
+        plugin.run_as(&self.used_account(key), &prefs.env).launch(&mut launch.args, &mut launch.env);
+        Ok(duolo_core::process::shell_line(&launch.env, &launch.program, &launch.args))
     }
 
     /// Opens a shell in the task with the agent's command typed in, not run: the user presses Enter to see what

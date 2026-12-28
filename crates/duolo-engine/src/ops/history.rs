@@ -33,6 +33,8 @@ fn owner(state: &State, folder: &Path, kind: &AgentKind, id: &str) -> Option<Tas
 struct Reader {
     plugin: Plugin,
     account: duolo_agent::Account,
+    /// The variables the user gave the agent in Settings.
+    set: Vec<(String, String)>,
     home: Home,
     remove: Vec<String>,
 }
@@ -52,10 +54,10 @@ fn reader(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<Reader> {
         )
     };
     let account = accounts.selected(chosen);
-    let settings = Settings::load(&settings).unwrap_or_default();
-    let home = home.with_vars(plugin.start_env().into_iter().chain(settings.env_for(&kind.0)));
+    let set = Settings::load(&settings).unwrap_or_default().env_for(&kind.0);
+    let home = home.with_vars(plugin.start_env().into_iter().chain(set.iter().cloned()));
     let home = plugin.home_for(&home, &account);
-    Ok(Reader { plugin, account, home, remove })
+    Ok(Reader { plugin, account, set, home, remove })
 }
 
 /// Check the folder and version without holding the engine: it may run the agent for its version.
@@ -225,7 +227,7 @@ pub fn import_session(
     kind: &AgentKind,
     id: &str,
 ) -> Result<TaskId> {
-    let Reader { plugin, home, remove, account } = usable_reader(engine, folder, kind)?;
+    let Reader { plugin, home, remove, account, .. } = usable_reader(engine, folder, kind)?;
     // Folders are resolved and git asked before taking the engine: either can take a while.
     let projects: Vec<(ProjectId, PathBuf)> = {
         let engine = lock(engine);
@@ -324,11 +326,11 @@ pub fn session_preview(
 
 /// A command line that resumes session `id` in `folder`, for the user's own terminal.
 pub fn resume_command(engine: &Mutex<Engine>, folder: &Path, kind: &AgentKind, id: &str) -> Result<String> {
-    let Reader { plugin, account, .. } = usable_reader(engine, folder, kind)?;
-    let mut argv = plugin.resume_command(id).ok_or(UserError::SessionUnavailable)?;
-    // The account it was found with: another may not have it.
-    argv.splice(1..1, plugin.account_args(&account));
-    Ok(command_line(&folder.display().to_string(), &plugin.account_vars(&account), &argv, cfg!(windows)))
+    let Reader { plugin, account, set, .. } = usable_reader(engine, folder, kind)?;
+    let argv = plugin.resume_command(id).ok_or(UserError::SessionUnavailable)?;
+    // The account and the place it was found in: another may not have it.
+    let command = plugin.run_as(&account, &plugin.data_vars(&set)).command(argv.into());
+    Ok(command_line(&folder.display().to_string(), &command.env, &command.argv, cfg!(windows)))
 }
 
 /// `argv` run in `folder` with the variables `env`, as a line to paste into a terminal: PowerShell's on Windows (the shell its terminals
@@ -548,6 +550,33 @@ mod tests {
             assert_eq!(agent.session_account.as_deref(), Some(""));
         }
         engine.stop_agent(key);
+    }
+
+    /// Found where the user's own variable says, so resumed there too; their key is not in the line.
+    #[test]
+    fn a_copied_command_line_resumes_where_the_user_keeps_the_sessions() {
+        let (dir, engine, _) = engine_with_repo();
+        let paths = engine.paths().clone();
+        drop(engine);
+        let program = dir.path().join("opencode");
+        std::os::unix::fs::symlink("/bin/cat", &program).unwrap();
+        let command = program.display().to_string();
+        fs::write(paths.root().join("config.toml"), format!("[agents.opencode]\ncommand = {command:?}\n")).unwrap();
+        duolo_core::process::remember(&command, &["--version".into()], "1.19.6");
+        let kind = AgentKind("opencode".into());
+        let other = paths.root().join("accounts/opencode/2");
+        fs::create_dir_all(&other).unwrap();
+        Settings::update(&paths.settings_file(), |settings| {
+            let set = [("OPENCODE_DB", "/data/oc.db"), ("OPENAI_API_KEY", "sk-secret")];
+            settings.agent_env.insert(kind.0.clone(), set.map(|(k, v)| (k.into(), v.into())).into());
+        })
+        .unwrap();
+        let mut engine = Engine::open(paths).unwrap();
+        engine.live.home = Home::With(vec![("HOME".into(), dir.path().join("user-home").into())]);
+        engine.choose_account(&kind, &other.display().to_string()).unwrap();
+        let line = resume_command(&Mutex::new(engine), dir.path(), &kind, "ses_1").unwrap();
+        assert!(line.contains("OPENCODE_DB=/data/oc.db") && line.matches("OPENCODE_DB").count() == 1, "{line}");
+        assert!(line.contains(&other.display().to_string()) && !line.contains("sk-secret"), "{line}");
     }
 
     /// Updated while Duolo runs: the account the agent last ran as had its conversations with the default one's.
