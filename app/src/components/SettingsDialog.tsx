@@ -81,7 +81,7 @@ const KEYWORDS: Record<Tab, MessageKey[]> = {
     "update.agentCheck",
     "settings.agentVersions",
   ],
-  accounts: ["account.autoSwitch", "account.freshSession", "account.add", "usage.title"],
+  accounts: ["account.autoSwitch", "account.freshSession", "account.add", "account.others", "setup.signIn", "usage.title"],
   voice: ["settings.voiceOn", "settings.hotkey", "settings.voiceWords"],
   phone: ["phone.pair", "phone.paired", "phone.localhost", "phone.hidePreviews"],
   hosts: ["ssh.title", "ssh.intro", "ssh.ports", "host.viewLog", "settings.wsl"],
@@ -131,7 +131,7 @@ export function SettingsDialog({
   const accountPlugins = useAccountPlugins();
   const ref = useRef<HTMLDivElement>(null);
   const nav = useRef<HTMLElement>(null);
-  const hasAccounts = allPlugins().some((p) => p.accounts);
+  const hasAccounts = allPlugins().some((p) => p.accounts || p.hasAccount);
   // Groups, each under its own heading: the app, agents and their accounts, input and the phone, plugins and about.
   const groups: { title: MessageKey; items: { id: Tab; label: string; icon: typeof Mic }[] }[] = [
     {
@@ -282,7 +282,7 @@ export function SettingsDialog({
             {tab === "voice" && <Voice onError={onError} />}
             {tab === "phone" && <PhoneSettings onError={onError} />}
             {tab === "hosts" && <HostSettings onError={onError} />}
-            {tab === "accounts" && <AccountSettings key={accountPlugins.revision} onError={onError} />}
+            {tab === "accounts" && <AccountSettings key={accountPlugins.revision} env={env} onRefreshEnv={onRefreshEnv} onError={onError} />}
             {tab === "agents" && <AgentSettings env={env} onRefreshEnv={onRefreshEnv} onError={onError} />}
             {tab === "plugins" && <PluginSettings onError={onError} />}
           </div>

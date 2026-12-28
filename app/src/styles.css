@@ -1649,6 +1649,71 @@ body.is-resizing * {
 .account-reset {
   flex: none;
 }
+.account-row.is-dragged {
+  opacity: 0.5;
+}
+.account-row.is-before {
+  box-shadow: 0 -2px 0 var(--focus);
+}
+.account-row.is-after {
+  box-shadow: 0 2px 0 var(--focus);
+}
+.account-grip {
+  flex: none;
+  width: 16px;
+  margin-left: -6px;
+  cursor: grab;
+  touch-action: none;
+}
+/* What is saved for reading an account's usage, under its row. */
+.usage-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+}
+.account-row + .usage-keys {
+  border-top: 1px solid var(--line);
+}
+.usage-keys .settings-hint {
+  margin: 0;
+}
+.usage-keys-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px 12px;
+}
+.usage-key {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+.usage-key label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.usage-key .text-input,
+.usage-key select {
+  width: 100%;
+  box-sizing: border-box;
+}
+.usage-key-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.usage-keys-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+/* The provider's page, apart from what ends the window. */
+.setup-page {
+  margin-right: auto;
+}
 .account-reset.is-confirming {
   color: var(--orange);
   border-color: var(--orange);
@@ -1711,6 +1776,10 @@ body.is-resizing * {
   font-size: 10.5px;
   line-height: 15px;
 }
+.account-tag.is-paused {
+  border-color: var(--line-focus);
+  color: var(--muted);
+}
 .account-meta {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1747,6 +1816,47 @@ body.is-resizing * {
   white-space: nowrap;
   color: var(--dim);
   font-size: 11px;
+}
+/* The agents with one sign-in: a line with the account and its buttons, its quota windows below. */
+.account-other {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 8px 9px 12px;
+  font-size: 12.5px;
+}
+.account-other + .account-other {
+  border-top: 1px solid var(--line);
+}
+.account-other-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+.account-other-line .btn.small {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.account-other-line .spinning {
+  animation: spin 0.9s linear infinite;
+}
+.account-meta.is-signed-out {
+  color: var(--need-text);
+}
+.account-other-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 8px 12px;
+  padding-left: 24px;
+}
+.account-other-window {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 .account-signed-out {
   display: flex;

@@ -260,7 +260,8 @@ export interface ModelNote {
 export type AccountNote =
   | { kind: "waiting"; seq: number; agent: string; until: number | null }
   | { kind: "failed"; seq: number; agent: string; to: string }
-  | { kind: "switched"; seq: number; agent: string; from: string; to: string };
+  /** `apart`: in a new session, as the new account can't open the old one's conversations. Missing from an older host. */
+  | { kind: "switched"; seq: number; agent: string; from: string; to: string; apart?: boolean };
 
 /** 换账号时开的新会话：事件编号（关掉提示时按它记住）、原来会话的上下文和模型窗口（token）。 */
 export interface FreshSession {
@@ -835,7 +836,7 @@ export interface AppUpdate {
 }
 
 /** Installing or updating an agent, or signing in to its account; `fix` is another agent on this computer installing it. */
-export type SetupStep = "install" | "update" | "login" | "chatLogin" | "fix";
+export type SetupStep = "install" | "update" | "login" | "chatLogin" | "fix" | "limitReset";
 
 /** How a setup run ended (the `setup-exit` event). */
 export interface SetupExit {
@@ -859,6 +860,20 @@ export interface AgentAccount {
   email: string;
   signedIn: boolean | null;
   chosen: boolean;
+  /** The name the user gave it; empty for who is signed in. The three below are missing from an older host. */
+  name?: string;
+  /** Left out when switching automatically. */
+  paused?: boolean;
+  /** Its number when nobody is known to be signed in ("Account 2"), whatever its place in the list. */
+  number?: number;
+  /** The names of the values saved for reading its usage (`UsageKey.name`); the values stay in the credential store. */
+  usageKeys?: string[];
+}
+
+/** One value the user can save for reading an account's usage. A region is `global` or `china`. */
+export interface UsageKey {
+  name: string;
+  kind: "apiKey" | "cookie" | "group" | "workspace" | "region";
 }
 
 /** 任务现在用的账号的额度（左下角），和 `view.rs` 的 `UsageView` 一致。 */
@@ -869,6 +884,8 @@ export interface AccountUsage {
   account: string;
   /** 账号从哪里来，同 `AgentAccount.source`。 */
   source: string;
+  /** The name the user gave the account; missing from an older host. */
+  name?: string;
   /** 登录的邮箱，不知道时为空。 */
   email: string;
   /** 套餐（`Max 20x`、`Pro`…）。 */
@@ -1201,8 +1218,20 @@ export interface AgentPlugin {
   chat: boolean;
   /** It reviews with read-only tools; otherwise it is told not to change anything and checked afterwards. */
   reviewsReadOnly: boolean;
-  /** 能不能用多个账号。 */
+  /** It can be used with more than one account. */
   accounts: boolean;
+  /** When one of them runs out the next takes over by itself. Not said by a remote host of an older version, where all did. */
+  switchesAccounts?: boolean;
+  /** Settings → AI accounts has something to show or do about its account. A remote host of an older version says neither. */
+  hasAccount?: boolean;
+  /** What to type in it to sign in, when it has no command for that (`/login`). */
+  loginCommand?: string | null;
+  /** Its usage-limit resets are used in the agent itself, opened with this command (`/limit-reset`). */
+  resetCommand?: string | null;
+  /** The provider's page for using them. */
+  resetPage?: string | null;
+  /** What can be saved for reading its accounts' usage. Not said by a remote host of an older version. */
+  usageKeys?: UsageKey[];
   /** 在终端里能选的权限。 */
   permissions: Permission[];
   /** 聊天模式下能选的权限。 */
@@ -2273,7 +2302,20 @@ export const api = {
   agentModels: (agent: string, account: string | null, refresh: "never" | "stale" | "now", task?: number) =>
     onHostOf<AgentModels>(task, "agent_models", { agent, account, refresh }),
   chooseAccount: (agent: string, id: string, task?: number) => onHostOf<void>(task, "choose_account", { agent, id }),
+  /** Names an account; an empty name goes back to who is signed in. */
+  renameAccount: (agent: string, id: string, name: string) => invoke<void>("rename_account", { agent, id, name }),
+  pauseAccount: (agent: string, id: string, paused: boolean) => invoke<void>("pause_account", { agent, id, paused }),
+  /** Puts an agent's accounts in this order, which is also the one they are switched in. */
+  orderAccounts: (agent: string, ids: string[]) => invoke<void>("order_accounts", { agent, ids }),
+  /** One added in Duolo is deleted; another sign-in is only taken off the list (`restoreAccounts`). */
   removeAccount: (agent: string, id: string) => invoke<void>("remove_account", { agent, id }),
+  /** Saves values for reading an account's usage, by name; null deletes one. */
+  setUsageKeys: (agent: string, id: string, keys: Record<string, string | null>) => invoke<void>("set_usage_keys", { agent, id, keys }),
+  /** How many were taken off the list and can be brought back. */
+  removedAccounts: (agent: string) => invoke<number>("removed_accounts", { agent }),
+  restoreAccounts: (agent: string) => invoke<void>("restore_accounts", { agent }),
+  /** The user was in the agent to use a reset (`SetupStep` `limitReset`): what waits for the account goes on if so. */
+  limitResetUsed: (agent: string, id: string) => invoke<boolean>("limit_reset_used", { agent, id }),
   /** Spends one of the account's usage-limit resets (Codex's); what it did. */
   resetUsageLimit: (agent: string, id: string) =>
     invoke<"reset" | "nothingToReset" | "noCredit">("reset_usage_limit", { agent, id }),

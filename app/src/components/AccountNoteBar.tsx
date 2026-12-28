@@ -3,6 +3,7 @@ import { ArrowRightLeft, Hourglass, RotateCw, TriangleAlert, X } from "lucide-re
 
 import { useI18n } from "../i18n";
 import { api, type AgentAccount, type Task } from "../lib/api";
+import { accountLabel } from "./AccountPicker";
 import { pluginName } from "../lib/plugins";
 import { clock } from "../lib/usage";
 
@@ -52,8 +53,8 @@ export function AccountNoteBar({ task, onError }: { task: Task; onError(err: unk
   const name = (account: string) => {
     const at = accounts.findIndex((a) => a.id === account);
     const a = accounts[at];
-    if (a?.email) return a.email;
-    return account === "" ? t("account.default") : t("account.unnamed", { n: at < 0 ? "?" : at });
+    if (a) return accountLabel(t, a, at);
+    return account === "" ? t("account.default") : t("account.unnamed", { n: "?" });
   };
   const restart = () => {
     setBusy(true);
@@ -84,7 +85,7 @@ export function AccountNoteBar({ task, onError }: { task: Task; onError(err: unk
     // Went on with the same account after waiting: usage is back, nothing was switched.
     text = t("accountNote.lineBack");
   } else {
-    text = t("accountNote.switched", { agent: who, from: name(note.from), to: name(note.to) });
+    text = t(note.apart ? "accountNote.switchedApart" : "accountNote.switched", { agent: who, from: name(note.from), to: name(note.to) });
   }
 
   return (
