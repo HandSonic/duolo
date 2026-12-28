@@ -4,7 +4,7 @@ import { errorMessage, useT } from "../../i18n";
 import { composing, kbd, matches } from "../../lib/platform";
 import { PaneDivider, SqlEditor } from "../../ui";
 import type { DatabaseConnection, DatabaseProposal } from "./api";
-import { QUERY_LIMIT, type Report } from "./analysis";
+import { QUERY_LIMIT, version, type Report } from "./analysis";
 import type { Catalog } from "./catalog";
 import { ClientLibrary } from "./ClientLibrary";
 import { useDatabase } from "./context";
@@ -46,13 +46,16 @@ export function SqlView({ doc, update, connection, connections, catalog, active,
   const [asking, setAsking] = useState("");
   const [height, setHeight] = useState(0.38);
   const running = useRef<symbol | null>(null);
-  // The editor survives a change of connection or target. Its old run and prompts belong to the old target.
+  // Leaving a target discards reads, but a write may still be running when this tab returns.
+  const pendingWrites = useRef(new Map<string, symbol>());
+  const target = version(connection);
   useLayoutEffect(() => {
-    setBusy(false);
+    running.current = pendingWrites.current.get(target) ?? null;
+    setBusy(running.current !== null);
     setFailed(null);
     setAsking("");
     return () => { running.current = null; };
-  }, [connection.id, connection.generation]);
+  }, [target]);
   const names = useMemo(() => ({ tables: (term: string) => catalog.tables(term), columns: (table: { schema: string; table: string }) => catalog.columns(table), write: catalog.write }), [catalog]);
   const current = statementAt(catalog.driver.kind, sql, Math.min(selection[0], sql.length), Math.min(selection[1], sql.length));
   const statement = current;
@@ -80,6 +83,7 @@ export function SqlView({ doc, update, connection, connections, catalog, active,
     if (action === "query" && writes(statement)) return setAsking(statement);
     const request = Symbol();
     running.current = request;
+    if (action === "execute") pendingWrites.current.set(target, request);
     setBusy(true);
     setFailed(null);
     setAsking("");
@@ -93,6 +97,7 @@ export function SqlView({ doc, update, connection, connections, catalog, active,
     } catch (e) {
       if (running.current === request) setFailed({ sql: statement, error: errorMessage(t, e) });
     } finally {
+      if (pendingWrites.current.get(target) === request) pendingWrites.current.delete(target);
       if (running.current === request) {
         running.current = null;
         setBusy(false);

@@ -192,6 +192,15 @@ it("lists the project's connections first and keeps each one's SQL", async () =>
   }
 });
 
+async function switchConnection(w: Page, id: string) {
+  const select = w.box.querySelector<HTMLSelectElement>(".db-runbar select")!;
+  await act(async () => {
+    select.value = id;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  return select;
+}
+
 function pendingQuery() {
   let finish!: () => void;
   const result = new Promise((done) => { finish = () => done(answer(["name"], [["old"]])); });
@@ -208,17 +217,47 @@ it("ignores a late query after switching the SQL tab to another connection", asy
   try {
     await w.query("SELECT name FROM items");
     await run(w);
-    const select = w.box.querySelector<HTMLSelectElement>(".db-runbar select")!;
-    await act(async () => {
-      select.value = "b";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    const select = await switchConnection(w, "b");
     await run(w);
     await act(async () => first.finish());
     const calls = w.calls.filter(([name, args]) => name === "run" && (args.operation as DatabaseOperation).action === "query");
     expect(calls.map(([, args]) => args.id)).toEqual(["a", "b"]);
     expect(select.value).toBe("b");
     expect(w.box.querySelector(".db-grid tbody")?.textContent).toContain("new");
+  } finally {
+    await w.close();
+  }
+});
+
+it("keeps a pending write protected after returning to its connection", async () => {
+  const w = await open({ library: [entry("a", "A"), entry("b", "B")] });
+  try {
+    const sql = "UPDATE items SET count = count + 1";
+    await w.query(sql);
+    const editor = await w.editor();
+    const execute = () => act(async () => {
+      editor.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey: isMac, ctrlKey: !isMac, shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    const button = w.box.querySelector<HTMLButtonElement>(".db-runbar .primary")!;
+    await run(w);
+    const release = w.hold("run");
+    await w.click(w.box.querySelector<HTMLElement>(".db-message .primary")!);
+    expect(w.ran()).toEqual([{ action: "execute", sql }]);
+
+    await switchConnection(w, "b");
+    expect(button.disabled).toBe(false);
+    await run(w);
+    expect(w.box.querySelector(".db-message .primary")).not.toBeNull();
+    await switchConnection(w, "a");
+    expect(w.box.querySelector(".db-message .primary")).toBeNull();
+    await execute();
+    expect(w.ran()).toHaveLength(1);
+    expect(button.disabled).toBe(true);
+
+    await release();
+    expect(button.disabled).toBe(false);
+    await execute();
+    expect(w.ran()).toEqual([{ action: "execute", sql }, { action: "execute", sql }]);
   } finally {
     await w.close();
   }
