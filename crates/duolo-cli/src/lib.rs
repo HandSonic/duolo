@@ -674,16 +674,23 @@ fn localize_chrome(mut cmd: clap::Command) -> clap::Command {
     cmd
 }
 
-/// The account `--account` names among the writer's (`agent`, the default writer when None): `default`, its number
-/// as Settings → AI accounts shows it ("Account 2" is 2), or its email (each account's sign-in is read: a few seconds).
+/// The account `--account` names among the writer's (`agent`, the default writer when None): `default` (the one new
+/// tasks use), its number as Settings → AI accounts shows it ("Account 2" is 2), the name the user gave it, or its
+/// email (each account's sign-in is read: a few seconds).
 fn account_named(engine: &Engine, agent: Option<&AgentKind>, given: &str) -> Result<String> {
     let kind = agent.cloned().unwrap_or_else(|| engine.default_writer());
-    let accounts = engine.accounts_of(&kind)?;
+    let list = engine.account_reader(&kind)?.read();
+    let accounts = &list.accounts;
     let given = given.trim();
     let found = if given.eq_ignore_ascii_case("default") {
-        accounts.first().map(duolo_engine::Account::id)
+        Some(list.chosen(engine.chosen_account_id(&kind)))
     } else if let Ok(n) = given.parse::<usize>() {
-        accounts.get(n).map(duolo_engine::Account::id)
+        accounts.iter().map(duolo_engine::Account::id).find(|id| list.number(id) == n)
+    } else if let Some(named) = accounts.iter().find(|a| {
+        let name = engine.account_note(&kind, &a.id()).name;
+        !name.is_empty() && name.to_lowercase() == given.to_lowercase()
+    }) {
+        Some(named.id())
     } else {
         accounts
             .iter()
@@ -1704,7 +1711,7 @@ fn doctor(paths: &Paths) -> Result<()> {
     let engine = open_engine(paths.clone())?;
     let (config, agents) = (engine.config(), engine.available_agents());
     let voice = engine.voice_enabled();
-    let checks: Vec<_> = check_environment(config, &agents)
+    let checks: Vec<_> = check_environment(config, &agents, &engine.chosen_accounts().read())
         .into_iter()
         .filter(|c| voice || c.kind != duolo_engine::CheckKind::Voice)
         .collect();

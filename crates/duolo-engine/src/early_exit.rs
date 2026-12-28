@@ -46,9 +46,10 @@ impl Engine {
             args: &prefs.args,
             model: model.as_deref(),
         });
-        let env: Vec<(String, String)> =
-            launch.env.into_iter().chain(prefs.env).chain(self.account_vars(key)).collect();
-        Ok(duolo_core::process::shell_line(&env, &launch.program, &launch.args))
+        let account = self.account_vars(key, &prefs.env);
+        let env: Vec<(String, String)> = launch.env.into_iter().chain(prefs.env).chain(account).collect();
+        let args = [self.account_args(key), launch.args].concat();
+        Ok(duolo_core::process::shell_line(&env, &launch.program, &args))
     }
 
     /// Opens a shell in the task with the agent's command typed in, not run: the user presses Enter to see what

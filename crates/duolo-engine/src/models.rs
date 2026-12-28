@@ -178,7 +178,8 @@ impl ModelTarget {
         let (models, source, terminal) = if let Some(command) = self.plugin.model_list() {
             let mut env = command.env.clone();
             env.extend(self.env.iter().cloned());
-            let command = OneShot { env, env_remove: self.env_remove.clone(), ..command };
+            let mut command = OneShot { env, env_remove: self.env_remove.clone(), ..command };
+            command.argv.splice(1..1, self.plugin.account_args(&self.account));
             let run = Prompted::new_in(&command, None, Some(&dir)).context("cannot run the model list")?;
             let run = match self.plugin.model_list_input() {
                 Some(input) => run.with_stdin(format!("{input}\n")),
@@ -194,7 +195,7 @@ impl ModelTarget {
                 protocol,
                 acp_model_list: self.plugin.acp_model_list().map(String::from),
                 program: launch.program,
-                args: launch.args,
+                args: [self.plugin.account_args(&self.account), launch.args].concat(),
                 env: launch.env.into_iter().chain(self.env.iter().cloned()).collect(),
                 env_remove: self.env_remove.clone(),
                 cwd: dir,
@@ -386,7 +387,8 @@ impl Engine {
             None => self.chosen_account(kind),
         };
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
-        let env = settings.env_for(&kind.0).into_iter().chain(plugin.account_vars(&account)).collect();
+        let mut env = settings.env_for(&kind.0);
+        env.extend(plugin.account_vars_over(&account, &env));
         let version = plugin.version();
         let args = settings.args_for(&kind.0);
         Ok(ModelTarget {
@@ -646,7 +648,7 @@ mod tests {
         catalog.models[0].efforts = vec!["medium".into(), "high".into()];
         catalog.models[1].efforts = vec!["low".into()];
         engine.models.put(&kind, "", catalog);
-        let args = |engine: &Engine| engine.session_spec(key, false, None).unwrap().0.args;
+        let args = |engine: &Engine| engine.session_spec(key, false, None, None).unwrap().0.args;
 
         let typed = crate::TaskOptions { model: Some("--help".into()), ..opts.clone() };
         let invalid = engine.create_task_with(&project, "y", &typed).unwrap_err();
@@ -746,7 +748,7 @@ mod tests {
         let chosen = engine.state().task(task).unwrap().model.clone();
         assert_eq!(chosen, Some(TaskModel { agent: claude.clone(), id: "opus".into(), effort: None, since: 0 }));
         let model_arg = |engine: &Engine| {
-            let (spec, _) = engine.session_spec(key, true, None).unwrap();
+            let (spec, _) = engine.session_spec(key, true, None, None).unwrap();
             spec.args.windows(2).find(|w| w[0] == "--model").map(|w| w[1].clone())
         };
         // No list: given as it is, the agent tells.

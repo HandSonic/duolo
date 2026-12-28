@@ -1198,6 +1198,12 @@ pub fn find_writer(engine: &Mutex<Engine>, task: TaskId) {
     }
 }
 
+/// [`find_writer`] for one agent, before what was read of its account's usage has it started again
+/// ([`Engine::limit_checked`], [`Engine::end_quota_wait`]).
+pub fn find_to_restart(engine: &Mutex<Engine>, key: AgentKey) {
+    find_programs(engine, key, true);
+}
+
 fn find_programs(engine: &Mutex<Engine>, key: AgentKey, either: bool) {
     let programs = lock(engine).programs_of(key, either);
     programs.iter().for_each(duolo_core::process::find_before_start);
@@ -1365,6 +1371,43 @@ mod tests {
             assert!(lock(&engine).state().task(task).unwrap().agents.iter().all(|a| a.launched));
         };
         assert_eq!(slow_calls_held(unattended), 0, "with a setup command");
+        let stop = lock(&engine).take_shutdown();
+        stop();
+    }
+
+    /// A turn failed and the usage read for it says the account ran out: the agent goes on with the next one.
+    #[test]
+    fn switching_accounts_after_a_usage_check_runs_nothing_slow_under_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let agent = home.join("agents/idle");
+        std::fs::create_dir_all(&agent).unwrap();
+        // One for each try of `slow_calls_held`.
+        (1..=5).for_each(|n| std::fs::create_dir_all(home.join(format!("accounts/idle/{n}"))).unwrap());
+        let manifest = "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = \"cat\"\n[start]\nprompt = \"paste\"\n\
+            [account]\nlogin_args = [\"login\"]\nhome_env = \"IDLE_HOME\"\nhome = \"~/.idle\"\nusage = \"idle\"\nchecks_usage = true\n";
+        std::fs::write(agent.join("agent.toml"), manifest).unwrap();
+        let folder = dir.path().join("project");
+        repo_at(&folder);
+        let mut engine = Engine::open(Paths::at(&home)).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let project = engine.add_project(&folder).unwrap();
+        let engine = Mutex::new(engine);
+        let kind = AgentKind("idle".into());
+        let opts = TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = create_task(&engine, &project, "Export orders", &opts).unwrap();
+        let key = lock(&engine).writer_key(task).unwrap();
+        start_agent(&engine, key).unwrap();
+        let switch = || {
+            let before = lock(&engine).chosen_account_id(&kind);
+            lock(&engine).turn_failed(key, "model".into());
+            let check = lock(&engine).limit_checks().remove(0);
+            find_to_restart(&engine, key);
+            lock(&engine).limit_checked(&check, Some(None));
+            let mut engine = lock(&engine);
+            assert!(engine.is_running(key) && engine.chosen_account_id(&kind) != before);
+        };
+        assert_eq!(slow_calls_held(switch), 0);
         let stop = lock(&engine).take_shutdown();
         stop();
     }

@@ -313,8 +313,9 @@ pub enum AccountNoteView {
     Waiting { seq: u64, agent: String, until: Option<u64> },
     #[serde(rename_all = "camelCase")]
     Failed { seq: u64, agent: String, to: String },
+    /// `apart`: in a new session, as the new account can't open the old one's conversations.
     #[serde(rename_all = "camelCase")]
-    Switched { seq: u64, agent: String, from: String, to: String },
+    Switched { seq: u64, agent: String, from: String, to: String, apart: bool },
 }
 
 /// 换账号时开的新会话：事件编号（关掉提示时按它记住）、原来会话的上下文和模型窗口（token）。
@@ -985,8 +986,20 @@ pub struct PluginView {
     /// It reviews with read-only tools (`Engine::reviews_read_only`); otherwise it is told not to change anything and
     /// checked afterwards.
     pub reviews_read_only: bool,
-    /// 能不能用多个账号。
+    /// It can be used with more than one account.
     pub accounts: bool,
+    /// When one of them runs out it says so, and the next takes over by itself (`Plugin::reports_limits`).
+    pub switches_accounts: bool,
+    /// Settings → AI accounts has something to show or do about its account (`Plugin::has_account`).
+    pub has_account: bool,
+    /// What to type in it to sign in, when it has no command for that (`Plugin::login_command`).
+    pub login_command: Option<String>,
+    /// Its usage-limit resets are used in the agent itself, opened with this command (`Plugin::reset_command`).
+    pub reset_command: Option<String>,
+    /// The provider's page for using them.
+    pub reset_page: Option<String>,
+    /// What the user can save for reading its accounts' usage (`Plugin::usage_keys`).
+    pub usage_keys: Vec<UsageKeyView>,
     /// 在终端里能选的权限。
     pub permissions: Vec<Permission>,
     /// 聊天模式下能选的权限。
@@ -1004,6 +1017,15 @@ pub struct PluginView {
     pub command_tools: Vec<String>,
 }
 
+/// One value the user can save for reading an account's usage.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageKeyView {
+    pub name: String,
+    /// `apiKey`, `cookie`, `group`, `workspace` or `region` (`global` / `china`).
+    pub kind: &'static str,
+}
+
 impl PluginView {
     /// `custom_review`: a `review_command` in config.toml reviews in every agent's place ([`Engine::custom_review`]).
     /// Without the engine, so its lock isn't held for all of them.
@@ -1019,6 +1041,16 @@ impl PluginView {
             chat: plugin.chat().is_some(),
             reviews_read_only: !custom_review && plugin.reviews_read_only(),
             accounts: plugin.account_env().is_some(),
+            switches_accounts: plugin.account_env().is_some() && plugin.reports_limits(),
+            has_account: plugin.has_account(),
+            login_command: plugin.login_command().map(Into::into),
+            reset_command: plugin.reset_command().map(Into::into),
+            reset_page: plugin.reset_page().map(Into::into),
+            usage_keys: plugin
+                .usage_keys()
+                .iter()
+                .map(|key| UsageKeyView { name: key.env.clone(), kind: key.kind.as_str() })
+                .collect(),
             permissions: plugin.permissions(),
             chat_permissions: duolo_engine::chat_permissions(plugin),
             custom: plugin.is_custom(),
@@ -1637,7 +1669,7 @@ fn account_note(
     if engine.started_account(key).is_some_and(|now| now != to) {
         return None;
     }
-    Some(AccountNoteView::Switched { seq: switched.seq, agent: kind.0, from, to })
+    Some(AccountNoteView::Switched { seq: switched.seq, agent: kind.0, from, to, apart: switched.apart })
 }
 
 /// `base` is the task's base now: a round that compared with another names it in `stale_base`.
@@ -1702,11 +1734,29 @@ pub struct AccountView {
     pub signed_in: Option<bool>,
     /// 是不是现在选的。
     pub chosen: bool,
+    /// The name the user gave it; empty for who is signed in.
+    pub name: String,
+    /// The user left it out of switching automatically.
+    pub paused: bool,
+    /// Its number for one nobody is known to be signed in to ("Account 2"): the order it was added in, whatever order
+    /// the accounts are in now.
+    pub number: usize,
+    /// The names of the values saved for reading its usage ([`UsageKeyView::name`]); never the values.
+    pub usage_keys: Vec<String>,
 }
 
 impl AccountView {
-    pub fn new(account: &duolo_engine::Account, status: duolo_engine::AccountStatus, chosen: &str) -> Self {
+    pub fn new(
+        account: &duolo_engine::Account,
+        status: duolo_engine::AccountStatus,
+        chosen: &str,
+        (number, note): (usize, duolo_core::settings::AccountNote),
+    ) -> Self {
         Self {
+            name: note.name,
+            paused: note.paused,
+            number,
+            usage_keys: note.usage_keys,
             id: account.id(),
             source: account_source(account),
             email: status.email.unwrap_or_default(),
@@ -1726,6 +1776,8 @@ pub struct UsageView {
     pub account: String,
     /// 账号从哪里来（同 [`AccountView::source`]）。
     pub source: String,
+    /// The name the user gave the account (as [`AccountView::name`]).
+    pub name: String,
     /// 登录的邮箱，不知道时为空。
     pub email: String,
     /// 套餐（`Max 20x`、`Pro`…），不知道时为 null。
@@ -1803,6 +1855,7 @@ impl UsageView {
             agent: usage.agent.0,
             account: usage.account.id(),
             source: account_source(&usage.account),
+            name: usage.name,
             email: usage.email.unwrap_or_default(),
             plan: usage.plan,
             renews_at: usage.renews_at,

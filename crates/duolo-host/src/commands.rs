@@ -358,12 +358,12 @@ host_commands! {
 
     /// Whether each agent on this host is installed, signed in and new enough (runs their `--version` at once).
     fn agent_checks(host) -> Vec<view::CheckView> {
-        let (config, agents) = {
+        let (config, agents, accounts) = {
             let engine = host.engine();
-            (engine.config().clone(), engine.available_agents())
+            (engine.config().clone(), engine.available_agents(), engine.chosen_accounts())
         };
         crate::agent_path::refresh_quick();
-        let checks = duolo_engine::check_environment(&config, &agents);
+        let checks = duolo_engine::check_environment(&config, &agents, &accounts.read());
         Ok(checks.into_iter().filter(|c| c.kind == duolo_engine::CheckKind::Agent).map(Into::into).collect())
     }
 
@@ -407,9 +407,45 @@ host_commands! {
         Ok(crate::accounts::reset_usage_limit(host, &AgentKind(agent), &id, false)?.to_string())
     }
 
-    /// Removes an account added in Duolo.
+    /// Names an account; an empty name goes back to who is signed in.
+    fn rename_account(host, agent: String, id: String, name: String) -> () {
+        host.engine().rename_account(&AgentKind(agent), &id, &name)
+    }
+
+    /// Leaves an account out when switching automatically, or no longer.
+    fn pause_account(host, agent: String, id: String, paused: bool) -> () {
+        host.engine().pause_account(&AgentKind(agent), &id, paused)
+    }
+
+    /// Puts an agent's accounts in this order, which is also the one they are switched in.
+    fn order_accounts(host, agent: String, ids: Vec<String>) -> () {
+        host.engine().order_accounts(&AgentKind(agent), ids)
+    }
+
+    /// How many of an agent's accounts were taken off the list and can be brought back.
+    fn removed_accounts(host, agent: String) -> usize {
+        let reader = host.engine().account_reader(&AgentKind(agent))?;
+        Ok(reader.removed_count())
+    }
+
+    /// Lists the accounts taken off the list again.
+    fn restore_accounts(host, agent: String) -> () {
+        host.engine().restore_accounts(&AgentKind(agent))
+    }
+
+    /// A usage-limit reset may have been used in the agent itself: what waits for the account goes on if so.
+    fn limit_reset_used(host, agent: String, id: String) -> bool {
+        crate::accounts::limit_reset_used(host, &AgentKind(agent), &id)
+    }
+
+    /// Removes an account, preserving private sessions and leaving external sign-ins in place.
     fn remove_account(host, agent: String, id: String) -> () {
-        host.engine().remove_account(&AgentKind(agent), &id)
+        crate::accounts::remove_account(host, &AgentKind(agent), &id)
+    }
+
+    /// Saves values for reading an account's usage in the system's credential store; one without a value is deleted.
+    fn set_usage_keys(host, agent: String, id: String, keys: std::collections::BTreeMap<String, Option<String>>) -> () {
+        crate::accounts::set_usage_keys(host, &AgentKind(agent), &id, keys)
     }
 
     /// The quota of the writer's account. Explicit refreshes bypass the cache and join any pending fetch.
@@ -432,7 +468,8 @@ host_commands! {
 
     /// Every account of an agent with its quota, in the order of `agent_accounts`.
     fn agent_usage(host, agent: String, force: Option<bool>) -> Vec<view::UsageView> {
-        let targets = host.engine().usage_targets(&AgentKind(agent));
+        let reader = host.engine().account_reader(&AgentKind(agent))?;
+        let targets = reader.usage_targets(&reader.read());
         Ok(host.usage.all(&targets, force == Some(true)).into_iter().map(view::UsageView::new).collect())
     }
 

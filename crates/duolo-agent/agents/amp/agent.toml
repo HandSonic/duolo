@@ -15,6 +15,10 @@ default = "curl -fsSL https://ampcode.com/install.sh | bash"
 # AMP_HOME moves it.
 bin_dirs = ["{AMP_HOME}/bin", "~/.amp/bin"]
 
+[account]
+# From its command list; not yet run here.
+login_args = ["login"]
+
 [start]
 prompt = "paste"
 

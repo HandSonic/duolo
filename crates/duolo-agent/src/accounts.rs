@@ -66,20 +66,50 @@ pub(crate) fn own(root: &Path) -> Vec<Account> {
     dirs.into_iter().map(|dir| Account { dir: Some(dir), source: AccountSource::Duolo }).collect()
 }
 
-/// 准备新账号的文件夹：`share` 里的（对话记录等）链接到默认文件夹 `home` 里的同名文件，换了账号还能接着以前的对话。
-/// 默认文件夹里还没有的不链接（它会在新账号的文件夹里自己建）。Windows 上建链接要额外的权限，不链接。
+/// Prepares a new account's folder: what `share` names (conversations and so on) links to the same in the default
+/// folder `home`. A trailing slash declares a directory to create before the first session. Other missing paths
+/// are left alone. Not on Windows, where links need a permission of their own.
 pub(crate) fn prepare(dir: &Path, home: &Path, share: &[String]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     for name in share {
-        let (target, link) = (home.join(name), dir.join(name));
-        if target.exists() && std::fs::symlink_metadata(&link).is_err() {
-            std::os::unix::fs::symlink(&target, &link)?;
-        }
+        share_path(dir, home, name)?;
     }
     #[cfg(not(unix))]
     let _ = (home, share);
     Ok(())
+}
+
+/// Add a missing link without changing an existing link or a directory the account has started using privately.
+#[cfg(unix)]
+pub(crate) fn share_path(dir: &Path, home: &Path, name: &str) -> std::io::Result<()> {
+    let path = name.trim_end_matches('/');
+    let (target, link) = (home.join(path), dir.join(path));
+    if link.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    if name.ends_with('/') {
+        std::fs::create_dir_all(&target)?;
+    } else if !target.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = link.parent().filter(|p| *p != dir) {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// The folder holds something of `share` itself, rather than a link to the default account's: it wasn't there to link to
+/// when the account was added, or links aren't made here. An empty folder is nothing.
+pub(crate) fn keeps_private(dir: &Path, share: &[String]) -> bool {
+    share.iter().any(|name| {
+        let path = dir.join(name.trim_end_matches('/'));
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => std::fs::read_dir(&path).map_or(true, |mut entries| entries.next().is_some()),
+            Ok(meta) => !meta.is_symlink(),
+            Err(_) => false,
+        }
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -109,11 +139,20 @@ mod tests {
         let home = root.join("home");
         std::fs::create_dir_all(home.join("projects")).unwrap();
         let dir = root.join("own/1");
-        prepare(&dir, &home, &["projects".into(), "missing".into()]).unwrap();
+        std::fs::create_dir_all(home.join("app/chats")).unwrap();
+        prepare(&dir, &home, &["projects".into(), "missing".into(), "app/chats".into()]).unwrap();
+        assert_eq!(std::fs::read_link(dir.join("app/chats")).unwrap(), home.join("app/chats"));
+        assert!(!dir.join("app").is_symlink(), "only what is shared in it");
         assert_eq!(std::fs::read_link(dir.join("projects")).unwrap(), home.join("projects"));
         assert!(!dir.join("missing").exists());
         // 再准备一次不出错。
         prepare(&dir, &home, &["projects".into()]).unwrap();
+        let share = ["projects".to_string(), "missing/".into(), "notes.md".into()];
+        std::fs::create_dir(dir.join("missing")).unwrap();
+        assert!(!keeps_private(&dir, &share), "links, an empty folder and nothing");
+        std::fs::write(dir.join("missing/session"), "x").unwrap();
+        assert!(keeps_private(&dir, &share));
+        assert!(keeps_private(&dir, &["missing/session".into()]));
         assert_eq!(own(&root.join("own")), [Account { dir: Some(dir), source: AccountSource::Duolo }]);
     }
 }

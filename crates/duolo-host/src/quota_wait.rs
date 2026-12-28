@@ -1,8 +1,9 @@
 //! Agents waiting out a usage limit (`duolo_engine::QuotaWait`) go on once their accounts' usage is back
-//! (docs/design/task-accounts.md). Usage is read here, outside the engine's lock: a read may take seconds.
+//! (docs/design/task-accounts.md), and a failed turn that doesn't say why has its account's usage read, to tell whether
+//! it ran out ([`check_failures`]). Usage is read here, outside the engine's lock: a read may take seconds.
 
-use duolo_engine::usage::AccountUsage;
-use duolo_engine::{Account, QuotaWait};
+use duolo_engine::usage::{AccountUsage, UsageTarget};
+use duolo_engine::{Account, LimitCheck, QuotaWait};
 
 use crate::HostState;
 
@@ -59,6 +60,37 @@ pub(crate) fn step(wait: &QuotaWait, reads: &[(Account, Option<AccountUsage>)], 
     Step::Wait { until }
 }
 
+/// Only the windows that count for turns on `model`; all of them when it isn't known.
+fn for_model(mut usage: AccountUsage, target: &UsageTarget, model: &str) -> AccountUsage {
+    usage.windows.retain(|w| target.limits(w, model));
+    usage
+}
+
+/// What `usage`, read after a turn failed, says: when it is back if it ran out, None if it didn't or can't be read (an
+/// older reading says nothing of this turn).
+fn ran_out(usage: &AccountUsage) -> Option<Option<u64>> {
+    let full = usage.windows.iter().any(|w| w.percent >= 100.0);
+    (usage.problem.is_none() && full).then(|| back_at(usage))
+}
+
+/// Reads the usage of the accounts whose turns failed without saying why, and has those that ran out switched or
+/// wait. Called from the automation loop.
+pub fn check_failures(host: &HostState) {
+    let checks: Vec<(LimitCheck, Option<UsageTarget>)> = {
+        let engine = host.engine();
+        let target = |check: &LimitCheck| engine.account_usage_target(&check.kind, check.account.clone());
+        engine.limit_checks().into_iter().map(|check| (check.clone(), target(&check))).collect()
+    };
+    for (check, target) in checks {
+        let read = target.map(|target| for_model(host.usage.force(&target), &target, &check.model));
+        let ran_out = read.as_ref().and_then(ran_out);
+        if ran_out.is_some() {
+            duolo_engine::ops::find_to_restart(&host.engine, check.key);
+        }
+        host.engine().limit_checked(&check, ran_out);
+    }
+}
+
 /// Checks every waiting agent against its accounts' usage. Called from the automation loop.
 pub fn resume_due(host: &HostState) {
     let waits = host.engine().quota_waits();
@@ -73,10 +105,17 @@ pub fn resume_due(host: &HostState) {
             };
             let read: Vec<_> = targets.iter().filter_map(|(_, target)| target.clone()).collect();
             let mut usages = host.usage.all(&read, false).into_iter();
-            targets.into_iter().map(|(account, target)| (account, target.and_then(|_| usages.next()))).collect()
+            let mut next = |target: UsageTarget| Some(for_model(usages.next()?, &target, &wait.model));
+            targets.into_iter().map(|(account, target)| (account, target.and_then(&mut next))).collect()
         };
         let next = step(&wait, &reads, duolo_core::text::now_secs());
+        if matches!(next, Step::GoOn(_)) {
+            duolo_engine::ops::find_to_restart(&host.engine, wait.key);
+        }
         let mut engine = host.engine();
+        if !engine.quota_wait_current(&wait) {
+            continue;
+        }
         for (account, usage) in &reads {
             if let Some(back) = usage.as_ref().and_then(back_at) {
                 engine.note_exhausted_until(&wait.kind, &account.id(), back);
@@ -107,8 +146,11 @@ mod tests {
             kind: AgentKind("claude".into()),
             seq: 3,
             since: 1_000,
+            used: "a".into(),
             until: None,
             accounts: vec![account("a"), account("b")],
+            any: true,
+            model: String::new(),
             tries,
             now: false,
         }
@@ -118,6 +160,7 @@ mod tests {
         Some(AccountUsage {
             agent: AgentKind("claude".into()),
             account: of.clone(),
+            name: String::new(),
             email: None,
             plan: None,
             renews_at: None,
@@ -157,6 +200,18 @@ mod tests {
         let old = vec![(a.clone(), usage(&a, 900, &[(20.0, None)]))];
         assert_eq!(step(&wait(0), &old, 1_000 + 3_599), Step::Wait { until: None });
         assert_eq!(step(&wait(0), &old, 1_000 + 3_600), Step::GoOn(None));
+    }
+
+    #[test]
+    fn a_failed_turn_ran_out_only_with_a_window_at_its_limit_just_read() {
+        let a = account("a");
+        let read = |windows: &[(f64, Option<u64>)]| usage(&a, 1_100, windows).unwrap();
+        assert_eq!(ran_out(&read(&[(99.0, Some(9_000))])), None, "failed on something else");
+        assert_eq!(ran_out(&read(&[(100.0, Some(9_000)), (40.0, None)])), Some(Some(9_000)));
+        assert_eq!(ran_out(&read(&[(100.0, None)])), Some(None));
+        let old =
+            AccountUsage { problem: Some(duolo_engine::usage::UsageProblem::Failed), ..read(&[(100.0, Some(9_000))]) };
+        assert_eq!(ran_out(&old), None);
     }
 
     #[test]

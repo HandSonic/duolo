@@ -4,7 +4,6 @@
 # Reviews in the background with `agy --print` (its documented headless mode), only when the user picks it as the
 # reviewer; see [review]. No quick jobs ([quick]): those would run on the user's quota without them asking.
 # In the terminal it reviews in read-only plan mode (review_args).
-# No accounts either: `agy` has one sign-in per computer (in the system keychain), so another folder is no other account.
 schema = 1
 id = "antigravity"
 name = "Antigravity"
@@ -20,7 +19,30 @@ bin_dirs = ["~/.local/bin", "{LOCALAPPDATA}/agy/bin"]
 update_args = ["update"]
 
 [account]
+# `--status` exits with 0 when signed in, else 1. Both came with 1.5.28 (its changelog; checked on 1.6.3).
+status_args = ["login", "--status"]
+login_args = ["login"]
+login_since = "1.5.28"
 usage = "antigravity"
+# A failed turn only comes with words for the user, so its usage is read to tell whether that ran out.
+checks_usage = true
+# Several accounts. The default one's sign-in is in the system keychain, one per computer; another account has a folder
+# of its own, given with `--gemini_dir` before any subcommand, and its sign-in in a file there. Checked on 1.6.3: with
+# both, `login --status`, `usage`, `models`, `conversations list`, `server status` and `acp` all use that folder and
+# leave the keychain alone. GEMINI_HOME alone doesn't move the sign-in; it is where Duolo reads its data.
+# Orca signs its separate profiles in the same way (src/main/antigravity/profiles/).
+home_env = "GEMINI_HOME"
+home = "~/.gemini"
+home_args = ["--gemini_dir", "{home}"]
+home_vars = { AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1" }
+# Its conversations are listed the same through these links (checked on 1.6.3). Not the token files, `daemon`,
+# `presence`, `cache` and `log`: each account's own.
+share = [
+  "config", "GEMINI.md", "AGENTS.md", "skills",
+  "antigravity-cli/conversations/", "antigravity-cli/conversation_summaries.db", "antigravity-cli/brain/",
+  "antigravity-cli/implicit/", "antigravity-cli/annotations/", "antigravity-cli/history.jsonl",
+  "antigravity-cli/media_cas", "antigravity-cli/settings.json",
+]
 # Its desktop app uses the same account: with it installed and this CLI not, Duolo offers to install the CLI.
 apps = [
   { name = "Antigravity", macos = ["/Applications/Antigravity.app", "~/Applications/Antigravity.app"], windows = ["{LOCALAPPDATA}/Programs/Antigravity/Antigravity.exe"] },
@@ -88,12 +110,16 @@ scope = "worktree"
 # antigravity format. Checked live on 1.6.0 (HOME pointed elsewhere): it loads them from there and not from under
 # GEMINI_HOME, and SessionStart comes with `conversationId` and `rootConversationId`. SessionStart gives the
 # conversation id (not a subagent's), from 1.6.0, the first version seen with it (Orca doesn't use it). PreToolUse
-# only for `ask_permission`, its tool asking the user's leave (as Orca reads it; not yet seen live). No Stop: its
-# errors have no kind to act on, and it has one account. Its questions (ask_question) are answered from the screen.
+# only for `ask_permission`, its tool asking the user's leave (as Orca reads it; not yet seen live). Stop says that a
+# turn ended on an error (`terminationReason`, seen live on 1.6.3, in the terminal and over ACP): then its usage is read,
+# see `checks_usage`. Its questions (ask_question) are answered from the screen.
 [hooks]
 format = "antigravity"
 file = ".gemini/config/hooks.json"
-events = { SessionStart = "1.6.0", PreToolUse = "1.5.16" }
+# With `--gemini_dir` it reads them there instead, and runs them (seen live on 1.6.3). The same file where `config` is
+# linked; on its own where it isn't (Windows).
+account_file = "config/hooks.json"
+events = { SessionStart = "1.6.0", PreToolUse = "1.5.16", Stop = "1.6.0" }
 matchers = { PreToolUse = "^ask_permission$" }
 
 [screen]
@@ -109,6 +135,8 @@ choosing = []
 # loading and resuming a session, as Orca and T3 Code send it.
 instructions_meta = '{"antigravity":{"systemPrompt":{"append":{instructions_json}}}}'
 protocol = "acp"
+# Over ACP a failed turn ends like any other, with a message.
+hooks = true
 # Its entry in the ACP Registry, which Settings then doesn't offer again.
 registry = "antigravity-acp"
 args = ["acp"]

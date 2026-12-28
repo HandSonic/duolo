@@ -171,10 +171,15 @@ impl Engine {
     /// Continuing an earlier conversation (from the terminal, or after a restart), chat mode picks up only that
     /// one: when it cannot, the chat stops with that reason instead of starting over in a new session and sending
     /// the task again. The conversation is still there for the terminal, which resumes it by its id.
-    pub(crate) fn spawn_chat(&mut self, key: AgentKey, fresh: bool) -> Result<()> {
-        self.use_account(key);
+    pub(crate) fn spawn_chat(
+        &mut self,
+        key: AgentKey,
+        fresh: bool,
+        change: &crate::accounts::SessionChange,
+    ) -> Result<()> {
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
-        let agent = task.agent(key.agent).context("agent not found")?.clone();
+        let mut agent = task.agent(key.agent).context("agent not found")?.clone();
+        change.apply(&mut agent);
         let plugin = self.agents.get(&agent.kind)?;
         let mut launch = plugin.chat().ok_or(UserError::ChatUnsupported)?;
         let text = self.instructions(task.id).filter(|_| agent.role == AgentRole::Writer);
@@ -183,17 +188,23 @@ impl Engine {
         let brief = self.prepare_bot_instructions(key, plugin, true, text.as_deref(), !instructions.is_empty())?;
         let rebrief = Self::with_bot_brief(brief, None);
         launch.args.extend(instructions);
+        launch.args.splice(0..0, self.account_args(key));
         let protocol = Protocol::from_name(&launch.protocol).ok_or(UserError::ChatUnsupported)?;
         if protocol != Protocol::Acp {
             launch.args.extend(self.tool_args(key, plugin));
         }
         let prefs = self.launch_prefs(key);
+        let account = self.account_vars(key, &prefs.env);
+        let hooks = if plugin.chat_hooks() { self.prepare_hooks(key, plugin) } else { None };
         let env: Vec<_> = [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
             .into_iter()
             .chain(self.cli_path_var())
+            .chain(
+                hooks.map(|_| (duolo_core::hook::HOOK_DIR_ENV.to_string(), self.hook_dir(key).display().to_string())),
+            )
             .chain(launch.env)
             .chain(prefs.env)
-            .chain(self.account_vars(key))
+            .chain(account)
             .collect();
         // The first message, sent only in a new session.
         let prompt = agent.prompt.clone().or_else(|| Self::has_request(task).then(|| task.prompt.clone()));
@@ -242,6 +253,7 @@ impl Engine {
             model,
             effort,
             connection_errors: plugin.chat_connection_errors().to_vec(),
+            limit_messages: plugin.chat_limit_messages().to_vec(),
             // Tests look at what happens meanwhile.
             continue_after: if cfg!(test) {
                 vec![std::time::Duration::from_secs(60)]
@@ -305,12 +317,16 @@ impl Engine {
         }
         // A new session: it is the agent's once the chat has made it (see `chat_session`), so a first start that fails
         // is started over, not resumed.
-        if !resumed && (agent.launched || agent.session.is_some() || agent.resume_note.is_some()) {
+        let clear = !resumed && (agent.launched || agent.session.is_some() || agent.resume_note.is_some());
+        if clear || change.account.is_some() || change.leave {
             self.update(|state| {
                 if let Some(agent) = state.task_mut(key.task).and_then(|t| t.agent_mut(key.agent)) {
-                    agent.launched = false;
-                    agent.session = None;
-                    agent.resume_note = None;
+                    change.apply(agent);
+                    if clear {
+                        agent.launched = false;
+                        agent.session = None;
+                        agent.resume_note = None;
+                    }
                 }
                 Ok(())
             })?;
@@ -1564,6 +1580,69 @@ submit_delay_ms = 400
         }
         assert!(sent(&engine).is_none(), "the handshake failed: the first message did not go");
         engine.shutdown();
+    }
+
+    /// An agent whose protocol doesn't say that usage ran out says so with its hooks, which are read in chat mode as well
+    /// (`[chat].hooks`): only that, the conversation comes over the protocol.
+    #[test]
+    fn a_hook_says_in_chat_mode_that_usage_ran_out() {
+        let more = "hooks = true\n[account]\nlimit_errors = [\"rate_limit\"]\n\
+                    [hooks]\nformat = \"claude\"\nargs = [\"--settings\", \"{settings}\"]\n\
+                    events = { StopFailure = \"1.0.0\", SessionStart = \"1.0.0\" }\n";
+        let (dir, mut engine, project) = engine_with_protocol("permission.txt", "acp", more);
+        engine.set_hook_program(dir.path().join("hook"));
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        duolo_core::process::remember(&exe, &["--version".to_string()], "1.0.0");
+        engine.set_auto_switch_account(false).unwrap();
+        let opts = crate::TaskOptions {
+            writer: Some(AgentKind("fake".into())),
+            surface: Some(Surface::Chat),
+            ..Default::default()
+        };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        assert!(engine.chats.contains_key(&key));
+        assert!(engine.launch_env[&key].iter().any(|(name, _)| name == duolo_core::hook::HOOK_DIR_ENV));
+        let events = [
+            r#"{"hook_event_name":"SessionStart","session_id":"not-this-one"}"#,
+            r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#,
+        ];
+        for (n, event) in events.iter().enumerate() {
+            std::fs::write(engine.hook_dir(key).join(format!("{n}.json")), event).unwrap();
+        }
+        engine.poll_events();
+        assert!(engine.quota_wait(task).is_some());
+        let session = engine.state().task(task).unwrap().agent(key.agent).unwrap().session.clone();
+        assert_ne!(session.as_deref(), Some("not-this-one"));
+        engine.shutdown();
+    }
+
+    /// Devin's error has no kind of its own: the words in it say that usage ran out. The same words from the model are
+    /// just what it writes.
+    #[test]
+    fn a_refused_message_says_that_usage_ran_out_and_the_models_words_do_not() {
+        let more = "limit_messages = [\"usage quota has been exhausted\"]\n";
+        let (_dir, mut engine, project) = engine_with_protocol("usage-ran-out.txt", "acp", more);
+        engine.set_auto_switch_account(false).unwrap();
+        let opts = crate::TaskOptions {
+            writer: Some(AgentKind("fake".into())),
+            surface: Some(Surface::Chat),
+            ..Default::default()
+        };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        let engine = Mutex::new(engine);
+        wait_for(&engine, "the first turn", |all| {
+            message(all, Speaker::Agent, "Your weekly usage quota has been exhausted, says the test.")
+        });
+        assert!(engine.lock().unwrap().quota_wait(task).is_none(), "the model wrote it");
+        engine.lock().unwrap().queue_message(key, "Go on");
+        let left = |e: &TaskEvent| matches!(e.kind, EventKind::NoAccountLeft { .. });
+        wait_for(&engine, "usage to run out", |all| all.iter().any(left));
+        assert!(engine.lock().unwrap().quota_wait(task).is_some());
+        engine.into_inner().unwrap().shutdown();
     }
 
     /// Duolo Bot whose session can't be picked up: a new conversation starts its own way (its notes, the end of

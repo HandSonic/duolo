@@ -23,6 +23,7 @@ mod gemini;
 mod grok;
 mod kimi;
 mod minimax;
+mod mistral_vibe;
 mod muse;
 mod opencode;
 
@@ -42,6 +43,7 @@ pub fn usage_source(name: &str) -> Option<&'static dyn UsageSource> {
         "grok" => Some(&grok::Grok),
         "kimi" => Some(&kimi::Kimi),
         "minimax" => Some(&minimax::MiniMax),
+        "mistral-vibe" => Some(&mistral_vibe::MistralVibe),
         "muse" => Some(&muse::Muse),
         "opencode" => Some(&opencode::OpenCode),
         _ => None,
@@ -89,6 +91,41 @@ fn help_lists_subcommand(help: &str, name: &str) -> bool {
         }
     }
     false
+}
+
+/// Strip `//` line comments from JSONC while leaving strings intact.
+pub(crate) fn strip_jsonc(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_str = false;
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if in_str {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// What `read` makes of the JSON file at `path`, read again only once the file changes: the account list asks for

@@ -34,6 +34,7 @@ impl Format for Claude {
                 Some(HookEvent::Approval { tool: tool(), target: tool_target(&event["tool_input"]) })
             }
             "StopFailure" => event["error"].as_str().map(|e| HookEvent::Failed(e.to_string())),
+            "UsageBack" => Some(HookEvent::UsageBack),
             "PreToolUse" => Some(HookEvent::ToolStarted { id: id(), tool: tool(), input: event["tool_input"].clone() }),
             "PostToolUse" | "PostToolUseFailure" => Some(HookEvent::ToolEnded { id: id(), tool: tool() }),
             "UserPromptSubmit" => Some(HookEvent::TurnStarted),

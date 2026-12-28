@@ -440,6 +440,8 @@ pub struct Switched {
     pub from: String,
     pub to: String,
     pub fresh: bool,
+    /// In a new session, as the new account can't open the old one's conversations.
+    pub apart: bool,
     pub resumed: bool,
     /// The user has said something to it since.
     pub spoken: bool,
@@ -509,13 +511,14 @@ impl Digest {
                     spoken: false,
                 });
             }
-            EventKind::AccountSwitched { agent, from, to, fresh, resumed } => {
+            EventKind::AccountSwitched { agent, from, to, fresh, apart, resumed } => {
                 self.switched = Some(Switched {
                     seq: event.seq,
                     agent: *agent,
                     from: from.clone(),
                     to: to.clone(),
                     fresh: *fresh,
+                    apart: *apart,
                     resumed: *resumed,
                     spoken: false,
                 });
@@ -888,9 +891,12 @@ impl Engine {
         }
     }
 
-    /// Agent 的钩子写下的事件（见 `duolo_core::hook`）：会话编号以它为准，请求授权记成事件。
+    /// The events the agents' hooks wrote (see `duolo_core::hook`): the session id is the one they give, and an
+    /// approval asked for is recorded.
+    /// In chat mode only running out of usage counts (`[chat].hooks`): the rest comes over the protocol.
     fn poll_hooks(&mut self) {
-        let keys: Vec<AgentKey> = self.sessions.keys().copied().collect();
+        let chats = self.chats.keys().filter(|key| self.plugin_of(**key).is_ok_and(|p| p.chat_hooks()));
+        let keys: Vec<AgentKey> = self.sessions.keys().chain(chats).copied().collect();
         for key in keys {
             let events = duolo_core::hook::take_events(&self.hook_dir(key));
             if events.is_empty() {
@@ -899,14 +905,22 @@ impl Engine {
             let Ok(plugin) = self.plugin_of(key) else { continue };
             let found: Vec<HookEvent> = events.iter().filter_map(|e| plugin.hook_event(e)).collect();
             let plugin = plugin.clone();
+            let chat = self.chats.contains_key(&key);
             for event in found {
                 match event {
+                    HookEvent::Failed(error) => {
+                        // A waiting process may already have recovered later in this batch. Discard the rest
+                        // only after a restart, when the events belong to the old process.
+                        if self.agent_failed(key, &error) && !self.accounts.waits.waiting_for_usage(key) {
+                            break;
+                        }
+                    }
+                    HookEvent::TurnFailed { model } => self.turn_failed(key, model),
+                    HookEvent::UsageBack => self.goes_on_itself(key),
+                    _ if chat => {}
                     HookEvent::Session(id) => self.set_session(key, id),
                     HookEvent::Approval { tool, target } => {
                         self.record(key.task, EventKind::Approval { agent: key.agent, tool, target });
-                    }
-                    HookEvent::Failed(error) => {
-                        self.agent_failed(key, &error);
                     }
                     HookEvent::TurnStarted | HookEvent::TurnOver => {
                         if let Some(session) = self.sessions.get(&key) {
@@ -3091,7 +3105,7 @@ mod tests {
         let key = engine.writer_key(task).unwrap();
         let lock = duolo_core::Store::new(engine.paths.events().join(format!("{}.jsonl", task.0))).lock().unwrap();
         let kind = engine.state.task(task).unwrap().agent(key.agent).unwrap().kind.clone();
-        engine.wait_for_quota(key, &kind, "", None);
+        engine.wait_for_quota(key, &kind, "", None, None);
         assert!(engine.busy());
         assert!(engine.poll_events().iter().all(|e| !matches!(e.kind, EventKind::NoAccountLeft { .. })));
         drop(lock);
@@ -3199,12 +3213,12 @@ mod tests {
         let key = AgentKey { task, agent: 0 };
         // Started with them: not queued to go again.
         assert!(engine.queued_texts(key).is_none());
-        let (spec, _) = engine.session_spec(key, true, None).unwrap();
+        let (spec, _) = engine.session_spec(key, true, None, None).unwrap();
         let path = paths.image(&image).unwrap().display().to_string();
         assert!(spec.args.iter().any(|a| a.contains(&path)), "{:?}", spec.args);
         // Its image gone before a new session: not started with the words alone.
         std::fs::remove_file(&path).unwrap();
-        let refused = engine.session_spec(key, true, None).unwrap_err();
+        let refused = engine.session_spec(key, true, None, None).unwrap_err();
         assert_eq!(refused.downcast_ref::<UserError>(), Some(&UserError::ImageUnavailable));
         engine.shutdown();
     }
@@ -6195,6 +6209,291 @@ mod tests {
         until(&mut engine, AgentStatus::Idle);
         hook(&engine, r#"{"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>"}"#);
         until(&mut engine, AgentStatus::Running);
+    }
+
+    /// An agent that takes its account's folder as an option has it first, before what starts the session, in the
+    /// terminal and in the command offered to run by hand; as the default account it starts as it always did.
+    #[cfg(unix)]
+    #[test]
+    fn an_account_given_by_option_starts_the_agent_in_its_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let agy = dir.path().join("agy");
+        std::fs::write(&agy, "#!/bin/sh\necho \"file:${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-no} args:$*\"\ncat\n")
+            .unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = format!("[agents.antigravity]\ncommand = {:?}\n", agy.display().to_string());
+        std::fs::write(dir.path().join("home/config.toml"), config).unwrap();
+        let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        engine.set_hook_program(dir.path().join("hook"));
+        duolo_core::process::remember(&agy.display().to_string(), &["--version".to_string()], "1.6.3");
+        let kind = duolo_core::AgentKind("antigravity".into());
+        let second = dir.path().join("home/accounts/antigravity/1");
+        std::fs::create_dir_all(&second).unwrap();
+
+        let opts = crate::TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        wait_screen(&mut engine, key, "file:no args:");
+        assert!(!screen(&engine, key).contains("--gemini_dir"), "{}", screen(&engine, key));
+        engine.stop_agent(key);
+
+        engine.choose_account(&kind, &second.display().to_string()).unwrap();
+        engine.start_agent(key).unwrap();
+        wait_screen(&mut engine, key, "file:1 args:--gemini_dir");
+        assert!(second.join("config/hooks.json").is_file(), "its hooks are where it reads them");
+        let line = engine.launch_line(key).unwrap();
+        assert!(line.contains(&format!("--gemini_dir {}", second.display())), "{line}");
+        engine.stop_agent(key);
+    }
+
+    #[cfg(unix)]
+    fn waiting_account() -> (tempfile::TempDir, Engine, AgentKey, duolo_core::AgentKind, duolo_agent::Account) {
+        let (dir, mut engine, project) = engine("cat");
+        let kind = duolo_core::AgentKind("claude".into());
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        let b = engine.new_account_dir(&kind).unwrap();
+        let other = engine.accounts_of(&kind).unwrap().into_iter().find(|a| a.dir.as_ref() == Some(&b)).unwrap();
+        engine.wait_for_quota(key, &kind, "", None, None);
+        (dir, engine, key, kind, other)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pause_during_refresh() {
+        let (_dir, mut engine, key, kind, b) = waiting_account();
+        let wait = engine.quota_wait(key.task).unwrap().clone();
+        let before = engine.session_id(key);
+        engine.pause_account(&kind, &b.id(), true).unwrap();
+        assert!(!engine.quota_wait(key.task).unwrap().accounts.contains(&b));
+        engine.end_quota_wait(key, wait.seq, Some(b));
+        assert_eq!(engine.session_id(key), before);
+        assert!(engine.quota_wait(key.task).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paused_reset() {
+        let (_dir, mut engine, key, kind, b) = waiting_account();
+        engine.pause_account(&kind, "", true).unwrap();
+        engine.pause_account(&kind, &b.id(), true).unwrap();
+        engine.limit_reset(&kind, &b.id());
+        assert_eq!(engine.quota_wait(key.task).unwrap().accounts, [duolo_agent::Account::default_account()]);
+        engine.limit_reset(&kind, "");
+        assert!(engine.quota_wait(key.task).is_none());
+        assert_eq!(engine.started_account(key).as_deref(), Some(""));
+    }
+
+    /// Held to an account that is removed meanwhile: it goes on with the one chosen, not signed out in a folder that is
+    /// gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_for_a_removed_account_goes_on_with_the_chosen_one() {
+        for pinned in [true, false] {
+            let (_dir, mut engine, key, kind, b) = waiting_account();
+            engine.set_auto_switch_account(false).unwrap();
+            engine.wait_for_quota(key, &kind, &b.id(), pinned.then(|| b.clone()), None);
+            assert_eq!(engine.quota_wait(key.task).unwrap().accounts, std::slice::from_ref(&b));
+            engine.remove_account(&kind, &b.id()).unwrap();
+            let wait = engine.quota_wait(key.task).unwrap().clone();
+            assert!(wait.now && wait.accounts.is_empty());
+            engine.end_quota_wait(key, wait.seq, None);
+            assert_eq!(engine.started_account(key).as_deref(), Some(""));
+        }
+    }
+
+    /// The agent runs although the state can't be saved: it still gets what it was started for, and the user the error.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_whose_start_cannot_be_saved_still_gets_its_prompt() {
+        let (dir, mut engine, project) =
+            engine_with("cat", "[agents.muse]\ncommand = \"sh\"\nargs = [\"-c\", \"cat\", \"agent\"]");
+        let opts = crate::TaskOptions { writer: Some(duolo_core::AgentKind("muse".into())), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        let state = dir.path().join("home/state.json");
+        std::fs::remove_file(&state).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        assert!(engine.spawn(key, false).is_err());
+        assert!(engine.is_running(key));
+        assert!(engine.live.pending[&key].iter().any(|m| m.text.contains("Export orders")));
+        assert!(engine.session_id(key).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reorder_while_waiting() {
+        let (_dir, mut engine, key, kind, b) = waiting_account();
+        let old = engine.quota_wait(key.task).unwrap().clone();
+        engine.order_accounts(&kind, vec![b.id(), String::new()]).unwrap();
+        let now = engine.quota_wait(key.task).unwrap();
+        assert!(!engine.quota_wait_current(&old));
+        assert_ne!(old.accounts, now.accounts);
+        assert_eq!(now.accounts[0], b);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_batch_recovers() {
+        let (_dir, mut engine, project) =
+            engine_with("cat", "[agents.opencode]\ncommand = \"sh\"\nargs = [\"-c\", \"cat\", \"agent\"]");
+        let opts = crate::TaskOptions { writer: Some(duolo_core::AgentKind("opencode".into())), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        let before = engine.session_id(key);
+        let hooks = engine.hook_dir(key);
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("1.json"), r#"{"hook_event_name":"StopFailure","error":"account_rate_limit"}"#)
+            .unwrap();
+        std::fs::write(hooks.join("2.json"), r#"{"hook_event_name":"UsageBack"}"#).unwrap();
+        engine.poll_hooks();
+        assert!(!engine.take_quota_limits().is_empty());
+        assert!(engine.quota_wait(task).is_none());
+        assert_eq!(engine.session_id(key), before);
+    }
+
+    /// Antigravity's failed turns don't say why: the account is switched only once its usage, read by the host, says it
+    /// ran out, and not when the agent was started again meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_turn_switches_only_on_confirmed_exhaustion_and_ignores_a_stale_failure_after_submit() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let agy = dir.path().join("agy");
+        std::fs::write(&agy, "#!/bin/sh\necho \"args:$*\"\ncat\n").unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = format!("[agents.antigravity]\ncommand = {:?}\n", agy.display().to_string());
+        std::fs::write(dir.path().join("home/config.toml"), config).unwrap();
+        let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        engine.set_hook_program(dir.path().join("hook"));
+        duolo_core::process::remember(&agy.display().to_string(), &["--version".to_string()], "1.6.3");
+        let kind = duolo_core::AgentKind("antigravity".into());
+        let second = dir.path().join("home/accounts/antigravity/1");
+        std::fs::create_dir_all(&second).unwrap();
+        let opts = crate::TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        wait_screen(&mut engine, key, "args:");
+        let fail = |engine: &mut Engine| {
+            let event = r#"{"hookEventName":"Stop","conversationId":"r","rootConversationId":"r","terminationReason":"ERROR","error":"words","modelName":"gemini-4-neon-high"}"#;
+            std::fs::write(engine.hook_dir(key).join("1.json"), event).unwrap();
+            engine.poll_events();
+            engine.limit_checks()
+        };
+        let checks = fail(&mut engine);
+        assert_eq!((checks.len(), checks[0].model.as_str()), (1, "gemini-4-neon-high"));
+        engine.limit_checked(&checks[0], None);
+        assert!(
+            engine.limit_checks().is_empty() && engine.chosen_account_id(&kind).is_empty(),
+            "something else failed"
+        );
+
+        // A new user request cancels the earlier failure, even with the same account and process.
+        let stale = fail(&mut engine);
+        let before = engine.session_id(key);
+        engine.submit(key, "Also export receipts").unwrap();
+        engine.limit_checked(&stale[0], Some(None));
+        assert_eq!(engine.session_id(key), before);
+        assert!(engine.chosen_account_id(&kind).is_empty());
+
+        // Another turn failed while the usage was read: only what is read for that one counts.
+        let old = fail(&mut engine);
+        let new = fail(&mut engine);
+        engine.limit_checked(&old[0], Some(None));
+        assert_eq!(engine.limit_checks(), new);
+        assert!(engine.chosen_account_id(&kind).is_empty());
+        engine.limit_checked(&new[0], Some(Some(duolo_core::text::now_secs() + 600)));
+        assert_eq!(engine.chosen_account_id(&kind), second.display().to_string());
+        wait_screen(&mut engine, key, &format!("--gemini_dir {}", second.display()));
+
+        // The other one ran out as well: waits for either, of that model.
+        let checks = fail(&mut engine);
+        let soon = duolo_core::text::now_secs() + 300;
+        engine.limit_checked(&checks[0], Some(Some(soon)));
+        let wait = engine.quota_wait(task).unwrap();
+        assert_eq!((wait.accounts.len(), wait.model.as_str()), (2, "gemini-4-neon-high"));
+        assert_eq!(wait.until, Some(soon), "the earliest of both, with what was just read");
+        let said = engine.poll_events().into_iter().find_map(|e| match e.kind {
+            EventKind::NoAccountLeft { resets_at, .. } => resets_at,
+            _ => None,
+        });
+        assert_eq!(said, Some(soon * 1000));
+        // It tried again by itself and goes on: not started again, and the account isn't skipped any more.
+        engine.goes_on_itself(key);
+        assert!(engine.quota_wait(task).is_none() && engine.is_running(key));
+        assert_eq!(engine.exhausted_until(&kind, &second.display().to_string()), None);
+        engine.stop_agent(key);
+    }
+
+    /// An agent that keeps each account's conversations apart goes on in a new session with a handoff, not with a
+    /// session the other account can't open.
+    #[cfg(unix)]
+    #[test]
+    fn switching_to_an_account_with_conversations_of_its_own_starts_a_new_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let opencode = dir.path().join("opencode");
+        std::fs::write(&opencode, "#!/bin/sh\necho \"db:${OPENCODE_DB:-none} args:$*\"\ncat\n").unwrap();
+        std::fs::set_permissions(&opencode, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = opencode.display().to_string();
+        let config = format!("[agents.opencode]\ncommand = {command:?}\n");
+        std::fs::write(dir.path().join("home/config.toml"), config).unwrap();
+        let start = |version: &str| {
+            duolo_core::process::remember(&command, &["--version".to_string()], version);
+            let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+            engine.set_agent_home(dir.path().join("user-home"));
+            engine
+        };
+        let kind = duolo_core::AgentKind("opencode".into());
+        let second = dir.path().join("home/accounts/opencode/1");
+        std::fs::create_dir_all(&second).unwrap();
+        for (version, shared) in [("1.19.6", true), ("2.0.0", false)] {
+            let mut engine = start(version);
+            engine.choose_account(&kind, "").unwrap();
+            let opts = crate::TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+            let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+            let key = engine.writer_key(task).unwrap();
+            engine.start_agent(key).unwrap();
+            wait_screen(&mut engine, key, "db:none");
+            engine.set_session(key, "ses_first".into());
+            // Asked for when switching back to it, and not said yet; started by a Duolo that didn't note the account.
+            let note = format!("You are back on this task.{}add a header", crate::handoff::REQUEST_INTRO);
+            let old = |state: &mut duolo_core::State| {
+                let agent = state.task_mut(task).unwrap().agent_mut(key.agent).unwrap();
+                (agent.resume_note, agent.session_account) = (Some(note), None);
+                Ok(())
+            };
+            engine.update(old).unwrap();
+            engine.agent_failed(key, "account_rate_limit");
+            assert_eq!(engine.chosen_account_id(&kind), second.display().to_string());
+            wait_screen(&mut engine, key, if shared { "opencode.db" } else { "new session" });
+            let shown = screen(&engine, key);
+            let agent = engine.state().task(task).unwrap().agent(key.agent).unwrap().clone();
+            assert_eq!(shown.contains("--session ses_first"), shared, "{shown}");
+            assert_eq!(agent.session.is_some(), shared);
+            let request = format!("{}add a header", crate::handoff::REQUEST_INTRO);
+            assert_eq!(agent.prompt.is_some_and(|p| p.ends_with(&request)), !shared, "its request goes along");
+            let digest = engine.digest(task).switched.unwrap();
+            assert_eq!((digest.fresh, digest.apart), (false, !shared), "said as a new session");
+            engine.live.home = duolo_agent::Home::With(vec![("HOME".into(), dir.path().join("user-home").into())]);
+            let home = engine.home_of(key);
+            engine.choose_account(&kind, "").unwrap();
+            engine.use_account(key, engine.account_to_use(key).unwrap());
+            assert_ne!(engine.home_of(key), home, "its data is in the account it starts with, before it has started");
+            assert_eq!(agent.session_account, (!shared).then(|| second.display().to_string()));
+            engine.stop_agent(key);
+            engine.shutdown();
+        }
     }
 
     /// 额度用完（钩子报的 StopFailure）：换下一个账号，接着同一次会话启动，让它继续；之后新启动的也用这个账号。

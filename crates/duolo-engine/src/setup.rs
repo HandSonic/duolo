@@ -24,6 +24,8 @@ pub enum SetupStep {
     ChatLogin,
     /// Another agent on this computer installs it (see [`start_fix`]).
     Fix,
+    /// Opens the agent as an account, to use one of its usage-limit resets there (see [`start_limit_reset`]).
+    LimitReset,
 }
 
 /// The plugin's install command when it is `npm install -g …`.
@@ -54,15 +56,20 @@ pub fn start_setup(
             let argv = plugin.update_command(plugin.version().as_deref()).ok_or_else(missing)?;
             (argv[0].clone(), argv[1..].to_vec(), plugin.start_env())
         }
-        // 带着启动时的环境变量：登录到和平时运行时同一处，也不趁登录自动升级（Orca 的 loginEnv）。
+        // With the variables it starts with: signed in where it runs later, and no self-update meanwhile (Orca's
+        // loginEnv). One that signs in only from its own interface is started, and the window says what to type.
         SetupStep::Login => {
-            let args = plugin.login_args().ok_or_else(missing)?;
+            let args = plugin.login_args().or(plugin.login_command().map(|_| &[][..])).ok_or_else(missing)?;
             (plugin.command().to_string(), args.to_vec(), plugin.start_env())
         }
-        SetupStep::ChatLogin | SetupStep::Fix => return Err(missing().into()),
+        SetupStep::ChatLogin | SetupStep::Fix | SetupStep::LimitReset => return Err(missing().into()),
     };
     // 登录某个账号：在它的文件夹里登录（见 `accounts.rs`）。
     let env = env.into_iter().chain(account.map(|a| plugin.account_vars(a)).unwrap_or_default()).collect();
+    let args = match account.filter(|_| step == SetupStep::Login) {
+        Some(account) => [plugin.account_args(account), args].concat(),
+        None => args,
+    };
     let session = Session::spawn(SessionSpec {
         program,
         args,
@@ -102,10 +109,38 @@ pub fn start_fix(
     size: Size,
     sink: OutputSink,
 ) -> Result<Session> {
-    let plugin = agents.get(helper)?;
+    start_with(agents, helper, &Account::default_account(), prompt, dir, size, sink)
+}
+
+/// Opens `kind` as `account` in the terminal with its command for using a usage-limit reset
+/// ([`duolo_agent::Plugin::reset_command`]): the agent says what the account holds and asks before using one. Runs in
+/// `dir`, as [`start_fix`].
+pub fn start_limit_reset(
+    agents: &Registry,
+    kind: &AgentKind,
+    account: &Account,
+    dir: &Path,
+    size: Size,
+    sink: OutputSink,
+) -> Result<Session> {
+    let command = agents.get(kind)?.reset_command().ok_or(UserError::UsageResetNotOffered)?;
+    start_with(agents, kind, account, command, dir, size, sink)
+}
+
+/// Starts `kind` as `account` in the terminal with `prompt` as its first message, in `dir`, trusted beforehand.
+fn start_with(
+    agents: &Registry,
+    kind: &AgentKind,
+    account: &Account,
+    prompt: &str,
+    dir: &Path,
+    size: Size,
+    sink: OutputSink,
+) -> Result<Session> {
+    let plugin = agents.get(kind)?;
     std::fs::create_dir_all(dir)?;
     // Not trusted when it can't be written down: then it asks, and still starts.
-    let _ = plugin.trust(&Home::User.with_vars(plugin.start_env()), dir, dir);
+    let _ = plugin.trust(&plugin.home_for(&Home::User.with_vars(plugin.start_env()), account), dir, dir);
     let launch = plugin.launch(Start {
         role: AgentRole::Writer,
         resume: false,
@@ -122,9 +157,9 @@ pub fn start_fix(
     }
     let session = Session::spawn(SessionSpec {
         program: launch.program,
-        args: launch.args,
+        args: [plugin.account_args(account), launch.args].concat(),
         cwd: dir.to_path_buf(),
-        env: launch.env,
+        env: launch.env.into_iter().chain(plugin.account_vars(account)).collect(),
         env_remove: agents.env_remove(),
         size,
         rules: Rules::default(),
@@ -153,17 +188,6 @@ pub fn start_login_command(
     })?;
     session.attach(sink);
     Ok(session)
-}
-
-/// 现在登录了没有：登录时浏览器授权完，有的 CLI（Windows 上的 Codex）不会自己退出，界面靠这个判断已经好了。
-/// 插件不知道怎么查、查不出来时为 None。要一小会儿，不要拿着引擎的锁调用。
-pub fn signed_in(agents: &Registry, kind: &AgentKind) -> Option<bool> {
-    let plugin = agents.get(kind).ok()?;
-    if plugin.uses_own_provider(&duolo_agent::Account::default_account()) {
-        return Some(true);
-    }
-    let status = plugin.account_status()?;
-    crate::env::signed_in(duolo_core::process::OneShot { env_remove: agents.env_remove(), ..status })
 }
 
 /// 运行一行安装脚本的程序和参数。
@@ -247,6 +271,45 @@ mod tests {
         assert!(
             start_setup(&agents, &AgentKind("gone".into()), SetupStep::Login, None, size, Box::new(|_| {})).is_err()
         );
+    }
+
+    /// Its command for using a reset is run as the account, by the agent itself; one without such a command isn't started.
+    #[cfg(unix)]
+    #[test]
+    fn a_limit_reset_opens_the_agent_as_the_account() {
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let write = |id: &str, account: &str| {
+            let plugin = dir.path().join("agents").join(id);
+            std::fs::create_dir_all(&plugin).unwrap();
+            let toml = format!(
+                "schema = 1\nid = \"{id}\"\nname = \"{id}\"\ncommand = \"sh\"\n\n[start]\n\
+                 args = [\"-c\", 'echo \"as=$TOY_ACCOUNT said=$1\"', \"sh\"]\nprompt = \"argument\"\n\n\
+                 [account]\nhome_env = \"TOY_ACCOUNT\"\nhome = \"~/.toy-none\"\n{account}"
+            );
+            std::fs::write(plugin.join("agent.toml"), toml).unwrap();
+        };
+        write("resets", "reset_command = \"/limits\"\n");
+        write("plain", "");
+        let (agents, _) = Registry::load(&duolo_core::Config::default(), &dir.path().join("agents"));
+        let account = Account { dir: Some("/toy/2".into()), source: duolo_agent::AccountSource::Duolo };
+        let work = dir.path().join("work");
+        let start = |id: &str, sink: OutputSink| {
+            start_limit_reset(&agents, &AgentKind(id.into()), &account, &work, Size::new(10, 80), sink)
+        };
+        assert!(start("plain", Box::new(|_| {})).is_err());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&seen);
+        let mut session =
+            start("resets", Box::new(move |bytes| kept.lock().unwrap().extend_from_slice(bytes))).unwrap();
+        let text = || String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        for _ in 0..100 {
+            if text().contains("said=") && session.poll_exit().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(text().contains("as=/toy/2 said=/limits"), "{}", text());
     }
 
     /// The helping agent starts in the folder it is given, trusted before it starts.

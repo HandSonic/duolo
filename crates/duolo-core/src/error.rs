@@ -129,6 +129,8 @@ pub enum UserError {
     UsageResetNothing,
     #[error("no usage-limit resets are left")]
     UsageResetNoCredit,
+    #[error("the system's credential store failed: {detail}")]
+    CredentialStoreFailed { detail: String },
     #[error("the earlier session can no longer be resumed")]
     EarlierSessionGone,
     #[error("the agent is no longer waiting for this answer")]
@@ -514,6 +516,7 @@ impl UserError {
             Self::UsageResetFailed => "usageResetFailed",
             Self::UsageResetNothing => "usageResetNothing",
             Self::UsageResetNoCredit => "usageResetNoCredit",
+            Self::CredentialStoreFailed { .. } => "credentialStoreFailed",
             Self::EarlierSessionGone => "earlierSessionGone",
             Self::PromptChanged => "promptChanged",
             Self::CommandExpired => "commandExpired",
@@ -675,6 +678,9 @@ impl UserError {
             Self::PrOpenedPartly { opened, repo, detail } => {
                 params.insert("opened", opened.clone());
                 params.insert("repo", repo.clone());
+                params.insert("detail", detail.clone());
+            }
+            Self::CredentialStoreFailed { detail } => {
                 params.insert("detail", detail.clone());
             }
             Self::CommandNotFound { program } => {
@@ -1010,6 +1016,7 @@ mod tests {
             UserError::UsageResetFailed,
             UserError::UsageResetNothing,
             UserError::UsageResetNoCredit,
+            UserError::CredentialStoreFailed { detail: "x".into() },
             UserError::EarlierSessionGone,
             UserError::TaskNotFound,
             UserError::TaskClosing,

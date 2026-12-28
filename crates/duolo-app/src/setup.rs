@@ -14,8 +14,8 @@ use std::time::Duration;
 use duolo_core::{t, tf, AgentKind, UserError};
 use duolo_engine::install::{self, Cause, NodeNeed};
 use duolo_engine::{
-    helpers, npm_install_of, start_fix, start_login_command, start_setup, Account, AccountSource, OutputSink, Registry,
-    Session, SetupStep, Size,
+    helpers, npm_install_of, start_fix, start_limit_reset, start_login_command, start_setup, Account, AccountSource,
+    OutputSink, Registry, Session, SetupStep, Size,
 };
 use duolo_host::agent_path;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -129,8 +129,8 @@ impl Output {
 
 /// Starts installing (`step` is `install`), updating (`update`) or signing in (`login`) `agent`, signing in the
 /// way task `task`'s chat-mode writer offered (`chatLogin`, its method `method`), or having agent `helper` install it
-/// (`fix`). One still running is ended first. Signing in, `account` is the account (see `Account::id`), `new` a new
-/// one; none: the default account.
+/// (`fix`), or opening it to use a usage-limit reset (`limitReset`). One still running is ended first. Signing in and
+/// resetting, `account` is the account (see `Account::id`), `new` a new one; none: the one new tasks use.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn setup_start(
@@ -151,6 +151,7 @@ pub fn setup_start(
         "update" => SetupStep::Update,
         "chatLogin" => SetupStep::ChatLogin,
         "fix" => SetupStep::Fix,
+        "limitReset" => SetupStep::LimitReset,
         _ => SetupStep::Login,
     };
     let size = Size::new(rows.max(4), cols.max(20));
@@ -159,7 +160,9 @@ pub fn setup_start(
         let engine = state.engine();
         engine.available_agent(&kind)?;
         match account.as_deref() {
-            None | Some("") => (None, None),
+            None if step == SetupStep::Login => (Some(engine.chosen_account(&kind)), None),
+            None => (None, None),
+            Some("") => (Some(Account::default_account()), None),
             Some("new") => {
                 let dir = engine.new_account_dir(&kind)?;
                 let added = dir.display().to_string();
@@ -199,6 +202,7 @@ pub fn setup_start(
                     .map_err(|e| e.to_string())
                     .and_then(|session| run.wait(session).ok_or_default())
             }
+            (SetupStep::LimitReset, ..) => run.limit_reset(&kind, account.as_ref()),
             (SetupStep::Fix, _, Some(helper)) => run.fix(&kind, &helper, &failed),
             (SetupStep::Install | SetupStep::Update, ..) => run.install(&kind, step, account.as_ref(), &failed),
             _ => {
@@ -366,6 +370,16 @@ impl Run {
         Ok(cause.map_or(outcome, |cause| Outcome::failed(cause, None)))
     }
 
+    /// `kind` opens as `account`, with its command for using a usage-limit reset.
+    fn limit_reset(&self, kind: &AgentKind, account: Option<&Account>) -> Result<Outcome, String> {
+        let dir = self.app.state::<AppState>().paths().root().join("setup-help");
+        let account = account.cloned().unwrap_or_else(Account::default_account);
+        let sink = self.output.sink(self.size);
+        let session =
+            start_limit_reset(&self.agents(), kind, &account, &dir, self.size, sink).map_err(|e| format!("{e:#}"))?;
+        self.wait(session).ok_or_default()
+    }
+
     /// `helper` installs `kind`, told what failed; then what it installed is looked for.
     fn fix(
         &self,
@@ -425,20 +439,23 @@ pub async fn setup_ai_prompt(state: State<'_, AppState>, agent: String) -> Res<S
     tauri::async_runtime::spawn_blocking(move || fix_prompt(&agents, &AgentKind(agent), &failed)).await.or_internal()
 }
 
-/// 现在登录了没有（登录过程中界面隔一会儿问一次）：`account` 是登录的账号，没有时是默认账号。不知道时为 null。
+/// Whether it is signed in now (the UI asks now and then while signing in): `account` as in [`setup_start`]. Null when
+/// that can't be told.
 #[tauri::command]
 pub async fn setup_signed_in(state: State<'_, AppState>, agent: String, account: Option<String>) -> Res<Option<bool>> {
-    let agents = state.engine().agents().clone();
     let kind = AgentKind(agent);
-    tauri::async_runtime::spawn_blocking(move || match account.filter(|a| !a.is_empty()) {
-        None => duolo_engine::signed_in(&agents, &kind),
-        Some(dir) => {
-            let account = Account { dir: Some(dir.into()), source: AccountSource::Duolo };
-            duolo_engine::account_status(&agents, &kind, &account).signed_in
-        }
-    })
-    .await
-    .or_internal()
+    let (agents, account) = {
+        let engine = state.engine();
+        let account = match account {
+            None => engine.chosen_account(&kind),
+            Some(id) if id.is_empty() => Account::default_account(),
+            Some(dir) => Account { dir: Some(dir.into()), source: AccountSource::Duolo },
+        };
+        (engine.agents().clone(), account)
+    };
+    tauri::async_runtime::spawn_blocking(move || duolo_engine::account_status(&agents, &kind, &account).signed_in)
+        .await
+        .or_internal()
 }
 
 /// 用户在终端里输入的（粘贴授权码、按回车）。

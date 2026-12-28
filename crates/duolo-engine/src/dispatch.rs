@@ -1460,7 +1460,7 @@ mod tests {
         engine.set_bot_agent(AgentKind("aider".into())).unwrap();
         let key = engine.writer_key(bot).unwrap();
         let first = |engine: &Engine, fresh| {
-            let (spec, paste) = engine.session_spec(key, fresh, None).unwrap();
+            let (spec, paste) = engine.session_spec(key, fresh, None, None).unwrap();
             paste.or_else(|| spec.args.last().cloned()).unwrap_or_default()
         };
         assert!(first(&engine, true).starts_with(BOT_BRIEF), "{}", first(&engine, true));

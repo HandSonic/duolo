@@ -82,6 +82,8 @@ const ENTER_DELAY: Duration = Duration::from_millis(500);
 pub(crate) struct Interactive {
     pub(crate) plugin: Plugin,
     pub(crate) permission: Permission,
+    /// Those that run it as the account, right after its command.
+    pub(crate) account_args: Vec<String>,
     /// The user's arguments for this kind of agent.
     pub(crate) args: Vec<String>,
     /// The user's variables for this kind of agent and the account's.
@@ -156,7 +158,7 @@ impl Interactive {
         withhold(&mut env, &mut env_remove);
         let session = Session::spawn(SessionSpec {
             program: launch.program,
-            args: launch.args,
+            args: [self.account_args.clone(), launch.args].concat(),
             cwd: copy.to_path_buf(),
             env,
             env_remove,
