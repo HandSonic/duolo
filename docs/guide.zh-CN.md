@@ -221,7 +221,7 @@ cargo install --path ../crates/duolo-cli        # 可选：单独的命令行 du
 
 ### 使用统计
 
-- **使用统计**。如果你选择分享，Duolo 大约每天向服务器发送一次：哪几天用过 Duolo，各个 Agent 在 Duolo 自己的任务里用了多少 Token（不含你在 Duolo 外运行的会话），附带一个随机编号、版本和系统类型；不包含代码、对话、项目名和你的账号。首次使用引导的最后一步或 Duolo 询问时可以选择，之后在 设置 → 通用 → 隐私 里修改。断网不影响使用：没发出去的日期在 `~/.duolo/stats.json` 里最多保留 30 天。设置 `DO_NOT_TRACK=1` 或 `DUOLO_TELEMETRY_DISABLED=1` 会关闭；`config.toml` 里的 `server` 或 `DUOLO_HOME` 改成自己的时也不发送。
+- **使用统计**。Duolo 大约每天向服务器发送一次：哪几天用过 Duolo，各个 Agent 在 Duolo 自己的任务里用了多少 Token（不含你在 Duolo 外运行的会话），附带一个随机编号、版本和系统类型；不包含代码、对话、项目名和你的账号。默认开启，可以在首次使用引导的最后一步或 设置 → 通用 → 隐私 里关闭。断网不影响使用：没发出去的日期在 `~/.duolo/stats.json` 里最多保留 30 天。设置 `DO_NOT_TRACK=1` 或 `DUOLO_TELEMETRY_DISABLED=1` 会关闭；`config.toml` 里的 `server` 或 `DUOLO_HOME` 改成自己的时也不发送。
 
 ### 定时任务
 
