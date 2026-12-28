@@ -4001,9 +4001,6 @@ body.is-dragging-pane * {
 }
 
 /* Error reports and logs (ErrorReports.tsx) */
-.reports-notice p {
-  margin: 0;
-}
 .dialog.reports-dialog {
   width: 720px;
   max-width: calc(100vw - 32px);

@@ -221,7 +221,7 @@ Run Duolo on your own Linux server and use it from the browser of any computer: 
 
 ### Usage statistics
 
-- **Usage statistics.** If you share them, Duolo sends its server, about once a day, which days you used it and how many tokens each agent used in Duolo's own tasks (not sessions you ran outside Duolo), with a random ID, the version and the system; never code, conversations, project names or your account. You choose at the end of the first-run guide or when Duolo asks, and can change it in Settings → General → Privacy. Offline, nothing changes for you: days not sent wait in `~/.duolo/stats.json` for up to 30 days. `DO_NOT_TRACK=1` or `DUOLO_TELEMETRY_DISABLED=1` turns it off, and nothing is sent when `server` in `config.toml` or `DUOLO_HOME` is set to something of your own.
+- **Usage statistics.** About once a day, Duolo sends its server which days you used it and how many tokens each agent used in Duolo's own tasks (not sessions you ran outside Duolo), with a random ID, the version and the system; never code, conversations, project names or your account. This is on by default; turn it off at the end of the first-run guide or in Settings → General → Privacy. Offline, nothing changes for you: days not sent wait in `~/.duolo/stats.json` for up to 30 days. `DO_NOT_TRACK=1` or `DUOLO_TELEMETRY_DISABLED=1` turns it off, and nothing is sent when `server` in `config.toml` or `DUOLO_HOME` is set to something of your own.
 
 ### Automations
 
