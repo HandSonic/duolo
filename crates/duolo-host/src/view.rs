@@ -269,6 +269,9 @@ pub struct TaskView {
     /// The account chosen for this task's writer ([`AccountView::id`]): only it is used. None: the one chosen for the
     /// agent, switching when one runs out.
     pub account: Option<String>,
+    /// The live writer's account, independent of the saved choice, model controls, and usage provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_account: Option<String>,
     /// A launch override, even on an untitled task that has not received its first prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -1493,6 +1496,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
     let digest = engine.digest(task.id);
     let account_note = account_note(engine, task, &digest);
     let writer = task.agent_with_role(AgentRole::Writer);
+    let started_account = writer.and_then(|a| engine.started_account(task.key(a.id)));
     let selected = task.model.as_ref().filter(|m| writer.is_some_and(|a| a.kind == m.agent));
     let model = selected.filter(|m| !m.id.is_empty()).map(|m| m.id.clone());
     let model_controls = writer.and_then(|a| {
@@ -1515,7 +1519,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
             // The account whose models apply: the running chat's, else the one it starts with next. Without one
             // chosen for the task that is the agent's chosen account, so the menu follows a switch of it.
             account: if live {
-                engine.started_account(key)
+                started_account.clone()
             } else if !task.account.as_ref().is_some_and(|chosen| chosen.agent == a.kind) {
                 Some(engine.chosen_account_id(&a.kind))
             } else {
@@ -1592,6 +1596,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
             .map(|f| FreshSessionView { seq: f.seq, tokens: f.tokens, window: f.window }),
         account_note,
         account: engine.chosen_task_account(task.id),
+        started_account,
         model_controls,
         // Only a refusal of this choice: one of an earlier choice of the same model is over.
         model_note: digest

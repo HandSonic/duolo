@@ -322,6 +322,10 @@ class Timeline(events: List<TaskEvent> = emptyList()) {
                 is TaskEvent.Kind.AgentError -> {
                     endGroup()
                     activity = null
+                    // Some agents emit the same diagnostic as a reply and as the failed turn's error.
+                    if ((list.lastOrNull() as? Item.Agent)?.text == kind.text) {
+                        at.remove(list.removeAt(list.lastIndex).seq)
+                    }
                     list += Item.Error(event.seq, kind.text)
                     at[event.seq] = event.at
                 }

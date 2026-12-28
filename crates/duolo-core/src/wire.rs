@@ -1331,10 +1331,12 @@ pub struct TaskOverview {
     /// otherwise. Absent when its agent has no accounts to pick from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// `account` was chosen for this task: only it is used, waiting when it runs out
-    /// ([`feature::TASK_ACCOUNT`]). Old computers don't send it.
+    /// The writer has its own account for the next launch ([`feature::TASK_ACCOUNT`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_pinned: bool,
+    /// The saved account token, which can differ from the running account after Switch Later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_account: Option<String>,
     /// How many times its writer was given work (a message, a start) since Duolo started; a relay names the one the
     /// user saw ([`crate::HandoffSeen::turn`]), so a message sent meanwhile isn't cut short.
     #[serde(default, skip_serializing_if = "is_zero_u64")]

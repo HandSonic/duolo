@@ -1386,6 +1386,13 @@ class AppModel(private val app: Application, private val reports: ErrorReportQue
         return scope.async { engine.requestAccounts(force, named) }
     }
 
+    suspend fun checkedAccounts(): AccountsOverview {
+        val source = engine ?: throw AppError.unauthorized
+        val reply = source.checkedAccounts()
+        if (source !== engine) throw AppError.unauthorized
+        return reply
+    }
+
     /** The name an account goes by: its email, or by where it came from ([index] from the agent's list, like the desktop). */
     fun accountName(account: AccountOverview, index: Int): String = when {
         account.email.isNotEmpty() -> account.email

@@ -20,6 +20,7 @@ import { openTaskPanel } from "../lib/taskPanels";
 import { terminalFor } from "../lib/terminals";
 import { useDiff } from "../lib/useDiff";
 import { AgentIcon } from "./AgentIcon";
+import { useBotAccountPicker } from "./BotAccountPicker";
 import type { ConfirmSpec } from "./Confirm";
 import { PermissionMenu, useLaunchSettings } from "./PermissionMenu";
 import { MergeDialog, PrDialog } from "./PublishDialogs";
@@ -130,6 +131,7 @@ export function TaskFooter(props: FooterProps) {
   const { task, agent, onError } = props;
   const t = useT();
   const chat = agent.surface === "chat";
+  const botAccounts = useBotAccountPicker(task, agent, !chat && !!props.bot);
   return (
     <footer className="task-footer">
       <div className="task-footer-main">
@@ -138,6 +140,7 @@ export function TaskFooter(props: FooterProps) {
           <span className="ellipsis">{agent.name}</span>
           <ChevronDown size={12} strokeWidth={1.75} className="dim" />
         </button>
+        {botAccounts?.button}
         {agent.role === "writer" && task.modelControls && (
           <TaskModelMenu
             key={JSON.stringify([task.id, agent.id, agent.surface, task.modelControls.account ?? task.account])}

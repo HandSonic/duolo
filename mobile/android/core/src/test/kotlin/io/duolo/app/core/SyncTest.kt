@@ -1010,10 +1010,38 @@ class SyncTest {
         rig.online()
         val first = background { assertNull(rig.engine.requestAccounts()) }
         val second = background { assertNull(rig.engine.requestAccounts(force = true)) }
-        until("asked") { rig.received.count { it.text("type") == "accounts" } == 2 }
+        val picker = async { rig.engine.checkedAccounts() }
+        until("asked") { rig.received.count { it.text("type") == "accounts" } == 3 }
         rig.desktop("""{"v":1,"type":"accounts","at":1,"autoSwitch":false,"agents":[]}""")
         first.await()
         second.await()
+        assertEquals(1L, picker.await().at)
+        rig.engine.stop()
+    }
+
+    @Test
+    fun botAccountSwitchWaitsForItsOwnCheckedReply() = test {
+        val rig = Rig()
+        rig.online()
+        val pending = async { rig.engine.checkedAccounts() }
+        until("asked") { rig.received.any { it.text("type") == "accounts" } }
+        val name = rig.received.last { it.text("type") == "accounts" }.text("request")
+        rig.desktop("""{"v":1,"type":"accounts","at":1,"agents":[],"request":"$name"}""")
+        rig.desktop("""{"v":1,"type":"accounts","at":2,"agents":[],"request":"another","checked":true}""")
+        rig.desktop("""{"v":1,"type":"accounts","at":3,"agents":[],"request":"$name","checked":true}""")
+        assertEquals(3L, pending.await().at)
+        rig.engine.stop()
+    }
+
+    @Test
+    fun uncheckedAccountReplyTimesOut() = test {
+        val rig = Rig(SyncEngine.Timing(backoff = { 5L }, answer = 500))
+        rig.online()
+        val pending = async { errorOf { rig.engine.checkedAccounts() } }
+        until("asked") { rig.received.any { it.text("type") == "accounts" } }
+        val name = rig.received.last { it.text("type") == "accounts" }.text("request")
+        rig.desktop("""{"v":1,"type":"accounts","at":1,"agents":[],"request":"$name"}""")
+        assertEquals(AppError.noAnswer, pending.await())
         rig.engine.stop()
     }
 

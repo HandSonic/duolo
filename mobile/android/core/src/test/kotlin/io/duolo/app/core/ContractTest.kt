@@ -467,6 +467,18 @@ class BehaviorContractTest {
     }
 
     @Test
+    fun botAccountChoices() {
+        val fixture = contract.at("botAccount")
+        val accounts = WireJson.decodeFromJsonElement<List<AccountOverview>>(fixture.at("accounts"))
+        for (c in fixture.at("cases").jsonArray) {
+            val row = task(c.at("task"))
+            val pick = c.at("pick").jsonPrimitive.contentOrNull
+            assertEquals(c.toString(), c.at("saved").jsonPrimitive.contentOrNull, Usage.savedAccount(row))
+            assertEquals(c.toString(), c.at("canSwitch").jsonPrimitive.boolean, Usage.canSwitch(row, pick, accounts))
+        }
+    }
+
+    @Test
     fun findingPicks() {
         for (c in contract.at("findingPicks").at("cases").jsonArray) {
             val review = WireJson.decodeFromJsonElement<ReviewOverview>(

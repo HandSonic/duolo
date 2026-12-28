@@ -556,6 +556,8 @@ mod tests {
         assert!(engine.available_agent(&AgentKind("toy".into())).is_ok());
         assert!(engine.start_agent(first).is_ok());
         assert!(engine.set_task_permission(id, None, true).is_err());
+        assert!(engine.set_task_account(id, Some(""), true).is_err());
+        assert_eq!(engine.chosen_task_account(id), None);
         assert_eq!(engine.session_id(first), session);
         let opts = crate::TaskOptions { writer: Some(original.clone()), ..Default::default() };
         assert!(engine.create_task_with(&project, "No new launch", &opts).is_err());

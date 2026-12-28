@@ -332,6 +332,10 @@ impl Engine {
     pub fn set_task_account(&mut self, task: TaskId, id: Option<&str>, restart: bool) -> Result<()> {
         let key = self.writer_key(task)?;
         let kind = self.plugin_of(key)?.kind();
+        // A disabled adapter can keep running, but it cannot be started again. Check before saving or stopping.
+        if restart {
+            self.available_agent(&kind)?;
+        }
         if let Some(id) = id {
             if !self.accounts_of(&kind)?.iter().any(|a| a.id() == id) {
                 return Err(UserError::AccountNotFound.into());

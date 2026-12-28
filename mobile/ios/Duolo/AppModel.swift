@@ -1242,6 +1242,13 @@ final class AppModel {
         return await engine.requestAccounts(force: force, request: request ?? UUID().uuidString)
     }
 
+    func checkedAccounts() async throws -> AccountsOverview {
+        guard let engine else { throw AppError.unauthorized }
+        let reply = try await engine.checkedAccounts()
+        guard self.engine === engine else { throw AppError.unauthorized }
+        return reply
+    }
+
     /// The name an account goes by: its email, or by where it came from (`index` from the agent's list, like the desktop).
     func accountName(_ account: AccountOverview, index: Int) -> String {
         if !account.email.isEmpty { return account.email }

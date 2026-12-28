@@ -8,6 +8,7 @@ import { api, type Agent, type AgentLogin, type Task, type TaskEvent } from "../
 import { onSetupReady, requestChatLogin, requestSetup } from "../lib/setup";
 import { onHostConnected, taskOn } from "../lib/hosts";
 import { isCommandTool } from "../lib/plugins";
+import { useBotAccountPicker } from "./BotAccountPicker";
 import { BotHome, type BotContext } from "./Bot";
 import { onAskBot, takeBotDraft } from "../lib/botHome";
 import { showBotPanel, useBotPanel } from "../lib/botPanel";
@@ -150,8 +151,15 @@ export function withCards(entries: Entry[], cards: ChatCard[]): Placed[] {
 export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, onError }: Props) {
   const t = useT();
   const talkKey = useTalkKey();
+  const botAccounts = useBotAccountPicker(task, agent, !!bot);
   const kindOf = useCallback((id: number) => task.agents.find((a) => a.id === id)?.kind, [task.agents]);
-  const { items, earlier } = useTimeline(task.id, kindOf);
+  const { items: history, earlier } = useTimeline(task.id, kindOf);
+  const items = useMemo(() => {
+    // The same diagnostic can arrive as both the last reply and the live error below it.
+    const last = history[history.length - 1];
+    return agent.error && last?.type === "message" && last.speaker === "agent" && last.agent === agent.id && last.text === agent.error
+      ? history.slice(0, -1) : history;
+  }, [history, agent.id, agent.error]);
   const working = agent.status === "running" || agent.status === "needs_input";
   const entries = useMemo(() => withChanges(items, fold(items, kindOf), working), [items, kindOf, working]);
   // Duolo Bot's earlier conversations stay out of sight until asked for.
@@ -424,7 +432,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     : voiceStarting ? t("common.pleaseWait")
     : recording ? t("voice.listening") : null;
   // 还没和 bot 说过话：显示它是谁、能做什么。
-  const welcome = bot && !items.some((i) => i.type === "message") && !draft?.text;
+  const welcome = bot && !agent.error && !items.some((i) => i.type === "message") && !draft?.text;
   const prefill = (value: string) => {
     setText(value);
     input.current?.focus();
@@ -538,8 +546,9 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
             <div className="chat-error">
               <div className="chat-error-title">{t("chat.agentError", { agent: agent.name })}</div>
               <div className="chat-error-detail">{agent.error}</div>
-              {logins.length > 0 && (
+              {(botAccounts || logins.length > 0) && (
                 <div className="chat-error-actions">
+                  {botAccounts?.inline}
                   {logins
                     .filter((login) => !(remote && login.terminal))
                     .map((login) => (
@@ -664,6 +673,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
                 </button>
               ) : picker.button}
               {!bot && Object.entries(sources).map(([id, s]) => s.control && <ErrorBoundary key={id} scope="plugin">{s.control}</ErrorBoundary>)}
+              {botAccounts?.button}
             </div>
             <div className="chat-input-actions">
               {agent.context && !bot && (

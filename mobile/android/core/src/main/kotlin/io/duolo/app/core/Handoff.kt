@@ -36,6 +36,14 @@ object Handoff {
 
 /** How usage reads, like the desktop's (app/src/lib/usage.ts; contract `usage`). Same as iOS. */
 object Usage {
+    fun savedAccount(task: TaskOverview): String? = task.pinnedAccount ?: task.account.takeIf { task.accountPinned }
+
+    /** A quota lookup can fail even when the agent itself is signed in. */
+    fun canSwitch(task: TaskOverview, pick: String?, accounts: List<AccountOverview>): Boolean {
+        val target = accounts.firstOrNull { if (pick == null) it.chosen else it.id == pick } ?: return false
+        return target.signedIn != false && (pick != savedAccount(task) || target.id != task.account)
+    }
+
     /** "5 hours", "Weekly", "Opus · Weekly". */
     fun windowName(t: Localizer, minutes: Int, model: String?): String {
         val span = when {

@@ -772,6 +772,18 @@ class SyncEngine(
             // Emitted first: whoever waits for the ask finds them there.
             is DesktopMessage.Accounts -> {
                 emit(Change.Accounts(message.accounts))
+                val name = message.accounts.request
+                if (name != null) {
+                    namedAccounts = true
+                    if (asks[name]?.key == "checkedAccounts") {
+                        if (!message.accounts.checked) return
+                        checkedReplies[name] = message.accounts
+                    }
+                } else if (!namedAccounts) {
+                    // Older hosts have no request IDs or checked flag.
+                    for ((id, ask) in asks) if (ask.key == "checkedAccounts") checkedReplies[id] = message.accounts
+                    settleAsk(null, "checkedAccounts", all = true)
+                }
                 // A computer that doesn't name them answers each ask twice, so which one an answer is for can't be
                 // told: the accounts as they are now answer all that wait.
                 settleAsk(message.accounts.request, "accounts", all = message.accounts.request == null)
@@ -1064,6 +1076,20 @@ class SyncEngine(
      */
     suspend fun requestAccounts(force: Boolean = false, request: String? = null): AppError? =
         ask("accounts", request) { PhoneMessage.Accounts(force, it) }
+
+    private var namedAccounts = false
+    private val checkedReplies = mutableMapOf<String, AccountsOverview>()
+
+    /** Use the exact answer that cleared this request, even if the shared account list changes meanwhile. */
+    suspend fun checkedAccounts(): AccountsOverview = withContext(confined) {
+        val name = UUID.randomUUID().toString()
+        try {
+            ask("checkedAccounts", name) { PhoneMessage.Accounts(false, it) }?.let { throw it }
+            checkedReplies[name] ?: throw AppError.noAnswer
+        } finally {
+            checkedReplies.remove(name)
+        }
+    }
 
     /** Asks for the tokens the agents used in the last [days] days, the days starting at this phone's midnight (they
      *  arrive as [Change.TokenUsage]). */

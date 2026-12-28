@@ -5071,6 +5071,58 @@ button.dropzone.is-over:hover:not(:disabled) {
 .account-picker {
   min-width: 0;
 }
+.bot-account-picker {
+  max-width: min(100%, 200px);
+  min-width: 0;
+}
+.dialog.bot-accounts {
+  width: min(420px, 94vw);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  background: var(--raised);
+}
+.bot-account-options {
+  margin-top: 12px;
+  min-height: 112px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.bot-account-options .menu-item {
+  height: auto;
+  min-height: 42px;
+  padding: 8px 10px;
+}
+.bot-account-options .menu-item[aria-pressed="true"] {
+  background: var(--selection);
+}
+.bot-account-options .meta {
+  color: var(--muted);
+}
+.bot-account-options .menu-item[aria-pressed="true"] .meta {
+  color: var(--text);
+}
+.bot-account-options .signed-out .grow .meta {
+  color: var(--need-text);
+}
+.bot-account-options .grow {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.bot-account-options .grow .meta {
+  max-width: none;
+}
+.bot-account-setup {
+  display: flex;
+  gap: 16px;
+  margin: 12px 0;
+}
+.bot-accounts [role="alert"] {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
 .account-picker-item > svg {
   flex: none;
 }
@@ -6113,6 +6165,9 @@ button.dropzone.is-over:hover:not(:disabled) {
   margin-top: 8px;
   white-space: normal;
   font: 12px/1.4 var(--sans, inherit);
+}
+.chat-error-actions:empty {
+  display: none;
 }
 .chat-composer {
   flex: none;

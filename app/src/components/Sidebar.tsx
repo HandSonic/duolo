@@ -634,7 +634,7 @@ export function Sidebar(props: Props) {
             key={accountPlugins.revision}
             task={quotaTask?.id ?? null}
             onScreen={taskOnScreen !== null && props.page === null}
-            taskAccount={quotaTask?.account || null}
+            taskAccount={quotaTask?.account ?? null}
             running={(() => {
               const status = quotaTask && writerOf(quotaTask)?.status;
               return status === "running" || status === "needs_input" || status === "idle";

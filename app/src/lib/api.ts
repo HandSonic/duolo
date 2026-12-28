@@ -234,6 +234,8 @@ export interface Task {
   accountNote: AccountNote | null;
   /** The account chosen for this task's writer (`AgentAccount.id`): only it is used. null: the one chosen for the agent. */
   account: string | null;
+  /** The running writer's account, including "" for the system default. */
+  startedAccount?: string;
   /** A model explicitly selected for the task, even before its writer starts. */
   model?: string;
   /** Present when the host supports changing the writer's model on this surface. */

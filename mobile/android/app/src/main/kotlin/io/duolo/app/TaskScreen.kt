@@ -323,6 +323,11 @@ fun TaskScreen(
                             deliverAsk = TaskPanelPick.PULL_REQUEST
                         }
                     }
+                    if (bot) {
+                        val failed = timeline.items.lastOrNull() is Timeline.Item.Error ||
+                            row.task.waiting.any { it.startsWith("quota-") || it.startsWith("restart-") }
+                        BotAccountPicker(row.task, failed)
+                    }
                     Composer(
                         draft, { draft = it }, Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
                         placeholder = if (bot) t("bot.placeholder") else t("mobile.composer"), focus = composerFocus,

@@ -716,6 +716,17 @@ public actor SyncEngine {
         case .accounts(let accounts):
             // Emitted first: whoever waits for the ask finds them there.
             emit(.accounts(accounts))
+            if let name = accounts.request {
+                namedAccounts = true
+                if asks[name]?.key == "checkedAccounts" {
+                    guard accounts.checked else { break }
+                    checkedReplies[name] = accounts
+                }
+            } else if !namedAccounts {
+                // Older hosts have no request IDs or checked flag.
+                for (name, ask) in asks where ask.key == "checkedAccounts" { checkedReplies[name] = accounts }
+                settle(nil, "checkedAccounts", all: true)
+            }
             // A computer that doesn't name them answers each ask twice, so which one an answer is for can't be told:
             // the accounts as they are now answer all that wait.
             settle(accounts.request, "accounts", all: accounts.request == nil)
@@ -1026,6 +1037,20 @@ public actor SyncEngine {
     @discardableResult
     public func requestAccounts(force: Bool = false, request named: String? = nil) async -> AppError? {
         await ask("accounts", name: named) { .accounts(force: force, request: $0) }
+    }
+
+    private var namedAccounts = false
+    private var checkedReplies: [String: AccountsOverview] = [:]
+
+    /// Use the exact answer that cleared this request, even if the shared account list changes meanwhile.
+    public func checkedAccounts() async throws -> AccountsOverview {
+        let name = UUID().uuidString
+        defer { checkedReplies[name] = nil }
+        if let error = await ask("checkedAccounts", name: name, { .accounts(force: false, request: $0) }) {
+            throw error
+        }
+        guard let reply = checkedReplies[name] else { throw AppError.noAnswer }
+        return reply
     }
 
     /// Asks for the tokens the agents used in the last `days` days, the days starting at this phone's midnight (they

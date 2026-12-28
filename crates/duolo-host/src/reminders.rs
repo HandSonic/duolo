@@ -45,11 +45,7 @@ pub fn waiting(snapshot: &Snapshot, task: &TaskView) -> Vec<String> {
     if let Some(waiting) = task.waiting.as_ref().filter(|_| task.state == TaskState::NeedsYou) {
         keys.push(format!("prompt-{}", waiting.seq));
     }
-    match &task.account_note {
-        Some(AccountNoteView::Waiting { seq, .. }) => keys.push(format!("quota-{seq}")),
-        Some(AccountNoteView::Failed { seq, .. }) => keys.push(format!("restart-{seq}")),
-        _ => {}
-    }
+    keys.extend(account_wait(task));
     if let Some(review) = &task.review {
         keys.extend(
             review
@@ -58,6 +54,23 @@ pub fn waiting(snapshot: &Snapshot, task: &TaskView) -> Vec<String> {
                 .filter(|f| pending::awaits_you(f.open, f.reply.as_ref().map(|r| r.fixed)) && !f.looked)
                 .map(|f| format!("review-{}-{}-{}", review.round.max(1), f.id, f.revision)),
         );
+    }
+    keys
+}
+
+fn account_wait(task: &TaskView) -> Option<String> {
+    match &task.account_note {
+        Some(AccountNoteView::Waiting { seq, .. }) => Some(format!("quota-{seq}")),
+        Some(AccountNoteView::Failed { seq, .. }) => Some(format!("restart-{seq}")),
+        _ => None,
+    }
+}
+
+/// The bot's account picker also needs its active wait, without adding an item to its approvals or reminders.
+pub fn phone_waiting(snapshot: &Snapshot, task: &TaskView) -> Vec<String> {
+    let mut keys = waiting(snapshot, task);
+    if Some(task.id) == snapshot.bot {
+        keys.extend(account_wait(task));
     }
     keys
 }
