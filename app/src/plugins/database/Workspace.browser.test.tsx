@@ -192,6 +192,60 @@ it("lists the project's connections first and keeps each one's SQL", async () =>
   }
 });
 
+function pendingQuery() {
+  let finish!: () => void;
+  const result = new Promise((done) => { finish = () => done(answer(["name"], [["old"]])); });
+  return { result, finish };
+}
+
+it("ignores a late query after switching the SQL tab to another connection", async () => {
+  const first = pendingQuery();
+  let queries = 0;
+  const w = await open({
+    library: [entry("a", "A"), entry("b", "B")],
+    run: (op) => op.action !== "query" ? null : ++queries === 1 ? first.result : answer(["name"], [["new"]]),
+  });
+  try {
+    await w.query("SELECT name FROM items");
+    await run(w);
+    const select = w.box.querySelector<HTMLSelectElement>(".db-runbar select")!;
+    await act(async () => {
+      select.value = "b";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await run(w);
+    await act(async () => first.finish());
+    const calls = w.calls.filter(([name, args]) => name === "run" && (args.operation as DatabaseOperation).action === "query");
+    expect(calls.map(([, args]) => args.id)).toEqual(["a", "b"]);
+    expect(select.value).toBe("b");
+    expect(w.box.querySelector(".db-grid tbody")?.textContent).toContain("new");
+  } finally {
+    await w.close();
+  }
+});
+
+it("drops a query result that arrives together with a new target for the same connection", async () => {
+  const first = pendingQuery();
+  const w = await open({ library: [entry("a", "A")], run: (op) => op.action === "query" ? first.result : null });
+  try {
+    await w.query("SELECT name FROM items");
+    await run(w);
+    const release = w.hold("library");
+    await w.setLibrary([entry("a", "Other", { target: sqlite("/other.db") })]);
+    await act(async () => {
+      // Deliver the library change first, but let both replies reach React before the next render.
+      const updating = release();
+      await Promise.resolve();
+      first.finish();
+      await updating;
+    });
+    expect(w.box.querySelector(".db-switch")?.textContent).toBe("Other");
+    expect(w.box.querySelector(".db-grid")).toBeNull();
+  } finally {
+    await w.close();
+  }
+});
+
 it("sends a saved form once and shows the new connection", async () => {
   const w = await open({ library: [], project: shop });
   try {

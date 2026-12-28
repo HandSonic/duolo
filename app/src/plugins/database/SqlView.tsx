@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Play, Sparkles, SquarePen, Star } from "lucide-react";
 import { errorMessage, useT } from "../../i18n";
 import { composing, kbd, matches } from "../../lib/platform";
@@ -45,7 +45,14 @@ export function SqlView({ doc, update, connection, connections, catalog, active,
   /** A statement that changes data, waiting to be run as one. */
   const [asking, setAsking] = useState("");
   const [height, setHeight] = useState(0.38);
-  const running = useRef(false);
+  const running = useRef<symbol | null>(null);
+  // The editor survives a change of connection or target. Its old run and prompts belong to the old target.
+  useLayoutEffect(() => {
+    setBusy(false);
+    setFailed(null);
+    setAsking("");
+    return () => { running.current = null; };
+  }, [connection.id, connection.generation]);
   const names = useMemo(() => ({ tables: (term: string) => catalog.tables(term), columns: (table: { schema: string; table: string }) => catalog.columns(table), write: catalog.write }), [catalog]);
   const current = statementAt(catalog.driver.kind, sql, Math.min(selection[0], sql.length), Math.min(selection[1], sql.length));
   const statement = current;
@@ -71,20 +78,25 @@ export function SqlView({ doc, update, connection, connections, catalog, active,
   const run = async (action: "query" | "execute", statement = current) => {
     if (!statement || running.current) return;
     if (action === "query" && writes(statement)) return setAsking(statement);
-    running.current = true;
+    const request = Symbol();
+    running.current = request;
     setBusy(true);
     setFailed(null);
     setAsking("");
     try {
       const result = await db.run(connection.id, { action, sql: statement });
-      update({ report: { id: crypto.randomUUID(), time: Date.now() / 1000, sql: statement, result, reusable: action === "query" } });
+      if (running.current === request) {
+        update({ report: { id: crypto.randomUUID(), time: Date.now() / 1000, sql: statement, result, reusable: action === "query" } });
+      }
       // It may have made, changed or dropped a table.
       if (action === "execute" && /^\s*(create|alter|drop|rename)\b/i.test(statement)) catalog.refresh();
     } catch (e) {
-      setFailed({ sql: statement, error: errorMessage(t, e) });
+      if (running.current === request) setFailed({ sql: statement, error: errorMessage(t, e) });
     } finally {
-      running.current = false;
-      setBusy(false);
+      if (running.current === request) {
+        running.current = null;
+        setBusy(false);
+      }
     }
   };
   return (
