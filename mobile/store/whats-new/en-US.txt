@@ -1,3 +1,3 @@
-• See the messages an agent has not read yet: have one read now, or take it back.
-• Stop an agent without losing the messages still waiting for it.
-• When a conversation goes back to an earlier message on the computer, the phone follows.
+• Opening a task's terminal is more reliable, also after the computer was away for a moment.
+• Android: the send button stays visible after you answer an agent's questions.
+• Crash reports without your content help us fix problems. You can turn them off in Settings.

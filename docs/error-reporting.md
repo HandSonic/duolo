@@ -10,7 +10,7 @@
 - **白名单，不靠脱敏**：自动上报的记录只含 Duolo 构建时就定下来的东西（源码位置、函数名、地址、版本、错误码）。
   错误原文可能带着路径、分支名、文件片段，一律不进记录，只写进本机的 `duolo.log`。
 - **不传 minidump**：里面是进程内存，可能有源码、对话和令牌。
-- **不弹窗**：开关和一次性提示之外，不因为出错打断用户。
+- **不弹窗**：默认开启，在设置里关；不提示，也不因为出错打断用户。
 
 ## 第 1 步：本地捕获（已完成）
 
@@ -18,13 +18,14 @@
 
 | 来源 | 怎么收 | 记录里有什么 |
 |---|---|---|
-| Rust panic | `errors::install` 装的 panic hook，桌面应用、命令行、`duolo serve` 都装 | 源码位置、每一帧的模块名和模块内偏移；panic 信息只有在源码里就是固定字符串时才记 |
+| Rust panic | `errors::install` 装的 panic hook，桌面应用、命令行、`duolo serve` 都装 | 源码位置、每一帧的模块名和模块内偏移；panic 信息只有在源码里就是固定字符串时才记，拼出来的只留系统错误码（`os error 32`） |
 | 界面异常 | `app/src/lib/errorReport.ts`：`error`、`unhandledrejection`、`ErrorBoundary` | 错误类型、堆栈和组件栈里属于 Duolo 自己脚本的位置 |
-| 命令失败 | `app/src/lib/invoke.ts`：界面调用的命令返回错误时；`errors::failed` 用于后台 | 命令名、`UserError` 错误码；内部错误另记类别（`io.NotFound`），不记原文 |
+| 命令失败 | `app/src/lib/invoke.ts`：界面调用的命令返回错误时；`errors::failed` 用于后台 | 命令名、`UserError` 错误码；内部错误另记类别（`io.NotFound`），不记原文；主机没连上（`hostNotConnected`）不算命令失败，不记 |
 | 原生崩溃 | `duolo-app/src/crashes.rs`：下次启动时读系统写的崩溃报告（macOS 的 `.ips`、Windows 的 `Report.wer`） | 信号或异常码、每一帧的模块名和偏移（Windows 只有出错的那一个地址） |
 | 没有正常退出 | `duolo-app/src/uptime.rs` 发现上次没有正常退出，又找不到系统的崩溃报告（Linux 总是这样） | 只有这件事本身；断电、强制退出也算 |
 
-每条记录还带最近 20 个界面命令的名字（`errors::action`），不带参数。
+每条记录还带最近 20 个界面命令的名字（`errors::action`），不带参数，命令行带的是运行的那条命令（`cli.automation.ls`）；以及系统版本（`system`，如 `15.2`、`10.0.26100`、`ubuntu 22.04`，
+取自 `duolo_core::system`），只收数字和 Linux 发行版的 ID。不收机型：它更容易让人认出是谁。
 
 - 同一个错误一次运行只记一条，一次运行最多 100 条。
 - 抛出的不是 `Error`（命令返回的错误对象、字符串）时不记，只写日志：没有堆栈，内容又不能要。
@@ -51,14 +52,16 @@
 - **发送**（`duolo_host::reports`）：只有桌面应用发。启动 45 秒后第一次，之后每 15 分钟看一次；没有待发的不联网；
   失败后加倍等待，最长 6 小时。同一个错误一天最多发一次，每天最多 20 个，崩溃先于命令失败。
 - **服务端**（`server/src/reports.ts`）：`POST /v1/reports`，有不认识的字段就整个拒绝（格式的样例见 `mobile/contract/reports.json`，
-  桌面、服务端、两个手机端的测试都读它）。不带账号、设备 ID、安装 ID；按地址限流只在内存里；应用、Nginx、APISIX 都不为这些接口记录地址。
+  桌面、服务端、两个手机端的测试都读它）。不带账号、设备 ID、安装 ID；按地址限流只在内存里；应用和 Nginx 不为这些接口记录地址；
+  国内那套的 APISIX 和别的业务共用，它的访问日志仍有 IP、时间和接口路径（不含内容），隐私政策里写明了。
   保留 30 天。
-- **聚合和告警**：同一个错误归为一组（`groupOf`）。没见过的、一小时内突然变多的发到 `REPORTS_WEBHOOK_URL`，同一组一天最多一次；
+- **聚合和告警**：同一个错误归为一组（`groupOf`）。没见过的、一小时内突然变多的发到 `REPORTS_WEBHOOK_URL`（飞书机器人收到卡片，其他收到 `{ text }`，见 `server/src/alert.ts`；
+  带类型、程序、系统和处理器、版本、时间、24 小时内的数量和分布、出错前的操作、代码位置），同一组一天最多一次；
   用户自己能处理的错误（有 `UserError` 错误码的）和“没有正常退出”只计数，不告警。
 - **查看**：`GET /v1/reports/groups` 和 `/v1/reports/groups/<编号>`，带 `REPORTS_ADMIN_TOKEN`。
-- **什么时候不发**（`reports::State`）：用户还没回应过提示（先留在本机）；关掉了；设了 `DO_NOT_TRACK` 或在 CI 里；
+- **什么时候不发**（`reports::State`）：关掉了；设了 `DO_NOT_TRACK` 或在 CI 里；
   用的不是官方服务器；开发版本（连 `http://localhost` 时除外，用来调试）。
-- **提示和设置**：角落里一次性的提示，不挡操作，点“好”或“关闭”之前什么都不发。设置 → 关于里能关，能看到发送过的原文。
+- **设置**：默认开着，不提示。0.2.53 会先在角落里提示一次，用户没回应过的，那一版留下的记录直接扔掉。设置文件损坏时当作关掉，读不了时先不发。设置 → 关于里能关，能看到发送过的原文。
   关着的时候发生的事，重新打开后也不发：开和关都清掉等着的记录，远程主机上的取回来扔掉。
 
 ## 第 3 步：诊断日志（已完成）
@@ -74,13 +77,13 @@
 
 - **原生崩溃**：见第 1 步的表。
 - **远程主机**：`duolo serve` 自己排队，桌面应用发送前用 `take_error_reports` 取走；主机上设了 `DO_NOT_TRACK` 就不给。
-- **手机**：和桌面同样的格式、提示和开关，一天最多发一次，回到前台时发。iOS 用 MetricKit 收崩溃（`AppModel+Reports.swift`），
+- **手机**：和桌面同样的格式和开关；登录页写明登录即同意发送，两端都在同意后才发（App Store 要求征得同意），一天最多发一次，回到前台时发。iOS 用 MetricKit 收崩溃（`AppModel+Reports.swift`），
   不装信号处理函数；Android 记没人接住的异常（只记类名和位置，不记原文），并从 `ApplicationExitInfo`（Android 11 起）补上原生崩溃和无响应（`Crashes.kt`）。
   手机上没有诊断日志。
 
 ## 上线前
 
-- 法务确认默认开启和隐私政策的措辞（国内、欧盟）。通不过就改成同意后开启：`reports::state_in` 和两个手机端把“没设置过”当作关，提示的按钮换成“开启”，其余不变。
+- 法务确认默认开启和隐私政策的措辞（国内、欧盟）。通不过就改成同意后开启：`reports::state_in` 和两个手机端把“没设置过”当作关，并加回征求同意的提示。
 - 隐私政策（`server/site/privacy.*.html`）的生效日期改成上线那天。
 - App Store 的 App Privacy 和 Google Play 的 Data safety 要加上“崩溃数据，不关联用户”。
 - 先部署服务端（设好 `REPORTS_ADMIN_TOKEN`、`REPORTS_WEBHOOK_URL`，并重新运行 `deploy.sh setup` 让 Nginx 不记这些请求），再发客户端。

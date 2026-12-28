@@ -53,6 +53,16 @@ pub struct Context {
     pub window: Option<u64>,
 }
 
+/// What the session was answered with last ([`Format::in_use`]): its settings as they are, whoever changed them (the
+/// user in its terminal, too).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InUse {
+    /// The full id, as the record names it.
+    pub model: String,
+    /// The reasoning level; None when the record doesn't say.
+    pub effort: Option<String>,
+}
+
 /// The tokens one reply used ([`Format::usage`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Usage {
@@ -141,6 +151,11 @@ pub(crate) trait Format: std::fmt::Debug + Send + Sync {
 
     /// The model a line with a context ([`Format::context`]) was answered by, when the record says.
     fn model(&self, _line: &Value) -> Option<String> {
+        None
+    }
+
+    /// The model and level a line says the session runs on; None from lines that don't say, or are a subagent's.
+    fn in_use(&self, _line: &Value) -> Option<InUse> {
         None
     }
 
@@ -459,12 +474,25 @@ pub struct Sessions {
     pub pinned: bool,
     /// 同一个目录里别的 Agent 的会话，不会认成它的。
     pub others: Vec<String>,
+    /// The agent went on without anyone reading: from then on, not from now.
+    pub since: Option<SystemTime>,
+    /// When whoever read it before went: what is dated later was read by nobody ([`Found::unread`]).
+    pub left: Option<SystemTime>,
+}
+
+/// An entry read, for whoever tells apart what was read before ([`Sessions::left`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub entry: Entry,
+    /// It is dated after [`Sessions::left`]. False when the format has no dates.
+    pub unread: bool,
 }
 
 /// In the background, follow an agent's transcript; dropping it stops the thread.
 #[derive(Debug)]
 pub struct Watch {
-    entries: Receiver<Entry>,
+    entries: Receiver<Found>,
+    in_use: Arc<Mutex<Option<InUse>>>,
     session: Arc<Mutex<Option<String>>>,
     target: Arc<Mutex<Option<String>>>,
     others: Arc<Mutex<Vec<String>>>,
@@ -523,16 +551,21 @@ impl Watch {
         let (sender, entries) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let pace = Arc::new(Pace::default());
-        let mut reader = Reader::new(format, worktree, data, SystemTime::now());
+        let mut reader = Reader::new(format, worktree, data, sessions.since.unwrap_or_else(SystemTime::now));
         *reader.others.lock().unwrap_or_else(|p| p.into_inner()) = sessions.others;
         reader.own = sessions.own;
+        reader.left = sessions.left.map(utc_stamp);
         let session = Arc::clone(&reader.session);
+        let in_use = Arc::clone(&reader.in_use);
         let target = Arc::new(Mutex::new(None));
         let others = Arc::clone(&reader.others);
         let (stopped, paced, target_lock) = (Arc::clone(&stop), Arc::clone(&pace), Arc::clone(&target));
         let spawned = thread::Builder::new().name("duolo-transcript".into()).spawn(move || {
             // Finding a resumed transcript can scan several directories; keep it off the caller's thread.
             reader.find_resumed();
+            if sessions.since.is_some() {
+                reader.catch_up();
+            }
             if sessions.pinned {
                 let pending = target_lock.lock().unwrap_or_else(|p| p.into_inner()).take();
                 if let Some(id) = pending {
@@ -558,6 +591,7 @@ impl Watch {
                     LOCATE_EVERY
                 };
                 let session = reader.session.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                let in_use = reader.in_use.lock().unwrap_or_else(|p| p.into_inner()).clone();
                 let found = if sessions.pinned { reader.poll_pinned(locate) } else { reader.poll_locating(locate) };
                 let new = !found.is_empty();
                 for entry in found {
@@ -565,8 +599,12 @@ impl Watch {
                         return;
                     }
                 }
-                // New entries, or the session it reads changed (its id is kept for resuming): tell the owner now.
-                if new || *reader.session.lock().unwrap_or_else(|p| p.into_inner()) != session {
+                // New entries, the session it reads changed (its id is kept for resuming), or what it runs on: tell
+                // the owner now.
+                if new
+                    || *reader.session.lock().unwrap_or_else(|p| p.into_inner()) != session
+                    || *reader.in_use.lock().unwrap_or_else(|p| p.into_inner()) != in_use
+                {
                     paced.raise();
                 }
                 let nudged = paced.nudged.swap(false, Ordering::Relaxed);
@@ -581,7 +619,7 @@ impl Watch {
         if let Ok(handle) = spawned {
             let _ = pace.thread.set(handle.thread().clone());
         }
-        Self { entries, session, target, others, stop, pace }
+        Self { entries, in_use, session, target, others, stop, pace }
     }
 
     /// 不读会话记录，只用 Agent 自己的命令列出会话、认出会话编号（见 `listing`）。
@@ -604,12 +642,24 @@ impl Watch {
         if let Ok(handle) = spawned {
             let _ = pace.thread.set(handle.thread().clone());
         }
-        Self { entries, session, target: Arc::new(Mutex::new(None)), others, stop, pace }
+        let (in_use, target) = (Arc::default(), Arc::default());
+        Self { entries, in_use, session, target, others, stop, pace }
     }
 
     /// 上次之后新写进会话记录的内容，马上返回。
     pub fn take(&self) -> Vec<Entry> {
+        self.take_found().into_iter().map(|found| found.entry).collect()
+    }
+
+    /// The same, each with whether it can have been read before.
+    pub fn take_found(&self) -> Vec<Found> {
         self.entries.try_iter().collect()
+    }
+
+    /// What the session was answered with last, since the agent started; None before its first reply, or when its
+    /// records don't say.
+    pub fn in_use(&self) -> Option<InUse> {
+        self.in_use.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Raise `changes` whenever new entries come in or the session changes, so whoever takes them needn't keep asking.
@@ -660,6 +710,8 @@ struct Reader {
     /// Agent 启动的时间（UTC，`YYYY-MM-DDTHH:MM:SS`），早于它的记录不要。
     since: String,
     since_time: SystemTime,
+    /// [`Sessions::left`], as `since` is written.
+    left: Option<String>,
     file: Option<PathBuf>,
     offset: u64,
     /// 读过的会话文件读到了哪里。
@@ -678,6 +730,8 @@ struct Reader {
     resumed: Option<(PathBuf, u64)>,
     /// 正在读的会话的编号。
     session: Arc<Mutex<Option<String>>>,
+    /// See [`Watch::in_use`].
+    in_use: Arc<Mutex<Option<InUse>>>,
 }
 
 impl Reader {
@@ -690,6 +744,7 @@ impl Reader {
             data,
             since: utc_stamp(since_time),
             since_time,
+            left: None,
             file: None,
             offset: 0,
             offsets: HashMap::new(),
@@ -700,13 +755,14 @@ impl Reader {
             others: Arc::new(Mutex::new(Vec::new())),
             resumed: None,
             session: Arc::new(Mutex::new(None)),
+            in_use: Arc::default(),
         }
     }
 
-    /// 最近写过的、不是别的 Agent 的会话文件和它的编号。
-    /// Agent 记的可能是解析过链接的真实路径（macOS 上 /var 是 /private/var 的链接），两个都找。
+    /// The folder as Duolo has it and as it really is: agents may record either (/var on macOS is a link to
+    /// /private/var; a folder on Windows may be behind a junction or a short name, `RUNNER~1`).
     fn worktrees(&self) -> Vec<PathBuf> {
-        let real = self.worktree.canonicalize().ok().filter(|real| *real != self.worktree);
+        let real = duolo_core::paths::real(&self.worktree).filter(|real| *real != self.worktree);
         [Some(self.worktree.clone()), real].into_iter().flatten().collect()
     }
 
@@ -718,6 +774,17 @@ impl Reader {
             let size = fs::metadata(&path).map_or(0, |m| m.len());
             (path, size)
         });
+    }
+
+    /// The session was written to while nobody read it: reads what is new by its time, near the file's end. Lines
+    /// without one can't be told apart, so those stay unread.
+    fn catch_up(&mut self) {
+        if !self.format.dated() {
+            return;
+        }
+        if let Some((path, from)) = &mut self.resumed {
+            *from = line_start(path, from.saturating_sub(CATCH_UP_BYTES)).unwrap_or(*from);
+        }
     }
 
     fn locate(&mut self) -> Option<(PathBuf, Option<String>)> {
@@ -775,7 +842,7 @@ impl Reader {
         *self.session.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
     }
 
-    fn poll_pinned(&mut self, locate: Duration) -> Vec<Entry> {
+    fn poll_pinned(&mut self, locate: Duration) -> Vec<Found> {
         if self.file.is_none() {
             let due = self.located_at.is_none_or(|t| t.elapsed().unwrap_or_default() >= locate);
             if due {
@@ -793,11 +860,11 @@ impl Reader {
     /// 新写进会话记录的内容。
     #[cfg(test)]
     fn poll(&mut self) -> Vec<Entry> {
-        self.poll_locating(LOCATE_EVERY)
+        self.poll_locating(LOCATE_EVERY).into_iter().map(|found| found.entry).collect()
     }
 
     /// The same, looking for another session file when the last look is `locate` ago.
-    fn poll_locating(&mut self, locate: Duration) -> Vec<Entry> {
+    fn poll_locating(&mut self, locate: Duration) -> Vec<Found> {
         let due = self.located_at.is_none_or(|t| t.elapsed().unwrap_or_default() >= locate);
         if due {
             self.located_at = Some(SystemTime::now());
@@ -815,7 +882,7 @@ impl Reader {
         self.read_current()
     }
 
-    fn read_current(&mut self) -> Vec<Entry> {
+    fn read_current(&mut self) -> Vec<Found> {
         // The session it reads turned out to be another agent's (another task in the same folder claimed it): not
         // read any further.
         let current = self.session.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -845,19 +912,42 @@ impl Reader {
         self.partial.push_str(&buf);
         let Some(end) = self.partial.rfind('\n') else { return Vec::new() };
         let complete: String = self.partial.drain(..=end).collect();
-        complete
+        let mut in_use = None;
+        let date = |v: &Value| {
+            let date = v.get("timestamp").or_else(|| v.get("created_at")).and_then(Value::as_str);
+            date.map(|date| date.get(..19).unwrap_or(date).to_string())
+        };
+        let entries = complete
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|v| {
-                !self.format.dated()
-                    || v.get("timestamp")
-                        .or_else(|| v.get("created_at"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|t| t.get(..19).unwrap_or(t) >= &self.since[..])
+            .filter(|v| !self.format.dated() || date(v).is_some_and(|date| date >= self.since))
+            .inspect(|v| in_use = self.format.in_use(v).or(in_use.take()))
+            .flat_map(|v| {
+                let unread =
+                    self.format.dated() && self.left.as_ref().is_some_and(|left| date(&v).as_ref() > Some(left));
+                self.format.parse(&v).into_iter().map(move |entry| Found { entry, unread })
             })
-            .flat_map(|v| self.format.parse(&v))
-            .collect()
+            .collect();
+        if in_use.is_some() {
+            *self.in_use.lock().unwrap_or_else(|p| p.into_inner()) = in_use;
+        }
+        entries
     }
+}
+
+/// How much of a session's end is looked through for what was written while nobody read it.
+const CATCH_UP_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Where the first whole line from `offset` on starts.
+fn line_start(path: &Path, offset: u64) -> std::io::Result<u64> {
+    if offset == 0 {
+        return Ok(0);
+    }
+    let mut file = File::open(path)?;
+    // The byte before: at the start of a line already, that line is it.
+    file.seek(SeekFrom::Start(offset - 1))?;
+    let skipped = BufReader::new(file).skip_until(b'\n')?;
+    Ok(offset - 1 + skipped as u64)
 }
 
 /// 读上下文大小时最多读会话文件末尾多少。
@@ -871,7 +961,7 @@ pub(crate) fn context_of(
     worktree: &Path,
     id: &str,
 ) -> Option<(Context, Option<String>)> {
-    let real = worktree.canonicalize().ok();
+    let real = duolo_core::paths::real(worktree);
     let path = [Some(worktree), real.as_deref()].into_iter().flatten().find_map(|w| format.find(data, w, id))?;
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -977,6 +1067,11 @@ pub(crate) fn tool_target(input: &Value) -> String {
         Value::Array(parts) => short(&parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
         _ => input["description"].as_str().map(short).unwrap_or_default(),
     }
+}
+
+/// A field of a record that says something: a string, not empty.
+fn said(field: &Value) -> Option<String> {
+    field.as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 /// 第一行，最多 160 个字符。
@@ -1161,6 +1256,19 @@ mod tests {
             vec![Entry::Agent("Looking.".into()), Entry::Tool { tool: "Edit".into(), target: "src/guard.ts".into() }]
         );
         assert!(r.poll().is_empty());
+        let in_use = || r.in_use.lock().unwrap().clone().map(|u| (u.model, u.effort));
+        assert_eq!(in_use(), None, "a reply that doesn't say");
+        // The last reply counts: the user changed both in the terminal. Not a subagent's, nor a made-up one.
+        let mut say = |model: &str, effort: &str, side: bool| {
+            writeln!(f, r#"{{"type":"assistant","isSidechain":{side},"timestamp":"{now}Z","effort":"{effort}","message":{{"model":"{model}"}}}}"#).unwrap();
+        };
+        say("claude-opus-5-5", "medium", false);
+        say("claude-opus-5-6", "high", false);
+        say("claude-haiku-5-5", "low", true);
+        say("<synthetic>", "low", false);
+        assert!(r.poll().is_empty());
+        let in_use = r.in_use.lock().unwrap().clone().unwrap();
+        assert_eq!((in_use.model.as_str(), in_use.effort.as_deref()), ("claude-opus-5-6", Some("high")));
     }
 
     #[test]
@@ -1270,16 +1378,25 @@ mod tests {
         assert_eq!(r.poll(), vec![Entry::User("after".into())]);
     }
 
-    /// Agent 记的是解析过链接的真实路径，Duolo 手里的是带链接的。
-    #[cfg(unix)]
+    /// The agent recorded the real path, Duolo has the one with a link in it.
     #[test]
     fn finds_sessions_recorded_under_the_real_path() {
         let data = tempfile::tempdir().unwrap();
         let place = tempfile::tempdir().unwrap();
-        let real = place.path().canonicalize().unwrap().join("real");
+        let real = duolo_core::paths::real(place.path()).unwrap().join("real");
         fs::create_dir(&real).unwrap();
         let link = place.path().join("link");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&real, &link).unwrap();
+        // A junction: a symbolic link needs rights most Windows users don't have.
+        #[cfg(windows)]
+        assert!(duolo_core::process::command("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &real])
+            .output()
+            .unwrap()
+            .status
+            .success());
         let dir = data.path().join("projects").join(claude::dir_name(&real));
         fs::create_dir_all(&dir).unwrap();
         let line = format!(r#"{{"type":"user","timestamp":"{}Z","message":{{"content":"hello"}}}}"#, soon());

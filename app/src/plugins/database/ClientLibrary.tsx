@@ -6,7 +6,7 @@ import { Check, Copy, Download, FileArchive, FolderOpen, RotateCw } from "lucide
 import { open } from "@tauri-apps/plugin-dialog";
 import { errorMessage, useT } from "../../i18n";
 import { isMac } from "../../lib/platform";
-import { Db } from "./DatabaseDialog";
+import { Db } from "./context";
 import type { ClientSource, ClientStatus, DatabaseDriver } from "./api";
 
 /** The agent a command can go to: the writer of the task the window was opened from. */

@@ -31,6 +31,8 @@ fn machine() -> Machine {
         {"id":"wsl:Ubuntu","name":"Ubuntu","launch":{"kind":"wsl","distro":"Ubuntu"}},
         {"id":"wsl:Debian","name":"Debian","launch":{"kind":"wsl","distro":"Debian"}}]}"#;
     std::fs::write(desktop.join("hosts.json"), hosts).unwrap();
+    // Whatever this computer's language is: what it says is checked.
+    std::fs::write(desktop.join("settings.json"), r#"{"language":"en"}"#).unwrap();
     // `wsl.exe -d <distro> --exec <program> <args>…`: the program in the distro, with its home and not Windows'
     // environment.
     let wsl = dir.path().join("wsl.exe");
@@ -105,6 +107,25 @@ fn status_shows_the_hosts_tasks() {
 
     let out = m.duolo(&["ls"]);
     assert!(text(&out).contains("#wsl:Ubuntu/1"), "{}", text(&out));
+}
+
+/// Once nobody reads the output, the hosts aren't asked: one that doesn't answer would hold up the prompt.
+#[test]
+fn a_list_nobody_reads_on_asks_no_host() {
+    let m = machine();
+    let asked = m.desktop.join("asked");
+    std::fs::write(&m.wsl, format!("#!/bin/sh\ntouch '{}'\n", asked.display())).unwrap();
+    let ls = |stdout: std::process::Stdio| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_duolo"));
+        cmd.arg("ls").env("DUOLO_HOME", &m.desktop).env("DUOLO_TEST_WSL_EXE", &m.wsl);
+        assert!(cmd.stdout(stdout).status().unwrap().success());
+    };
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ls(writer.into());
+    assert!(!asked.exists());
+    ls(std::process::Stdio::null());
+    assert!(asked.exists(), "the stand-in is asked otherwise");
 }
 
 /// Commands for a host's task change it there, with the host's own number.

@@ -182,12 +182,56 @@ fn split_remote<'a>(name: &'a str, remotes: &[String]) -> Option<(&'a str, &'a s
 }
 
 /// How long fetching from a remote may take before it is given up (a server that doesn't answer, a dead connection).
-pub(crate) const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Fetches the remotes' branches (`git fetch --all --prune`), never asking for a password. Takes seconds and needs the
 /// network: never while holding the engine's lock. Given up after [`FETCH_TIMEOUT`].
 pub fn fetch_branches(root: &Path) -> Result<()> {
     git_within(root, &["fetch", "--quiet", "--all", "--prune", "--no-tags"], FETCH_TIMEOUT)
+}
+
+/// The remote branch a review was merged into on the code host, which the local copy knows nothing of until it is
+/// fetched: changes are counted from there too (see [`fork_point`]).
+#[derive(Debug)]
+pub struct MergedBase {
+    /// The repository's own git folder, where git runs: a worktree can't be moved or deleted on Windows meanwhile.
+    common: PathBuf,
+    remote: String,
+    branch: String,
+    /// `refs/remotes/origin/main`
+    tracking: String,
+    head: String,
+}
+
+impl MergedBase {
+    /// For a review of `head` that went into `into`, from the checkout at `worktree` based on `base`. None when a
+    /// fetch wouldn't change what counts: `base` tracks no remote branch, or another than the review went into.
+    pub fn find(worktree: &Path, base: &str, into: &str, head: &str) -> Result<Option<Self>> {
+        let base = base_ref(worktree, base);
+        let full = |name: &str| git(worktree, &["rev-parse", "--verify", "--quiet", "--symbolic-full-name", name]);
+        let Ok(tracking) = full(&format!("{base}@{{upstream}}")).or_else(|_| full(&base)) else { return Ok(None) };
+        let remotes: Vec<String> = git(worktree, &["remote"])?.lines().map(String::from).collect();
+        let name = tracking.strip_prefix("refs/remotes/").and_then(|name| split_remote(name, &remotes));
+        let Some((remote, branch)) = name.filter(|(_, branch)| *branch == into) else { return Ok(None) };
+        let (remote, branch) = (remote.to_string(), branch.to_string());
+        let common = worktree.join(git(worktree, &["rev-parse", "--git-common-dir"])?);
+        Ok(Some(Self { common, remote, branch, tracking, head: head.to_string() }))
+    }
+
+    fn has_head(&self) -> bool {
+        git(&self.common, &["merge-base", "--is-ancestor", &self.head, &self.tracking]).is_ok()
+    }
+
+    /// Fetches the branch unless it has the review's commits, and tells whether it has them now: not after a squashed
+    /// or rebased merge. Moves no local branch. Needs the network: never while holding the engine's lock.
+    pub fn fetch(&self, timeout: std::time::Duration) -> Result<bool> {
+        if self.has_head() {
+            return Ok(true);
+        }
+        let refspec = format!("+refs/heads/{}:{}", self.branch, self.tracking);
+        git_within(&self.common, &["fetch", "--quiet", "--no-tags", &self.remote, &refspec], timeout)?;
+        Ok(self.has_head())
+    }
 }
 
 /// The local branch to start a task from when `base` is a remote-tracking branch (`origin/topic`); None for any other
@@ -571,8 +615,72 @@ pub fn find_repos(roots: &[PathBuf], limit: usize) -> Vec<PathBuf> {
     found.into_iter().take(limit).map(|(_, path)| path).collect()
 }
 
-/// 基于 `base` 新建分支 `branch`，并在 `path` 创建 worktree。
+/// Makes the branch `branch` from `base`, checked out in a new worktree at `path`.
 pub fn add_worktree(root: &Path, path: &Path, branch: &str, base: &str) -> Result<()> {
+    worktree_add(root, path, &["-b", branch], base)
+}
+
+/// Checks out the local branch `branch`, there already, in a new worktree at `path`. Git refuses one checked out
+/// somewhere else (see [`direct_branch`]), also in a folder deleted since: only then is it told to go ahead, which
+/// leaves what it recorded of that folder alone.
+pub fn add_worktree_on(root: &Path, path: &Path, branch: &str) -> Result<()> {
+    let holders = merge::holders(root, branch)?;
+    let gone = !holders.is_empty() && holders.iter().all(|(_, there)| !there);
+    worktree_add(root, path, if gone { &["--force"] } else { &[] }, branch)
+}
+
+/// A branch a task can work right on, as [`direct_branch`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectBranch {
+    /// The local branch; made by [`track_remote_branch`] from `remote` when it isn't there yet.
+    pub name: String,
+    /// The remote-tracking branch picked that it follows: brought up to date with it first.
+    pub remote: Option<String>,
+    pub place: BranchPlace,
+}
+
+/// Where a branch is checked out: git keeps it in one folder at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchPlace {
+    /// Nowhere: it can have a worktree.
+    Free,
+    /// In the repository's own folder.
+    Here,
+    /// In another folder, or in one that is rebasing it.
+    Elsewhere(PathBuf),
+}
+
+/// The local branch a task would work right on when `picked` is chosen in `root` (None: the one checked out), and where
+/// that is checked out. A remote one (`origin/topic`) is the local `topic` that tracks it, tracks nothing, or isn't there
+/// yet. None when no branch is meant: a detached HEAD, a name that isn't a branch, or a local `topic` that tracks
+/// something else. Only looks: nothing is fetched or changed.
+pub fn direct_branch(root: &Path, picked: Option<&str>) -> Result<Option<DirectBranch>> {
+    let checked_out = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+    let picked = picked.map(str::trim).filter(|b| !b.is_empty());
+    let Some(wanted) = picked.map(String::from).or_else(|| checked_out.clone()) else { return Ok(None) };
+    let (name, remote) = if picked.is_none() || branch_exists(root, &wanted) {
+        (wanted, None)
+    } else {
+        let Some(name) = tracking_name(root, &wanted) else { return Ok(None) };
+        let upstream = local_upstreams(root)?.into_iter().find(|(local, _)| *local == name).map(|(_, up)| up);
+        match upstream.as_deref() {
+            Some("") => (name, None),
+            Some(up) if up != format!("refs/remotes/{wanted}") => return Ok(None),
+            _ => (name, Some(wanted)),
+        }
+    };
+    let place = match merge::holders(root, &name)?.into_iter().find(|(_, there)| *there) {
+        None => BranchPlace::Free,
+        // Rebasing it there, the folder is on no branch.
+        Some((at, _)) if duolo_core::paths::same_folder(&at, root) && checked_out.as_ref() == Some(&name) => {
+            BranchPlace::Here
+        }
+        Some((at, _)) => BranchPlace::Elsewhere(at),
+    };
+    Ok(Some(DirectBranch { name, remote, place }))
+}
+
+fn worktree_add(root: &Path, path: &Path, options: &[&str], from: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -580,7 +688,7 @@ pub fn add_worktree(root: &Path, path: &Path, branch: &str, base: &str) -> Resul
     let turn = worktrees_turn(root);
     std::thread::scope(|scope| {
         let turn = turn.lock().unwrap_or_else(|p| p.into_inner());
-        let adding = scope.spawn(|| git(root, &["worktree", "add", "-b", branch, path_str, base]));
+        let adding = scope.spawn(|| git(root, &[&["worktree", "add"], options, &[path_str, from]].concat()));
         while !adding.is_finished() && !is_recorded(path) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1173,6 +1281,22 @@ pub fn base_ref(worktree: &Path, base: &str) -> String {
         .chain(["main", "master", "origin/main", "origin/master"].map(String::from))
         .find(|name| exists(name))
         .unwrap_or_else(|| base.to_string())
+}
+
+/// What a task working right on the local branch `branch` is compared with and merged into: the repository's default
+/// branch (`origin/HEAD`'s, or main / master, there locally or on origin). The default branch itself, or a repository
+/// with no such branch, has nothing to go into: then the commit `branch` is at now, so what the task adds still shows.
+pub fn base_for_branch(root: &Path, branch: &str) -> Result<String> {
+    let head = git(root, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).ok();
+    let default = head
+        .iter()
+        .filter_map(|name| name.strip_prefix("origin/"))
+        .chain(["main", "master"])
+        .find(|name| branch_exists(root, name) || ref_exists(root, &format!("refs/remotes/origin/{name}")));
+    match default {
+        Some(name) if name != branch => Ok(name.to_string()),
+        _ => git(root, &["rev-parse", "--short=10", &format!("refs/heads/{branch}^{{commit}}")]),
+    }
 }
 
 /// How many commits on the branch aren't in `base` yet, and how many files are uncommitted (modified or new, not ignored).
@@ -2299,6 +2423,45 @@ mod tests {
         std::fs::write(repo.join("other.txt"), "1\n").unwrap();
         commit_all(&repo, "others").unwrap();
         assert_ne!(glance(&paths), committed, "the base branch moved");
+    }
+
+    /// A task whose pull request was merged on the code host has no changes once its base was fetched.
+    #[test]
+    fn a_merge_on_the_remote_counts_once_its_base_is_fetched() {
+        let (dir, repo, wt) = repo_with_worktree();
+        let main = current_branch(&repo).unwrap();
+        // Without a remote there is nothing to fetch.
+        assert!(MergedBase::find(&wt, &main, &main, "HEAD").unwrap().is_none());
+
+        let host = dir.path().join("host.git");
+        git(dir.path(), &["clone", "-q", "--bare", &repo.to_string_lossy(), &host.to_string_lossy()]).unwrap();
+        git(&repo, &["remote", "add", "origin", &host.to_string_lossy()]).unwrap();
+        git(&repo, &["fetch", "-q", "origin"]).unwrap();
+        git(&repo, &["branch", "-q", &format!("--set-upstream-to=origin/{main}"), &main]).unwrap();
+        std::fs::write(wt.join("mine.txt"), "1\n").unwrap();
+        commit_all(&wt, "mine").unwrap();
+        let head = git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        // Merged there, as the code host does: this repository hears nothing of it.
+        git(&wt, &["push", "-q", "origin", &format!("HEAD:refs/heads/{main}")]).unwrap();
+        git(&repo, &["update-ref", &format!("refs/remotes/origin/{main}"), &main]).unwrap();
+        assert_eq!(diff_stat(&wt, &main).unwrap().files, 1);
+        let (stamp, local) = (refs_stamp(&wt, &main), git(&repo, &["rev-parse", &main]).unwrap());
+
+        let merged = |head: &str| MergedBase::find(&wt, &main, &main, head).unwrap().unwrap();
+        assert!(merged(&head).fetch(FETCH_TIMEOUT).unwrap());
+        assert!(diff_stat(&wt, &main).unwrap().is_empty());
+        assert_ne!(refs_stamp(&wt, &main), stamp, "the task is counted again");
+        assert_eq!(git(&repo, &["rev-parse", &main]).unwrap(), local, "the user's branch stays");
+
+        // Went into another branch than the task's changes are counted from: a fetch wouldn't change them.
+        assert!(MergedBase::find(&wt, &main, "release", &head).unwrap().is_none());
+        // Squashed: what went in isn't the task's commit.
+        let squashed = "0123456789012345678901234567890123456789";
+        assert!(!merged(squashed).fetch(FETCH_TIMEOUT).unwrap());
+        // It has the merge now: the remote isn't asked again.
+        std::fs::remove_dir_all(&host).unwrap();
+        assert!(merged(&head).fetch(FETCH_TIMEOUT).unwrap());
+        assert!(merged(squashed).fetch(FETCH_TIMEOUT).is_err(), "asked for another");
     }
 
     /// A stamp proves nothing while a file it stamps was just written: another write could share its timestamp.

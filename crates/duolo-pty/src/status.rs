@@ -14,8 +14,9 @@ const MAX_BODY: usize = 4096;
 pub(crate) const QUERY_REPLY: &[u8] =
     b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
 
-/// 程序报告的状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The state a program reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Reported {
     Idle,
     Working,

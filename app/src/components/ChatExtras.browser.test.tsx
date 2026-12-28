@@ -208,7 +208,7 @@ it("leaves out what was taken back", async () => {
 it("finds words in the chat, across formatting but not across messages", async () => {
   await show([said(1, "user", "Rename the parser"), said(2, "agent", "The **pars**er is renamed"), said(3, "agent", "par"), said(4, "agent", "ser")]);
   expect(findText(one(".chat-column"), "PARSER").map((r) => r.toString())).toEqual(["parser", "parser"]);
-  const keys = isMac ? { metaKey: true } : { ctrlKey: true, shiftKey: true };
+  const keys = isMac ? { metaKey: true } : { ctrlKey: true };
   await act(async () => {
     window.dispatchEvent(
       new CustomEvent("duolo:task-shortcut", { detail: new KeyboardEvent("keydown", { key: "f", code: "KeyF", cancelable: true, ...keys }) }),

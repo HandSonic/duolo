@@ -150,6 +150,17 @@ pub struct TaskOptions {
     pub repos: Vec<PathBuf>,
     /// The branch each of `repos` starts from, where chosen; otherwise the branch checked out in it.
     pub bases: Vec<(PathBuf, String)>,
+    /// Works right on `base` instead of making a branch from it (`branch` then means nothing): in a worktree of its
+    /// own, or in the repository's folder when that has the branch checked out. For a task of one repository; with
+    /// `repos` a new branch is made as usual.
+    pub on_base: bool,
+}
+
+impl TaskOptions {
+    /// The task works right on its base branch, see `on_base`.
+    pub(crate) fn works_on_base(&self) -> bool {
+        self.on_base && self.repos.is_empty()
+    }
 }
 
 /// For a multi-repo task's reviewer (prompts are in English, docs/i18n.md): the other repositories the task changes,
@@ -366,6 +377,8 @@ enum Place {
     Folder { folder: PathBuf, skip_setup: bool },
     /// In worktrees of its repositories, the main one and `others`, each from its base.
     Worktree { repo: PathBuf, base: String, others: Vec<(PathBuf, String)> },
+    /// In a worktree of `repo` on `branch`, a local branch there already.
+    Branch { repo: PathBuf, branch: String, base: String },
 }
 
 impl TaskGround {
@@ -414,7 +427,8 @@ impl TaskGround {
         if let Some(repo) = committed {
             // The name the user chose: one git refuses, or that exists (in any of the task's repositories), is said
             // at once.
-            if let Some(name) = opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            let named = opts.branch.as_deref().filter(|_| !opts.works_on_base());
+            if let Some(name) = named.map(str::trim).filter(|b| !b.is_empty()) {
                 if !duolo_git::is_valid_branch_name(repo, name) {
                     return Err(UserError::InvalidBranch { name: name.into() }.into());
                 }
@@ -451,6 +465,23 @@ impl TaskGround {
             Some(base) => Ok(base.to_string()),
             None => duolo_git::current_branch(repo),
         };
+        if opts.works_on_base() {
+            let found = duolo_git::direct_branch(&repo, opts.base.as_deref())?;
+            // No branch at all (a detached HEAD), or a remote one no local one could be made for.
+            let Some(branch) = found.filter(|b| duolo_git::branch_exists(&repo, &b.name)) else {
+                return Err(UserError::BaseNotUsable { name: base_of(&repo, opts.base.as_deref())? }.into());
+            };
+            let place = match branch.place {
+                duolo_git::BranchPlace::Free => {
+                    let base = duolo_git::base_for_branch(&repo, &branch.name)?;
+                    Place::Branch { repo, branch: branch.name, base }
+                }
+                // Where it is, as it is, as with new tasks' worktrees switched off.
+                duolo_git::BranchPlace::Here => Place::Folder { folder: repo, skip_setup: true },
+                duolo_git::BranchPlace::Elsewhere(at) => return Err(branch_in_use(branch.name, &at)),
+            };
+            return Ok(LookedTask { ground: self, place });
+        }
         let base = base_of(&repo, opts.base.as_deref())?;
         let others = companion_repos(Some(&repo), &opts.repos)
             .into_iter()
@@ -462,6 +493,10 @@ impl TaskGround {
             .collect::<Result<_>>()?;
         Ok(LookedTask { ground: self, place: Place::Worktree { repo, base, others } })
     }
+}
+
+pub(crate) fn branch_in_use(name: String, at: &Path) -> anyhow::Error {
+    UserError::BranchInUse { name, path: at.display().to_string() }.into()
 }
 
 /// Files at the top of a folder of repositories that agents read for instructions: a multi-repo task's folder links
@@ -528,6 +563,13 @@ fn is_our_link(path: &Path, project: Option<&Path>) -> bool {
 pub(crate) fn take_back_task(task: &Task, made: &[bool], fork: bool, project: Option<&Path>) {
     for (checkout, _) in task.checkouts().iter().zip(made).filter(|(_, made)| **made) {
         if let Some(repo) = checkout.repo {
+            // The branch is the user's, there before the task: only the worktree goes.
+            if task.existing_branch {
+                if let Err(err) = duolo_git::remove_worktree(repo, checkout.worktree, false) {
+                    eprintln!("kept {} of a task that wasn't added: {err:#}", checkout.worktree.display());
+                }
+                continue;
+            }
             crate::ops::take_back(repo, checkout.worktree, checkout.branch, fork);
         }
     }
@@ -578,9 +620,16 @@ impl NewTask {
             Some(from) => duolo_git::snapshot_commit(from, crate::switch::FORK_MESSAGE).and_then(|snapshot| {
                 duolo_git::add_worktree_like(&self.repo, &self.task.worktree, &self.task.branch, &snapshot)
             }),
+            None if self.task.existing_branch => {
+                duolo_git::add_worktree_on(&self.repo, &self.task.worktree, &self.task.branch)
+            }
             None => duolo_git::add_worktree(&self.repo, &self.task.worktree, &self.task.branch, &self.task.base),
         };
         if let Err(err) = main {
+            // A checkout hook that fails leaves the worktree: it would keep the user's branch from being used elsewhere.
+            if self.task.existing_branch && self.task.worktree.exists() {
+                take_back_task(&self.task, &[true], false, None);
+            }
             if let Some(root) = &self.task.root {
                 remove_task_folder(root, self.linked_from());
             }
@@ -636,6 +685,8 @@ impl NewTask {
 /// 正在关闭的任务，见 [`Engine::begin_close`]。
 #[derive(Debug)]
 pub struct Closing {
+    /// Duolo's data folder.
+    root: PathBuf,
     task: Task,
     repo: Option<PathBuf>,
     /// The project's folder: a multi-repo task's links point into it.
@@ -652,6 +703,8 @@ impl Closing {
     pub fn run(&mut self) -> Result<Closed> {
         // Agent 都停下来之后再保存，免得保存之后又写进来新的改动。
         stop_all(std::mem::take(&mut self.sessions), std::mem::take(&mut self.chats), self.review.take());
+        // Closed by another process than the one that runs them, or while none is there.
+        crate::kept::end_task(&self.root, self.task.id)?;
         let task = &self.task;
         let mut closed = Closed::default();
         // Runs right in a folder: the user's own, nothing is touched. A quick task's own folder goes only when empty.
@@ -880,6 +933,10 @@ pub struct Engine {
     stamp: Option<Stamp>,
     /// 启动时发现、要告诉用户的问题（数据文件损坏、配置或插件写错了）。
     notices: Vec<UserError>,
+    /// Runs the programs in terminals so that they outlive this process (see `kept.rs`).
+    pub(crate) holder: Option<duolo_pty::holder::Holder>,
+    /// Agents that may run where nobody gets to them yet (see `kept.rs`).
+    pub(crate) unreached: crate::kept::Unreached,
     pub(crate) sessions: HashMap<AgentKey, Session>,
     /// 在聊天模式下运行的 Agent（见 `chat.rs`）。一个 Agent 只会在 `sessions`、`chats` 之一里。
     pub(crate) chats: HashMap<AgentKey, Chat>,
@@ -919,10 +976,12 @@ pub struct Engine {
     pub(crate) last_surface: Option<Surface>,
     pane: Size,
     /// 每个 Agent 终端自己的尺寸：分屏时两格宽度不同，不能共用一个。没有时用 `pane`。
-    sizes: HashMap<AgentKey, Size>,
+    pub(crate) sizes: HashMap<AgentKey, Size>,
     /// Terminals a phone shows at its own size (docs/mobile.md, "Terminal on the phone"): the watch that asked, and
     /// that size. Until it stops watching or the user types on the desktop, the desktop's resizes are only kept.
     phone_fit: HashMap<AgentKey, (u64, Size)>,
+    /// The watches that are browsers' (`duolo serve --web`, docs/design/web-client.md), not phones'.
+    browsers: HashSet<u64>,
     /// 多个账号，见 `accounts.rs`。
     pub(crate) accounts: crate::accounts::Accounts,
     /// The models each kind of agent offers, see `models.rs`.
@@ -930,9 +989,9 @@ pub struct Engine {
     agent_packages: Box<dyn Fn(&str) -> bool + Send + Sync>,
     /// Whether voice input is on, read from the settings file again only when the file changed (the terminal UI
     /// asks on every frame).
-    voice: std::sync::Mutex<(Option<std::time::SystemTime>, bool)>,
+    voice: std::sync::Mutex<(Option<duolo_core::store::Stamp>, bool)>,
     /// The dispatch bot's switch, cached like `voice`.
-    dispatch: std::sync::Mutex<(Option<std::time::SystemTime>, bool)>,
+    dispatch: std::sync::Mutex<(Option<duolo_core::store::Stamp>, bool)>,
     on_output: Option<OutputHook>,
     /// Raised whenever something the views show may have changed (see [`Engine::changes`]).
     pub(crate) changes: std::sync::Arc<duolo_core::wake::Signal>,
@@ -1041,6 +1100,8 @@ impl Engine {
             state,
             stamp,
             notices,
+            holder: None,
+            unreached: Default::default(),
             sessions: HashMap::new(),
             chats: HashMap::new(),
             authenticate: HashMap::new(),
@@ -1062,6 +1123,7 @@ impl Engine {
             pane: Size::new(24, 80),
             sizes: HashMap::new(),
             phone_fit: HashMap::new(),
+            browsers: HashSet::new(),
             accounts: crate::accounts::Accounts::new(&settings),
             models,
             agent_packages: Box::new(|_| true),
@@ -1108,16 +1170,17 @@ impl Engine {
     }
 
     /// A switch in the settings file, read again only after the file changed (the terminal UI asks every frame).
+    /// Its size tells too: two changes within one tick of the file system's clock have the same time.
     fn switch(
         &self,
-        cache: &std::sync::Mutex<(Option<std::time::SystemTime>, bool)>,
+        cache: &std::sync::Mutex<(Option<duolo_core::store::Stamp>, bool)>,
         read: fn(&Settings) -> bool,
     ) -> bool {
         let file = self.paths.settings_file();
-        let modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let stamp = duolo_core::store::Store::new(&file).stamp();
         let mut cached = cache.lock().unwrap_or_else(|p| p.into_inner());
-        if cached.0 != modified {
-            *cached = (modified, Settings::load(&file).as_ref().map(read).unwrap_or(true));
+        if cached.0 != stamp {
+            *cached = (stamp, Settings::load(&file).as_ref().map(read).unwrap_or(true));
         }
         cached.1
     }
@@ -1335,6 +1398,11 @@ impl Engine {
         OutsideStamp { state: self.store.stamp(), files: duolo_git::glance(&files), refs }
     }
 
+    /// What is saved now, by whichever process; None when it can't be read.
+    pub(crate) fn saved_state(&self) -> Option<State> {
+        self.store.peek()
+    }
+
     /// 读进别的进程做的修改。界面定期调用；没有变化时只看一眼文件时间。
     pub fn sync(&mut self) {
         let stamp = self.store.stamp();
@@ -1398,7 +1466,7 @@ impl Engine {
     }
 
     /// What an agent's terminal calls on new output: [`Engine::changes`], then the hook set above.
-    fn output_hook(&self) -> OutputHook {
+    pub(crate) fn output_hook(&self) -> OutputHook {
         let (changes, hook) = (self.changes.clone(), self.on_output.clone());
         std::sync::Arc::new(move || {
             changes.raise();
@@ -1492,6 +1560,37 @@ impl Engine {
             let _ = session.resize(size);
         }
         self.changes().raise();
+    }
+
+    /// Whether `key`'s terminal is at a browser's size now: narrower on the desktop until someone types there.
+    pub fn browser_fitted(&self, key: AgentKey) -> bool {
+        self.phone_fit.get(&key).is_some_and(|(watch, _)| self.browsers.contains(watch)) && self.phone_fitted(key)
+    }
+
+    /// The browser that watches `key`'s terminal as `watch` shows it at `size` now. Without a desktop (`alone`) the
+    /// terminal takes that size; beside one it does only while it is at this browser's size already.
+    pub fn resize_in_browser(&mut self, key: AgentKey, watch: Option<u64>, size: Size, alone: bool) {
+        if alone {
+            self.phone_fit.remove(&key);
+            self.set_agent_size(key, size);
+        } else if let Some(watch) = watch.filter(|watch| self.fitted_by(key, *watch)) {
+            self.fit_to_phone(key, watch, Some(size));
+        }
+    }
+
+    /// The user typed into `key`'s terminal in a browser: it takes that browser's size, beside a desktop as a phone
+    /// does, until someone types elsewhere (see [`typed_keys`]).
+    pub fn typed_in_browser(&mut self, key: AgentKey, watch: u64, size: Size, alone: bool, bytes: &[u8]) {
+        if !typed_keys(bytes) {
+            return;
+        }
+        if !alone {
+            if !self.fitted_by(key, watch) {
+                self.fit_to_phone(key, watch, Some(size));
+            }
+        } else if self.sessions.get(&key).is_some_and(|s| s.size() != size) {
+            self.resize_in_browser(key, Some(watch), size, true);
+        }
     }
 
     // ---- 项目 ----
@@ -1632,7 +1731,11 @@ impl Engine {
     /// Adds a repository from elsewhere to the project (one in its folder is found anyway): a single-repository
     /// project becomes one whose tasks can change several. Returns the repository's root.
     pub fn add_existing_repo(&mut self, project: &ProjectId, path: &Path) -> Result<PathBuf> {
-        let root = duolo_git::repo_root(path).map_err(|_| UserError::NoRepository)?;
+        self.add_repo_at(project, duolo_git::repo_root(path).map_err(|_| UserError::NoRepository)?)
+    }
+
+    /// [`Engine::add_existing_repo`] with the repository's top folder already looked up.
+    pub(crate) fn add_repo_at(&mut self, project: &ProjectId, root: PathBuf) -> Result<PathBuf> {
         if !duolo_git::is_repo_root(&root) {
             return Err(UserError::NoRepository.into());
         }
@@ -1749,6 +1852,7 @@ impl Engine {
         // The reviewer is kept on the task only when one was chosen; otherwise it is decided when needed (the one
         // called last time, the configured default), see `reviewer_of`.
         let reviewer = opts.reviewer.clone();
+        let mut existing = None;
         let (repo, base, others) = match looked.place {
             Place::Quick => return self.prepare_quick(&project, prompt, writer, reviewer, opts),
             Place::Folder { folder, skip_setup } => {
@@ -1757,8 +1861,12 @@ impl Engine {
                 return Ok(new);
             }
             Place::Worktree { repo, base, others } => (repo, base, others),
+            Place::Branch { repo, branch, base } => {
+                existing = Some(branch);
+                (repo, base, Vec::new())
+            }
         };
-        let chosen = opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
+        let chosen = existing.as_deref().or(opts.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()));
         // 先占住编号再建 worktree，别的进程不会拿到同一个。
         let id = self.update(|state| Ok(state.allocate_task_id()))?;
         let title = title_of(prompt, opts);
@@ -1822,6 +1930,7 @@ impl Engine {
             issue: opts.issue.clone(),
             permission: opts.permission,
             in_place: false,
+            existing_branch: existing.is_some(),
             databases: Default::default(),
             plugin_grants: Default::default(),
             origin: opts.origin.clone(),
@@ -1877,6 +1986,7 @@ impl Engine {
             issue: opts.issue.clone(),
             permission: opts.permission,
             in_place: true,
+            existing_branch: false,
             databases: Default::default(),
             plugin_grants: Default::default(),
             origin: opts.origin.clone(),
@@ -1979,14 +2089,15 @@ impl Engine {
             return Ok(());
         }
         let title = derive_title(prompt);
-        let in_place = task.in_place;
+        // A branch there before the task is the user's: it keeps its name.
+        let keeps_branch = task.in_place || task.existing_branch;
         let wanted = branch
             .map(str::trim)
             .filter(|b| duolo_git::is_valid_branch_name(&task.worktree, b))
             .map(String::from)
             .unwrap_or_else(|| format!("duolo/{}-{}", id, slug(&title)));
         let mut renamed = None;
-        if !in_place && wanted != task.branch {
+        if !keeps_branch && wanted != task.branch {
             renamed = rename_checkouts(task, &wanted).ok();
         }
         self.update(|state| {
@@ -2007,11 +2118,12 @@ impl Engine {
         Ok(())
     }
 
-    /// 换掉任务自动起的分支名（`duolo/` 开头的）。用户自己定过的分支名不动；新名字不合法时忽略，重名时加序号。
+    /// Replaces the branch name Duolo gave the task (one starting with `duolo/`); with a suffix when it is taken. A name
+    /// the user chose, or a branch there before the task (another task's `duolo/…` as well), stays.
     pub fn rename_branch(&mut self, id: TaskId, wanted: &str) -> Result<()> {
         let task = self.state.task(id).ok_or(UserError::TaskNotFound)?;
         let wanted = wanted.trim();
-        if !task.branch.starts_with("duolo/") || wanted == task.branch {
+        if task.existing_branch || !task.branch.starts_with("duolo/") || wanted == task.branch {
             return Ok(());
         }
         if !duolo_git::is_valid_branch_name(&task.worktree, wanted) {
@@ -2096,7 +2208,8 @@ impl Engine {
         let sessions = self.sessions.extract_if(|key, _| key.task == id).map(|(_, session)| session).collect();
         let chats = self.chats.extract_if(|key, _| key.task == id).map(|(_, chat)| chat).collect();
         let own_folder = self.owns_folder(&task);
-        Ok(Closing { task, repo, project, own_folder, sessions, chats, review: self.reviews.remove(&id) })
+        let root = self.paths.root().to_path_buf();
+        Ok(Closing { root, task, repo, project, own_folder, sessions, chats, review: self.reviews.remove(&id) })
     }
 
     /// 关闭任务的最后一步：`result` 是 [`Closing::run`] 的结果，失败时任务照旧。
@@ -2711,6 +2824,7 @@ impl Engine {
     /// 恢复会话很快就异常退出时（通常是上次还没产生对话就被关掉了），改为带着需求重新开始。
     /// 界面定期调用，返回重新开始的 Agent。
     pub fn retry_failed_resumes(&mut self) -> Vec<AgentKey> {
+        self.start_not_held();
         // What to start again, and whether fresh: one decision per process.
         let mut retry: Vec<(AgentKey, bool)> = Vec::new();
         let mut keep: Vec<AgentKey> = Vec::new();
@@ -2812,9 +2926,11 @@ impl Engine {
     /// 启动进程。`fresh` 为真时不恢复会话，重新带上需求。
     pub(crate) fn spawn(&mut self, key: AgentKey, fresh: bool) -> Result<()> {
         self.check_staying()?;
+        self.check_reached(key)?;
         let keep_session = self.keep_session.remove(&key);
         self.require_task_plugin(key.task)?;
         self.check_open(key.task)?;
+        self.ready_folder(key)?;
         let spec = self.state.task(key.task).and_then(|task| task.agent(key.agent)).cloned();
         if let Some(agent) = &spec {
             let plugin = self.available_agent(&agent.kind)?;
@@ -2857,7 +2973,7 @@ impl Engine {
         spec.env.extend(self.tool_session(key));
         self.launch_env.insert(key, spec.env.clone());
         self.trust_folder(key);
-        let session = Session::spawn(spec)?;
+        let session = self.start_session(key, spec)?;
         self.sessions.insert(key, session);
         self.changes.raise();
         self.forget_sent_images(key);
@@ -2897,8 +3013,7 @@ impl Engine {
         self.live.forms.remove(&key);
         self.live.typing.remove(&key);
         self.live.prompt.remove(&key);
-        self.session_ids.insert(key, self.next_session_id);
-        self.next_session_id += 1;
+        self.new_session_id(key);
         if resumed {
             self.resuming.insert(key);
             if keep_session {
@@ -2949,6 +3064,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Another process of the agent's than the views know.
+    pub(crate) fn new_session_id(&mut self, key: AgentKey) {
+        self.session_ids.insert(key, self.next_session_id);
+        self.next_session_id += 1;
+    }
+
     pub fn stop_agent(&mut self, key: AgentKey) {
         self.sessions.remove(&key);
         self.release_chat(key);
@@ -2997,11 +3118,34 @@ impl Engine {
         Ok((key, id, mirror))
     }
 
+    /// Mirrors any agent's terminal, a shell's too, to a browser beside the desktop's and the phones': `start` gets what
+    /// it shows now, then the watcher every new byte and size, until [`Engine::unwatch_terminal`]. With `session`, only
+    /// while that one is the agent's; None when it no longer is.
+    pub fn watch_in_browser(
+        &mut self,
+        key: AgentKey,
+        session: Option<u64>,
+        watcher: duolo_pty::Watcher,
+        start: impl FnOnce(duolo_pty::Mirror),
+    ) -> Result<Option<u64>> {
+        if session.is_some() && self.session_id(key) != session {
+            return Ok(None);
+        }
+        let id = self.sessions.get(&key).ok_or(UserError::AgentNotRunning)?.watch_from(watcher, start);
+        self.browsers.insert(id);
+        Ok(Some(id))
+    }
+
     pub fn unwatch_terminal(&mut self, key: AgentKey, id: u64) {
         // The phone that had it at its size is gone: the desktop's size again.
         if self.phone_fit.get(&key).is_some_and(|(watch, _)| *watch == id) {
             self.fit_to_phone(key, id, None);
         }
+        // What it watched may be gone already: a session that was replaced took its watchers along.
+        if self.phone_fit.get(&key).is_some_and(|(watch, _)| *watch == id) {
+            self.phone_fit.remove(&key);
+        }
+        self.browsers.remove(&id);
         if let Some(session) = self.sessions.get(&key) {
             session.unwatch(id);
             self.changes().raise();
@@ -3010,7 +3154,7 @@ impl Engine {
 
     /// Whether another watcher (a phone) mirrors `key`'s terminal.
     pub fn terminal_watched(&self, key: AgentKey) -> bool {
-        self.sessions.get(&key).is_some_and(|s| s.watched())
+        self.sessions.get(&key).is_some_and(|s| s.watchers().iter().any(|id| !self.browsers.contains(id)))
     }
 
     /// The size of the terminal `id` watches: None once that process is gone (exited, or restarted as another). An
@@ -3139,11 +3283,12 @@ impl Engine {
             + self.reviews.values().filter(|job| job.is_running()).count()
     }
 
-    /// What a restart would interrupt: turns under way, agents waiting for an answer, reviews, and commands running in
+    /// What a restart would interrupt (not agents a holder keeps): turns under way, agents waiting for an answer, reviews, and commands running in
     /// the user's shells. Agents between turns aren't: they resume where they were. One that never said what it is
     /// doing counts, since it can't be told.
     pub fn working_count(&mut self) -> usize {
-        let keys: Vec<AgentKey> = self.sessions.keys().chain(self.chats.keys()).copied().collect();
+        let interrupted = self.sessions.iter().filter(|(_, session)| !session.is_held()).map(|(key, _)| key);
+        let keys: Vec<AgentKey> = interrupted.chain(self.chats.keys()).copied().collect();
         let at_work = |engine: &mut Self, key: AgentKey| {
             let shell = engine.state.task(key.task).and_then(|t| t.agent(key.agent)).is_some_and(|a| a.kind.is_shell());
             let mut untold = false;
@@ -3219,6 +3364,12 @@ impl Engine {
     /// finished are saved first: their outcome may not have been collected yet. No agent starts from here on: a start
     /// waiting for the lock meanwhile would leave one running with nobody to stop it.
     pub fn take_shutdown(&mut self) -> impl FnOnce() + Send + 'static + use<> {
+        self.save_waiting_messages();
+        self.take_shutdown_keeping_messages()
+    }
+
+    /// The same, the waiting messages having been saved already.
+    pub(crate) fn take_shutdown_keeping_messages(&mut self) -> impl FnOnce() + Send + 'static + use<> {
         self.quitting = true;
         self.poll_reviews();
         let keep_waiting = self.close_waiting_messages();
@@ -4122,6 +4273,51 @@ pub(crate) mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Said as what it is, not as a missing program, and nothing runs in the home folder in its place.
+    #[test]
+    fn an_agent_does_not_start_without_its_folder() {
+        for surface in [Surface::Terminal, Surface::Chat] {
+            let (_dir, mut engine, project) = engine_with_repo();
+            engine.set_default_surface(surface);
+            let id = engine.create_task(&project, "Fix").unwrap();
+            let key = engine.state().task(id).unwrap().key(0);
+            assert_eq!(engine.surface_of(key), surface);
+            let folder = engine.state().task(id).unwrap().worktree.clone();
+            std::fs::remove_dir_all(&folder).unwrap();
+            let err = engine.start_agent(key).unwrap_err();
+            let gone = UserError::FolderGone { path: folder.display().to_string() };
+            assert_eq!(err.downcast_ref(), Some(&gone), "{surface:?}: {err:#}");
+            assert!(!folder.exists() && !engine.is_running(key));
+        }
+    }
+
+    /// What runs isn't stopped for a restart that can't work, nor is the choice kept. (Windows doesn't delete a folder
+    /// a program runs in.)
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_goes_on_when_its_folder_is_gone_and_it_is_to_restart() {
+        let (_dir, mut engine, project) = engine_with_repo();
+        engine.set_default_surface(Surface::Terminal);
+        let id = engine.create_task(&project, "Fix").unwrap();
+        let key = engine.state().task(id).unwrap().key(0);
+        engine.start_agent(key).unwrap();
+        let session = engine.session_id(key);
+        std::fs::remove_dir_all(&engine.state().task(id).unwrap().worktree).unwrap();
+        let gone = |result: Result<()>| {
+            let err = result.unwrap_err();
+            assert!(matches!(err.downcast_ref(), Some(UserError::FolderGone { .. })), "{err:#}");
+        };
+        let permission = engine.permission_of(id).unwrap();
+        gone(engine.set_surface(id, Surface::Chat));
+        gone(engine.set_task_permission(id, Some(duolo_core::Permission::Full), true));
+        gone(engine.relaunch(key));
+        gone(engine.restart_now(key));
+        assert!(session.is_some() && engine.session_id(key) == session && engine.is_running(key));
+        assert_eq!((engine.surface_of(key), engine.default_surface()), (Surface::Terminal, Surface::Terminal));
+        assert_eq!(engine.permission_of(id).unwrap(), permission);
+        engine.shutdown();
     }
 
     #[test]

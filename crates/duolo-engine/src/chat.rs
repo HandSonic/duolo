@@ -59,6 +59,7 @@ impl Engine {
         let kind = self.check_surface(task, surface)?;
         if self.surface_of(key) != surface {
             self.available_agent(&kind)?;
+            self.ready_folder(key)?;
         }
         self.remember_surface(surface);
         if self.surface_of(key) == surface {
@@ -131,6 +132,7 @@ impl Engine {
     pub(crate) fn relaunch(&mut self, key: AgentKey) -> Result<()> {
         // 丢掉就会在后台结束；还没发出去的话交给新的进程。
         self.available_agent(&self.plugin_of(key)?.kind())?;
+        self.ready_folder(key)?;
         // Queued again before the start (kept also when it fails: they go when it is started again), so the start
         // sees what still waits: a prompt it gives again replaces its copy, findings on one that waits stay with it.
         // Either way: its turn may be cut short, or go on, while the queue is taken.
@@ -210,7 +212,9 @@ impl Engine {
             })
             && self.chat_never_started(key.task);
         let resumed = !fresh && agent.launched && !empty_session;
-        let model = self.chosen_model(key);
+        let chosen = self.chosen_model(key);
+        // The agent's own default needs no check against what it lists.
+        let default = if chosen.is_none() && resumed { self.default_to_name(key, true) } else { None };
         let effort = self.chosen_effort(key);
         if let Some(level) = &effort {
             launch.args.extend(plugin.effort_args(level, &launch.args, true));
@@ -238,8 +242,9 @@ impl Engine {
             changes: Some(self.changes()),
             authenticate: self.authenticate.remove(&key),
             acp_model_list: None,
-            allow_unlisted_model: self.accounts.used.get(&key).is_some_and(|account| !plugin.strict_models(account)),
-            model,
+            allow_unlisted_model: default.is_some()
+                || self.accounts.used.get(&key).is_some_and(|account| !plugin.strict_models(account)),
+            model: chosen.or(default),
             effort,
             connection_errors: plugin.chat_connection_errors().to_vec(),
             // Tests look at what happens meanwhile.

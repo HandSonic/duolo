@@ -13,6 +13,7 @@
 | Homebrew（macOS） | tap 仓库 [`OtterMind/homebrew-duolo`](https://github.com/OtterMind/homebrew-duolo)：`brew install --cask ottermind/duolo/duolo` | 见下 |
 | 发版自动发布安装方式 | `.github/workflows/release-published.yml` | 见下 |
 | 一行安装（Windows） | `server/site/install.ps1`：`irm $env:PUBLIC_URL/install.ps1 \| iex` | 见下 |
+| Docker（在浏览器里用） | `ghcr.io/ottermind/duolo`，配 [`docker/compose.yml`](../docker/compose.yml) | 见下 |
 | 从源码构建 | README | `pnpm tauri build`，`cargo install --path crates/duolo-cli` |
 
 ### 安装脚本怎么工作
@@ -71,6 +72,7 @@
 4. 提交新版本到 winget：需要 Secret `WINGET_TOKEN`（`WINGET_FORK_USER` 这个账号的 classic token，`public_repo` 权限）和变量
    `WINGET_FORK_USER`（已设为 `Chat2DB-Pro`，它名下有 `winget-pkgs` 的 fork）。没有 token 时跳过，到时手动提交。
    要等 `OtterMind.Duolo` 的第一个版本合进 winget-pkgs 之后才能用。
+5. 发布 Docker 镜像 `ghcr.io/ottermind/duolo`（x86_64 和 ARM64），见 [release.md](release.md) 的"Docker 镜像"。
 
 ### winget（Windows）
 
@@ -86,7 +88,10 @@
 `curl -fsSL $PUBLIC_URL/install.sh | sh -s -- --cli-only` 把它装到 `~/.duolo/bin/duolo` 并加到 PATH。它不带语音输入
 （`--no-default-features`），libdbus 和 OpenSSL 编译进程序里，运行时只需要 glibc 2.31 以上（Ubuntu 20.04、Debian 11 起，在 Ubuntu 20.04 里编译）；
 CI 的 `linux-cli` 任务用 `scripts/ci/check-linux-deps.sh` 检查这一点，并在干净的容器里装上、跑起来。WSL 里用的也是这个包。
-注意定时任务、调度 bot 只在桌面应用里执行；单独的命令行能建任务、用 `duolo tui`，但没有常驻进程。
+调度 bot 只在桌面应用里执行。`duolo serve --web` 让它在浏览器里用（[design/web-client.md](design/web-client.md)）：网页文件是同一个 Release 里的
+`duolo-web-<版本>.tar.gz`，第一次启动时自动下载。
+
+Docker 镜像 `ghcr.io/ottermind/duolo` 在 Release 正式发布时用这几个文件拼出来，不重新编译，见 [release.md](release.md) 的"Docker 镜像"。
 
 ### Linux：rpm、ARM
 

@@ -5,8 +5,11 @@
 //! With `--stdio` (a WSL distro) it serves one desktop over its standard input and output, and stops its agents and
 //! returns when that ends. As a daemon (a server over SSH, see `crate::daemon`) desktops come and go: its agents go on
 //! without one, and a newer desktop takes over from the one before.
+//!
+//! Browsers (`duolo serve --web`, docs/design/web-client.md) are served beside the desktop as [`Viewer`]s: any number
+//! of them, none of which takes the desktop's place.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -14,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use duolo_core::{AgentKey, TaskId, UserError};
+use duolo_engine::{Shown, Size};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -34,11 +38,49 @@ struct Client {
     out: Arc<Out>,
 }
 
-/// A host being served: its loops, and the desktop connected now, if any.
+/// A browser being served. It watches terminals beside the desktop, as phones do, so nothing of the desktop's is
+/// taken over: not its place, nor the size of a terminal until the user types in the browser.
+#[derive(Debug)]
+pub struct Viewer {
+    id: u64,
+    out: Arc<Out>,
+    /// Locked after the engine, never the other way round.
+    terminals: Mutex<HashMap<AgentKey, Watched>>,
+    /// It went away. What it asked for before is still done, as it asks for the answers when it is back; but it watches
+    /// nothing any more. Set under the engine's lock with its watches taken off, so calls still on their way add none.
+    gone: AtomicBool,
+    /// It was signed out, or browsers aren't served any more: nothing it asked for is done.
+    refused: Arc<AtomicBool>,
+}
+
+/// A terminal as one browser shows it.
+#[derive(Debug, Default)]
+struct Watched {
+    watch: Option<u64>,
+    /// What fits in the browser.
+    size: Option<Size>,
+}
+
+impl Viewer {
+    fn terminals(&self) -> MutexGuard<'_, HashMap<AgentKey, Watched>> {
+        self.terminals.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn watches(&self) -> bool {
+        !self.gone.load(Ordering::SeqCst) && !self.refused.load(Ordering::SeqCst)
+    }
+}
+
+/// A host being served: its loops, the desktop connected now, if any, and the browsers.
 #[derive(Debug)]
 pub struct Server {
     host: Arc<HostState>,
     client: Mutex<Option<Client>>,
+    viewers: Mutex<Vec<Arc<Viewer>>>,
+    /// What cancels the clone each page of a browser's has going; by page, as its connection may be another one by then.
+    clones: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    #[cfg(all(unix, feature = "web"))]
+    web: std::sync::OnceLock<Arc<crate::web::Web>>,
     next_client: AtomicU64,
     stop: AtomicBool,
     plans: duolo_core::wake::Signal,
@@ -83,6 +125,10 @@ impl Server {
         let server = Arc::new(Self {
             host,
             client: Mutex::default(),
+            viewers: Mutex::default(),
+            clones: Mutex::default(),
+            #[cfg(all(unix, feature = "web"))]
+            web: Default::default(),
             next_client: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             plans: duolo_core::wake::Signal::new(),
@@ -104,12 +150,35 @@ impl Server {
         self.client.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn viewers(&self) -> Vec<Arc<Viewer>> {
+        self.viewers.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn host(&self) -> &Arc<HostState> {
+        &self.host
+    }
+
+    /// The web entry the daemon serves; its commands (`web_…`) are answered from now on.
+    #[cfg(all(unix, feature = "web"))]
+    pub fn set_web(&self, web: Arc<crate::web::Web>) {
+        let _ = self.web.set(web);
+    }
+
+    #[cfg(all(unix, feature = "web"))]
+    pub fn web(&self) -> Option<&Arc<crate::web::Web>> {
+        self.web.get()
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
 
-    /// Ends the loops.
+    /// Ends the loops, and serving browsers.
     pub fn stop(&self) {
+        #[cfg(all(unix, feature = "web"))]
+        if let Some(web) = self.web.get() {
+            web.stop();
+        }
         self.stop.store(true, Ordering::Relaxed);
         self.plans.raise();
         self.host.changed();
@@ -156,7 +225,12 @@ impl Server {
 
     /// Whether there is nothing to stay for: no desktop, no agent running and nothing that starts one by itself.
     pub fn idle(&self) -> bool {
-        if self.client().is_some() {
+        if self.client().is_some() || !self.viewers().is_empty() {
+            return false;
+        }
+        // Whoever opens the page finds it there.
+        #[cfg(all(unix, feature = "web"))]
+        if self.web.get().is_some_and(|web| web.listening()) {
             return false;
         }
         let mut engine = self.host.engine();
@@ -170,7 +244,7 @@ impl Server {
     /// Serves one desktop until it goes away or asks the host to exit.
     pub fn serve_client(self: &Arc<Self>, input: impl BufRead, out: &Arc<Out>) -> Ended {
         let tunnels = Tunnels::default();
-        let ended = self.read_requests(input, out, &tunnels);
+        let ended = self.read_requests(input, out, &tunnels, None);
         tunnels.close_all();
         self.drop_client(out);
         if ended == Ended::ShutDown {
@@ -180,13 +254,60 @@ impl Server {
         ended
     }
 
-    fn read_requests(self: &Arc<Self>, input: impl BufRead, out: &Arc<Out>, tunnels: &Tunnels) -> Ended {
+    /// Serves a browser that signed in, beside the desktop, until its input ends. Once `refused` is set nothing more of
+    /// what it asked for is done.
+    pub fn serve_viewer(self: &Arc<Self>, input: impl BufRead, out: &Arc<Out>, refused: Arc<AtomicBool>) {
+        let id = self.next_client.fetch_add(1, Ordering::Relaxed);
+        let viewer = Arc::new(Viewer {
+            id,
+            out: out.clone(),
+            terminals: Mutex::default(),
+            gone: AtomicBool::new(false),
+            refused,
+        });
+        self.viewers.lock().unwrap_or_else(|p| p.into_inner()).push(viewer.clone());
+        let (server, behind) = (self.clone(), viewer.clone());
+        thread::spawn(move || {
+            while let Some((task, agent)) = behind.out.wait_behind() {
+                server.start_viewer_over(&behind, AgentKey { task: TaskId(task), agent });
+            }
+        });
+        // It gets a snapshot now, not when something changes.
+        self.host.changed();
+        self.read_requests(input, out, &Tunnels::default(), Some(viewer.clone()));
+        self.viewers.lock().unwrap_or_else(|p| p.into_inner()).retain(|v| v.id != id);
+        let mut engine = self.host.engine();
+        viewer.gone.store(true, Ordering::SeqCst);
+        for (key, watched) in viewer.terminals().drain() {
+            if let Some(watch) = watched.watch {
+                engine.unwatch_terminal(key, watch);
+            }
+        }
+        drop(engine);
+        out.end();
+    }
+
+    fn read_requests(
+        self: &Arc<Self>,
+        input: impl BufRead,
+        out: &Arc<Out>,
+        tunnels: &Tunnels,
+        viewer: Option<Arc<Viewer>>,
+    ) -> Ended {
+        let desktop = viewer.is_none();
         let run = {
             let (server, out, tunnels) = (self.clone(), out.clone(), tunnels.clone());
             move |Asked { id, key, method, params }: Asked| {
+                // Nobody is told: its connection was ended.
+                if viewer.as_ref().is_some_and(|v| v.refused.load(Ordering::SeqCst)) {
+                    return;
+                }
                 // Answered even when it panics: the desktop would wait for minutes.
                 let work = || {
-                    let work = std::panic::AssertUnwindSafe(|| server.handle(&out, &tunnels, &method, params));
+                    let work = std::panic::AssertUnwindSafe(|| match &viewer {
+                        Some(viewer) => server.handle_viewer(viewer, &method, params),
+                        None => server.handle(&out, &tunnels, &method, params),
+                    });
                     let panicked = |_| Err(Error::internal(format!("{method} panicked")));
                     rpc::answer(std::panic::catch_unwind(work).unwrap_or_else(panicked))
                 };
@@ -233,13 +354,13 @@ impl Server {
             };
             let (id, method) = match (message.id, message.method) {
                 (Some(id), Some(method)) => (id, method),
-                (None, Some(method)) if tunnel::is_message(&method) => {
+                (None, Some(method)) if desktop && tunnel::is_message(&method) => {
                     tunnels.on_message(&method, message.params);
                     continue;
                 }
                 _ => continue,
             };
-            if method == "shutdown" {
+            if desktop && method == "shutdown" {
                 self.stop_agents();
                 let _ = out.respond(id, Ok(Value::Null));
                 return Ended::ShutDown;
@@ -289,10 +410,143 @@ impl Server {
             }
             "attach" => self.attach(out, params),
             "tunnel_open" => open_tunnel(out, tunnels, params),
+            #[cfg(all(unix, feature = "web"))]
+            method if method.starts_with("web_") => match self.web.get() {
+                Some(web) => web.command(self, method, params),
+                None => Err(Error::internal("no web entry".into())),
+            },
             _ => match commands::dispatch(host, method, params) {
                 Some(result) => Ok(result?),
                 None => Err(Error::internal(format!("unknown method {method}"))),
             },
+        }
+    }
+
+    /// What a browser asks for. Only what is meant for one (see [`crate::viewer`]), and what has to do with a terminal
+    /// goes by its own watch of it.
+    fn handle_viewer(self: &Arc<Self>, viewer: &Viewer, method: &str, params: Value) -> Result<Value, Error> {
+        let host = &self.host;
+        match method {
+            "hello" => Ok(serde_json::to_value(Hello::current()).map_err(anyhow::Error::from)?),
+            "snapshot" => self.handle(&viewer.out, &Tunnels::default(), method, params),
+            "attach" => self.attach_viewer(viewer, params),
+            "resize" => self.resize_viewer(viewer, params),
+            "write" => self.write_viewer(viewer, params),
+            "clone_project" | "clone_into_group" | "clone_repo" => {
+                // Which of the page's clones it is about.
+                let id = params["progress"].clone();
+                let tell = |now: Value| {
+                    let _ = viewer.out.notify("clone-progress", json!({ "id": id, "progress": now }));
+                };
+                let (page, cancel) = (page_of(&params), Arc::<AtomicBool>::default());
+                self.clones().insert(page.clone(), cancel.clone());
+                let cloned = crate::viewer::clone(host, method, &params, &cancel, tell);
+                let mut clones = self.clones();
+                if clones.get(&page).is_some_and(|latest| Arc::ptr_eq(latest, &cancel)) {
+                    clones.remove(&page);
+                }
+                drop(clones);
+                Ok(cloned.unwrap_or(Ok(Value::Null))?)
+            }
+            "cancel_clone" => {
+                if let Some(cancel) = self.clones().get(&page_of(&params)) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                Ok(Value::Null)
+            }
+            _ if !crate::viewer::allowed(method) => Err(Error::internal(format!("{method} isn't for browsers"))),
+            _ => match crate::viewer::dispatch(host, method, params.clone())
+                .or_else(|| commands::dispatch(host, method, params))
+            {
+                Some(result) => Ok(result?),
+                None => Err(Error::internal(format!("unknown method {method}"))),
+            },
+        }
+    }
+
+    fn clones(&self) -> MutexGuard<'_, HashMap<String, Arc<AtomicBool>>> {
+        self.clones.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn attach_viewer(&self, viewer: &Viewer, params: Value) -> Result<Value, Error> {
+        #[derive(Deserialize)]
+        struct Args {
+            task: u64,
+            agent: u32,
+            #[serde(default)]
+            session: Option<u64>,
+        }
+        let Args { task, agent, session } = serde_json::from_value(params).map_err(anyhow::Error::from)?;
+        let key = AgentKey { task: TaskId(task), agent };
+        let mut engine = self.host.engine();
+        if !viewer.watches() || session.is_some() && engine.session_id(key) != session {
+            return Ok(Value::Null);
+        }
+        let mut terminals = viewer.terminals();
+        let watched = terminals.entry(key).or_default();
+        if let Some(before) = watched.watch.take() {
+            engine.unwatch_terminal(key, before);
+        }
+        let out = &viewer.out;
+        let start = |mirror: duolo_pty::Mirror| start_from(out, (task, agent), &mirror);
+        watched.watch = engine.watch_in_browser(key, session, watcher(out, (task, agent)), start)?;
+        Ok(Value::Null)
+    }
+
+    fn resize_viewer(&self, viewer: &Viewer, params: Value) -> Result<Value, Error> {
+        #[derive(Deserialize)]
+        struct Args {
+            task: u64,
+            agent: u32,
+            rows: u16,
+            cols: u16,
+        }
+        let Args { task, agent, rows, cols } = serde_json::from_value(params).map_err(anyhow::Error::from)?;
+        let (key, size) = (AgentKey { task: TaskId(task), agent }, Size::new(rows, cols));
+        let alone = self.client().is_none();
+        let mut engine = self.host.engine();
+        if !viewer.watches() {
+            return Ok(Value::Null);
+        }
+        let mut terminals = viewer.terminals();
+        let watched = terminals.entry(key).or_default();
+        watched.size = Some(size);
+        engine.resize_in_browser(key, watched.watch, size, alone);
+        Ok(Value::Null)
+    }
+
+    fn write_viewer(&self, viewer: &Viewer, params: Value) -> Result<Value, Error> {
+        #[derive(Deserialize)]
+        struct Args {
+            task: u64,
+            agent: u32,
+            data: String,
+            #[serde(default)]
+            scroll: Option<bool>,
+        }
+        let Args { task, agent, data, scroll } = serde_json::from_value(params).map_err(anyhow::Error::from)?;
+        let key = AgentKey { task: TaskId(task), agent };
+        let alone = self.client().is_none();
+        let mut engine = self.host.engine();
+        if scroll.unwrap_or(false) {
+            engine.write_scroll(key, data.as_bytes())?;
+            return Ok(Value::Null);
+        }
+        if let Some(Watched { watch: Some(watch), size: Some(size) }) = viewer.terminals().get(&key) {
+            engine.typed_in_browser(key, *watch, *size, alone, data.as_bytes());
+        }
+        engine.write(key, data.as_bytes())?;
+        Ok(Value::Null)
+    }
+
+    /// As [`Server::start_over`], for a browser's own watch.
+    fn start_viewer_over(&self, viewer: &Viewer, key: AgentKey) {
+        let (out, terminal) = (&viewer.out, (key.task.0, key.agent));
+        let engine = self.host.engine();
+        let watch = viewer.terminals().get(&key).and_then(|w| w.watch);
+        match engine.session(key).filter(|s| watch.is_some_and(|watch| s.watched_by(watch))) {
+            Some(session) => session.start_over(|mirror| start_from(out, terminal, &mirror)),
+            None => out.restart_terminal(terminal),
         }
     }
 
@@ -341,6 +595,29 @@ impl Server {
         });
         Ok(())
     }
+}
+
+/// Shows a browser a terminal from the start: its size, then what it shows now on an emptied screen, also when it was
+/// shown before. What of it still waited to be sent is dropped.
+fn start_from(out: &Out, terminal: rpc::TerminalKey, mirror: &duolo_pty::Mirror) {
+    out.restart_terminal(terminal);
+    let _ = tell_size(out, terminal, mirror.size);
+    let _ = out.terminal(terminal, &[b"\x1bc", mirror.bytes.as_slice()].concat());
+}
+
+fn tell_size(out: &Out, (task, agent): rpc::TerminalKey, size: Size) -> std::io::Result<()> {
+    out.notify("terminal-size", json!({ "task": task, "agent": agent, "rows": size.rows, "cols": size.cols }))
+}
+
+/// Sends a browser a terminal's output and sizes as they come, in one queue: what is drawn for a size follows it.
+fn watcher(out: &Arc<Out>, terminal: rpc::TerminalKey) -> duolo_pty::Watcher {
+    let out = out.clone();
+    Box::new(move |shown| {
+        let _ = match shown {
+            Shown::Output(bytes) => out.terminal(terminal, bytes),
+            Shown::Resized(size) => tell_size(&out, terminal, size),
+        };
+    })
 }
 
 fn sink(out: &Arc<Out>, key: rpc::TerminalKey) -> duolo_pty::OutputSink {
@@ -419,6 +696,11 @@ impl Answered {
         }
         answer
     }
+}
+
+/// The page a clone is for, or is cancelled by.
+fn page_of(params: &Value) -> String {
+    params["page"].as_str().unwrap_or_default().to_string()
 }
 
 /// Drops the oldest answer there is.
@@ -505,10 +787,11 @@ impl Server {
         let mut sent_to = None;
         let mut last = None;
         let mut last_states = None;
+        // The browsers that have the last snapshot.
+        let mut sent_viewers = HashSet::new();
         let paths = h.paths().clone();
         let mut live = duolo_engine::dispatch::LiveWriter::open(&paths);
         let mut pace = crate::pace::Pace::new(Instant::now());
-        let by_recent = projects_by_recent(h);
         while !self.stopped() {
             live::keep_waiting_messages(h, &live);
             crate::before_snapshot(h);
@@ -517,11 +800,12 @@ impl Server {
                 (last, last_states) = (None, None);
                 sent_to = client.as_ref().map(|c| c.id);
             }
+            let viewers = self.viewers();
             let ((snapshot, events), count, busy, quiet, seen, starting) = {
                 let mut engine = h.engine();
                 // Before reading in: whatever another process changes from here on shows to the next look.
                 let seen = engine.outside_stamp();
-                let polled = live::poll(&mut engine, by_recent);
+                let polled = live::poll(&mut engine, h.projects_by_recent.load(Ordering::Relaxed));
                 let starting = engine.state().plans.iter().any(|p| p.starting);
                 (polled, engine.live_agent_count(), engine.busy(), engine.output_quiet_for(), seen, starting)
             };
@@ -542,11 +826,36 @@ impl Server {
                     self.drop_client(out);
                 }
             }
+            tell_viewers(&viewers, &mut sent_viewers, &events, &snapshot, last.as_ref() != Some(&snapshot));
             last_states = Some(states);
             last = Some(snapshot);
             pace.ran(Instant::now(), changed, quiet);
             let max = live.due_in().map_or(crate::pace::IDLE_MAX, |due| crate::pace::IDLE_MAX.min(due));
             live::wait_for_round(h, &pace, max, &seen, || self.stopped());
+        }
+    }
+}
+
+/// The events and the snapshot to the browsers: written out once for all of them, and not at all without any. `sent`
+/// are those that had the one before; the others get this one also when nothing changed.
+fn tell_viewers(
+    viewers: &[Arc<Viewer>],
+    sent: &mut HashSet<u64>,
+    events: &[duolo_core::TaskEvent],
+    snapshot: &crate::view::Snapshot,
+    changed: bool,
+) {
+    sent.retain(|id| viewers.iter().any(|v| v.id == *id));
+    // One that is gone is cleaned up by whoever reads its input.
+    if !events.is_empty() && !viewers.is_empty() {
+        if let Ok(line) = rpc::notification("task-events", events) {
+            viewers.iter().for_each(|v| drop(v.out.notify_line("task-events", &line, false)));
+        }
+    }
+    let due: Vec<_> = viewers.iter().filter(|v| sent.insert(v.id) || changed).collect();
+    if !due.is_empty() {
+        if let Ok(line) = rpc::notification("snapshot", snapshot) {
+            due.iter().for_each(|v| drop(v.out.notify_line("snapshot", &line, true)));
         }
     }
 }
@@ -624,6 +933,23 @@ mod tests {
             }
             server.stop.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// A call still on its way when the browser went, or was signed out, adds no watch.
+    #[test]
+    fn a_browser_that_is_gone_watches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = duolo_engine::Engine::open(duolo_core::Paths::at(dir.path().join(".duolo"))).unwrap();
+        let server = Server::start(Arc::new(HostState::new(engine)), true);
+        let out = Arc::new(Out::new(std::io::sink()));
+        for (gone, refused) in [(true, false), (false, true)] {
+            let (gone, refused) = (AtomicBool::new(gone), Arc::new(AtomicBool::new(refused)));
+            let viewer = Viewer { id: 1, out: out.clone(), terminals: Mutex::default(), gone, refused };
+            server.attach_viewer(&viewer, json!({ "task": 1, "agent": 0 })).unwrap();
+            server.resize_viewer(&viewer, json!({ "task": 1, "agent": 0, "rows": 9, "cols": 9 })).unwrap();
+            assert!(viewer.terminals().is_empty());
+        }
+        server.stop.store(true, Ordering::SeqCst);
     }
 
     /// Files and snapshots that went by don't stay in memory.

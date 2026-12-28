@@ -67,6 +67,12 @@ describe("ModelMenu", () => {
     expect(picks).toEqual([{ id: "haiku", typed: false }]);
   });
 
+  it("names a default the agent doesn't suggest without offering it", async () => {
+    await render(models({ models: [{ id: "main" }, { id: "gateway/own", hidden: true, default: true }] }), "terminal", null);
+    act(() => chip().click());
+    expect(items().map((i) => i.textContent)).toEqual([expect.stringContaining("gateway/own"), "main"]);
+  });
+
   it("looks a stale list up again in the background", async () => {
     const { asked } = await render(
       (refresh) => (refresh === "never" ? models({ models: [], stale: true }) : models()),

@@ -65,10 +65,12 @@ function Welcome({
     <div className="welcome">
       <h1>{t("welcome.title")}</h1>
       <p className="empty-note">{t("welcome.body")}</p>
-      <div className={`dropzone ${dragging ? "is-over" : ""}`}>
-        <Upload size={20} strokeWidth={1.75} />
-        <span>{t("welcome.drop")}</span>
-      </div>
+      {!__WEB__ && (
+        <div className={`dropzone ${dragging ? "is-over" : ""}`}>
+          <Upload size={20} strokeWidth={1.75} />
+          <span>{t("welcome.drop")}</span>
+        </div>
+      )}
       <AddProject adder={adder} onAdded={onProjectAdded} />
       <EnvLine env={env} />
     </div>

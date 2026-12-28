@@ -2,8 +2,8 @@ import { useAccountPlugins } from "../lib/accountPlugins";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  AlarmClock,
   ChartColumn,
+  Clock,
   Command as CommandIcon,
   Ellipsis,
   Folder,
@@ -34,7 +34,8 @@ import type { View } from "../App";
 import { AgentIcon } from "./AgentIcon";
 import { RunningIcon, StateIcon, StatusIcon, stateTone, useStateLabel } from "./StatusIcon";
 import { ContextMenu, type MenuEntry } from "./ContextMenu";
-import { WINDOWS } from "../plugins/views";
+import { PAGES, WINDOWS } from "../plugins/views";
+import { SideTools, TOOL_ICON, type SideTool } from "./SideTools";
 import { SidebarWidgets, WidgetLauncher } from "./Widgets";
 import { useEntries, useViews } from "../lib/bundledPlugins";
 import { pluginIcon } from "../lib/pluginIcons";
@@ -47,7 +48,7 @@ import { ProviderUsageRows, UsageMeter } from "./UsageMeter";
 import { usePhoneEntry } from "./PhoneEntry";
 import { decideCount } from "./Bot";
 import { DuoloMark } from "./DuoloMark";
-import { composing, isMac, kbd, modKey } from "../lib/platform";
+import { composing, isMac, kbd, macWindow, modKey } from "../lib/platform";
 import { beginPaneDrag } from "../lib/paneDrag";
 import { startEdgeResize } from "../lib/paneResize";
 import { onViewRequest } from "../lib/viewRequests";
@@ -55,7 +56,7 @@ import { WallpaperLayer } from "./WallpaperLayer";
 import { onWindowsDrive, useHosts } from "../lib/hosts";
 import { useStatusText } from "./WslSettings";
 import { isSsh } from "../lib/remoteLinks";
-import { folderEntry } from "../lib/folderMenu";
+import { desktopOnly, folderEntry } from "../lib/folderMenu";
 
 /** A project still being cloned (Add Project, finished before the clone): shown above the projects until added. */
 export interface CloningProjectView {
@@ -112,6 +113,11 @@ interface Props {
   onTokens(): void;
   /** Opens the notes page. */
   onNotes(): void;
+  /** The plugin page shown for the whole app, by view name. */
+  page: NativeView | null;
+  /** Opens a plugin's page: for a project, beside a task, or for the whole app. Without a view, closes it; so does
+   *  asking for the one beside the task already, unless it is to be kept. */
+  onPage(view: NativeView | null, project: string | null, task: number | null, keep?: boolean): void;
   /** 把任务从并排的格子里拿掉（任务不关）。 */
   onClosePane(task: number): void;
   /** 打开任务，在它下方开一个终端。 */
@@ -169,15 +175,18 @@ export function Sidebar(props: Props) {
   const [logs, setLogs] = useState<((id: string | null) => void) | null>(null);
   // What plugins put in the project and task menus, at the top and at the bottom: the entries opening a window this
   // app draws.
-  const drawn = (entry: PluginEntry) => !!entry.panel.native && WINDOWS.has(entry.panel.native);
+  const drawn = (entry: PluginEntry) => !!entry.panel.native && (WINDOWS.has(entry.panel.native) || PAGES.has(entry.panel.native));
   const windowActions = useEntries("project.menu").filter(drawn);
   const topEntries = useEntries("sidebar.top").filter(drawn);
   const footerEntries = useEntries("sidebar.footer").filter(drawn);
   // Buttons showing a window docked at the right of the main window, beside the tasks (components/Dock.tsx).
   const dockEntries = useEntries("app.dock").filter(drawn);
   const docked = useDockOpen();
-  const openWindow = (entry: PluginEntry, project: string | null, task: number | null) =>
-    setOpened({ view: entry.panel.native!, project, task });
+  const openWindow = (entry: PluginEntry, project: string | null, task: number | null) => {
+    const view = entry.panel.native!;
+    if (PAGES.has(view)) props.onPage(view, project, task);
+    else setOpened({ view, project, task });
+  };
   const projectEntries = (project: { id: string; name: string; root: string; tasks: Task[]; host?: string }): MenuEntry[] => [
     { label: t("sidebar.newTaskIn", { project: project.name }), kbd: "⌘N", run: () => onNewTask(project.id) },
     { label: t("history.title"), run: () => props.onHistory(project.id) },
@@ -186,7 +195,7 @@ export function Sidebar(props: Props) {
     ...windowActions.map((action) => ({ label: action.title, run: () => openWindow(action, project.id, null) })),
     { label: t("projectRepos.menu"), run: () => setReposOf(project.id) },
     { label: t("projectSetup.menu"), run: () => setSetupOf(project.id) },
-    folderEntry(t, project.root, project.host, props.onError),
+    ...desktopOnly(folderEntry(t, project.root, project.host, props.onError)),
     { sep: true },
     { label: t("project.remove"), danger: true, run: () => props.onRemoveProject(project.id) },
   ];
@@ -257,12 +266,15 @@ export function Sidebar(props: Props) {
   useEffect(() => {
     if (searching) search.current?.focus();
   }, [searching]);
+  const onPage = useRef(props.onPage);
+  onPage.current = props.onPage;
   const allProjects = snap?.projects;
   useEffect(
     () =>
-      onViewRequest((view, task) => {
+      onViewRequest((view, task, keep) => {
         const project = allProjects?.find((p) => p.tasks.some((t) => t.id === task));
-        if (project && WINDOWS.has(view)) setOpened({ view, project: project.id, task });
+        if (project && PAGES.has(view)) onPage.current(view, project.id, task, keep);
+        else if (project && WINDOWS.has(view)) setOpened({ view, project: project.id, task });
       }),
     [allProjects],
   );
@@ -300,6 +312,60 @@ export function Sidebar(props: Props) {
       status.state !== "connected" && status.state !== "stopped" && !snap?.projects.some((p) => p.host === id),
   );
 
+  // The quota at the bottom is for the task on screen; on the other pages it stays on the last one, until that is closed.
+  const taskOnScreen = view.kind === "task" ? view.task : null;
+  const [lastTask, setLastTask] = useState(taskOnScreen);
+  if (taskOnScreen !== null && taskOnScreen !== lastTask) setLastTask(taskOnScreen);
+  const quotaTask = findTask(snap, taskOnScreen ?? lastTask)?.task;
+
+  // The places to go, in the row at the top. Adding a project is an action, so it sits apart, at the right.
+  const tools: SideTool[] = [
+    {
+      id: "search",
+      title: `${t("sidebar.search")} (${kbd("⌘K")})`,
+      icon: Search,
+      on: null,
+      run: () => setSearching(true),
+    },
+    ...(accountPlugins.tokens
+      ? [{ id: "tokens", title: t("tokens.title"), icon: ChartColumn, on: view.kind === "tokens", run: props.onTokens }]
+      : []),
+    ...desktopOnly({
+      id: "notes",
+      title: `${t("notes.title")} (${kbd("⌘⇧M")})`,
+      icon: NotebookPen,
+      on: view.kind === "notes",
+      run: props.onNotes,
+    }),
+    {
+      id: "automations",
+      title: t("automation.title"),
+      icon: Clock,
+      on: view.kind === "automations",
+      run: () => props.onAutomations(null),
+    },
+    ...topEntries.map((entry) => {
+      const page = !!entry.panel.native && PAGES.has(entry.panel.native);
+      const on = page
+        ? props.page === entry.panel.native
+        : !!opened && opened.view === entry.panel.native && opened.project === null;
+      return {
+        id: entry.id,
+        title: entry.title,
+        icon: pluginIcon(entry.icon),
+        on,
+        run: () => (!on ? openWindow(entry, null, null) : page ? props.onPage(null, null, null) : setOpened(null)),
+      };
+    }),
+    ...dockEntries.map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      icon: pluginIcon(entry.icon),
+      on: docked === entry.id,
+      run: () => toggleDock(entry.id),
+    })),
+  ];
+
   return (
     <aside
       ref={sidebarRef}
@@ -311,7 +377,7 @@ export function Sidebar(props: Props) {
     >
       {!props.collapsed && <WallpaperLayer region="sidebar" />}
       <div className="sidebar-top" data-tauri-drag-region>
-        {isMac && props.onToggleCollapse && (
+        {macWindow && props.onToggleCollapse && (
           <button
             className="icon-btn sidebar-collapse"
             title={`${t("sidebar.hide")} (${kbd("⌘B")})`}
@@ -324,18 +390,7 @@ export function Sidebar(props: Props) {
           </button>
         )}
       </div>
-      <div className="side-search">
-        {!searching && (
-          <button
-            className="square-btn"
-            title={`${t("sidebar.search")} (${kbd("⌘K")})`}
-            aria-label={t("sidebar.search")}
-            onClick={() => setSearching(true)}
-          >
-            <Search {...ICON} />
-          </button>
-        )}
-        {!searching && <span className="grow" />}
+      <div className="side-top">
         {searching && <label className="search-box" title={`${t("sidebar.search")} (${kbd("⌘K")})`}>
           <Search {...ICON} />
           <input
@@ -366,71 +421,50 @@ export function Sidebar(props: Props) {
               }
             }}
           />
-          {!query && <kbd className={isMac ? undefined : "long"}>{kbd("⌘K")}</kbd>}
+          {query ? (
+            <button
+              type="button"
+              className="icon-btn search-close"
+              title={t("history.clear")}
+              aria-label={t("history.clear")}
+              onClick={() => {
+                setQuery("");
+                setSearching(false);
+              }}
+            >
+              <X size={13} strokeWidth={1.75} />
+            </button>
+          ) : (
+            <kbd className={isMac ? undefined : "long"}>{kbd("⌘K")}</kbd>
+          )}
         </label>}
-        {accountPlugins.tokens && (
+        {!searching && <SideTools tools={tools} />}
+        {!searching && (
           <button
-            className={`square-btn ${view.kind === "tokens" ? "is-on" : ""}`}
-            title={t("tokens.title")}
-            aria-label={t("tokens.title")}
-            aria-pressed={view.kind === "tokens"}
-            onClick={props.onTokens}
+            className="side-tool"
+            title={t("sidebar.addProjectShortcut")}
+            aria-label={t("sidebar.addProjectShortcut")}
+            onClick={onAddProject}
           >
-            <ChartColumn {...ICON} />
+            <FolderPlus {...TOOL_ICON} />
           </button>
         )}
-        <button
-          className={`square-btn ${view.kind === "notes" ? "is-on" : ""}`}
-          title={`${t("notes.title")} (${kbd("⌘⇧M")})`}
-          aria-label={t("notes.title")}
-          aria-pressed={view.kind === "notes"}
-          onClick={props.onNotes}
-        >
-          <NotebookPen {...ICON} />
-        </button>
-        <button
-          className={`square-btn ${view.kind === "automations" ? "is-on" : ""}`}
-          title={t("automation.title")}
-          aria-pressed={view.kind === "automations"}
-          onClick={() => props.onAutomations(null)}
-        >
-          <AlarmClock {...ICON} />
-        </button>
-        {topEntries.map((entry) => {
-          const Icon = pluginIcon(entry.icon);
-          const on = !!opened && opened.view === entry.panel.native && opened.project === null;
-          return (
-            <button
-              key={entry.id}
-              className={`square-btn ${on ? "is-on" : ""}`}
-              title={entry.title}
-              aria-label={entry.title}
-              aria-pressed={on}
-              onClick={() => (on ? setOpened(null) : openWindow(entry, null, null))}
-            >
-              <Icon {...ICON} />
-            </button>
-          );
-        })}
-        <button className="square-btn" title={t("sidebar.addProjectShortcut")} onClick={onAddProject}>
-          <FolderPlus {...ICON} />
-        </button>
-        {!isMac && props.onToggleCollapse && (
+        {!macWindow && props.onToggleCollapse && (
           <button
-            className="square-btn sidebar-collapse"
+            className="side-tool sidebar-collapse"
             title={`${t("sidebar.hide")} (${kbd("⌘B")})`}
             aria-label={t("sidebar.hide")}
             aria-expanded={!props.collapsed}
             onMouseDown={(e) => e.preventDefault()}
             onClick={props.onToggleCollapse}
           >
-            <PanelLeft {...ICON} />
+            <PanelLeft {...TOOL_ICON} />
           </button>
         )}
       </div>
 
       <div className="side-scroll">
-        {snap?.dispatch && !needle && (
+        {!__WEB__ && snap?.dispatch && !needle && (
           <BotRow
             snap={snap}
             active={view.kind === "task" && view.task === snap.bot}
@@ -516,7 +550,7 @@ export function Sidebar(props: Props) {
                     title={t("automation.ofProject", { count: automations(project.id) })}
                     onClick={() => props.onAutomations(project.id)}
                   >
-                    <AlarmClock size={13} strokeWidth={1.75} />
+                    <Clock size={13} strokeWidth={1.75} />
                     {automations(project.id)}
                   </button>
                 )}
@@ -592,26 +626,26 @@ export function Sidebar(props: Props) {
       </div>
 
       <SidebarWidgets />
-      {phone.card}
+      {!__WEB__ && phone.card}
       {accountPlugins.meter && <ProviderUsageRows />}
-      {accountPlugins.meter && (
-        <UsageMeter
-          key={accountPlugins.revision}
-          task={view.kind === "task" ? view.task : null}
-          taskAccount={(view.kind === "task" && findTask(snap, view.task)?.task.account) || null}
-          running={(() => {
-            const writer = view.kind === "task" ? findTask(snap, view.task)?.task : undefined;
-            const status = writer && writerOf(writer)?.status;
-            return status === "running" || status === "needs_input" || status === "idle";
-          })()}
-          onConfirm={props.onConfirm}
-          onManage={() => {
-            rememberSettingsTab("accounts");
-            props.onOpenSettings();
-          }}
-        />
-      )}
       <footer className="sidebar-foot">
+        {accountPlugins.meter && (
+          <UsageMeter
+            key={accountPlugins.revision}
+            task={quotaTask?.id ?? null}
+            onScreen={taskOnScreen !== null && props.page === null}
+            taskAccount={quotaTask?.account || null}
+            running={(() => {
+              const status = quotaTask && writerOf(quotaTask)?.status;
+              return status === "running" || status === "needs_input" || status === "idle";
+            })()}
+            onConfirm={props.onConfirm}
+            onManage={() => {
+              rememberSettingsTab("accounts");
+              props.onOpenSettings();
+            }}
+          />
+        )}
         <span className="foot-stats">
           {snap && snap.running > 0 && (
             <span title={t("sidebar.running", { count: snap.running })}>
@@ -639,22 +673,7 @@ export function Sidebar(props: Props) {
         />
         {/* Plugins can add any number of these: past the footer's width they scroll, and Settings stays in view. */}
         <div className="foot-icons">
-          {phone.button}
-          {dockEntries.map((entry) => {
-            const Icon = pluginIcon(entry.icon);
-            return (
-              <button
-                key={entry.id}
-                className={`icon-btn ${docked === entry.id ? "strong is-on" : ""}`}
-                title={entry.title}
-                aria-label={entry.title}
-                aria-pressed={docked === entry.id}
-                onClick={() => toggleDock(entry.id)}
-              >
-                <Icon {...ICON} />
-              </button>
-            );
-          })}
+          {!__WEB__ && phone.button}
           {footerEntries.map((entry) => {
             // Only built-in plugins open windows from here, and they have no folder for an icon of their own.
             const Icon = pluginIcon(entry.icon);
@@ -793,10 +812,10 @@ function TaskRow({
     ...(task.inPlace ? [] : [{ label: t("menu.review"), run: () => onOpenReview(task.id) }]),
     { label: t("sidebar.handoff"), run: () => onHandoff(task.id) },
     { sep: true },
-    folderEntry(t, task.worktree, task.host, onError),
+    ...desktopOnly(folderEntry(t, task.worktree, task.host, onError)),
     ...pluginMenu,
     { label: t("shell.openHere"), run: () => onOpenShell(task.id) },
-    { label: t("task.openTerminal"), run: () => void api.openTerminal(task.worktree, task.host) },
+    ...desktopOnly({ label: t("task.openTerminal"), run: () => void api.openTerminal(task.worktree, task.host) }),
     // 直接在项目文件夹里运行的没有分支。
     ...(task.inPlace ? [] : [{ label: t("sidebar.copyBranch"), run: () => void navigator.clipboard.writeText(task.branch) }]),
     { sep: true },
@@ -844,7 +863,7 @@ function TaskRow({
           {task.repo && <span className="repo-tag">{task.repo}</span>}
           {task.automation != null && (
             <span className="automation-tag" title={t("automation.taskTag")}>
-              <AlarmClock size={12} strokeWidth={1.75} />
+              <Clock size={12} strokeWidth={1.75} />
             </span>
           )}
         </div>

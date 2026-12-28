@@ -16,6 +16,13 @@ it("records a failed command by its name and kind of error only", async () => {
   expect(call).toHaveBeenLastCalledWith("command_failed", { name: "merge", code: "internal", cause: "io.NotFound" });
 });
 
+it("doesn't record that a host isn't connected", async () => {
+  const error = { code: "hostNotConnected", message: "no connection" };
+  call.mockRejectedValue(error);
+  await expect(invoke("host_call", { host: "h", method: "diff_stat", args: {} })).rejects.toBe(error);
+  expect(call).toHaveBeenCalledOnce();
+});
+
 it("doesn't record what records", async () => {
   call.mockRejectedValue("no such command");
   await expect(invoke("log", { message: "x" })).rejects.toBe("no such command");

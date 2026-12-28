@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { PanelContext } from "../../ui";
-import { Db } from "./DatabaseDialog";
+import { Db } from "./context";
 import { AgentOfTask, ClientLibrary } from "./ClientLibrary";
 import { databaseApi, type ClientStatus, type DatabaseDriver } from "./api";
 

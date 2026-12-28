@@ -58,10 +58,16 @@ fn git_status(dir: &Path, args: &[&str]) -> Result<(Option<i32>, String)> {
 /// detached meanwhile, and the rebase moves the branch when it ends, the one it rebases (`head-name`) and those it
 /// updates along the way (`--update-refs`), each only from the commit it was at.
 fn checked_out_at(dir: &Path, branch: &str) -> Result<Option<PathBuf>> {
+    Ok(holders(dir, branch)?.into_iter().next().map(|(path, _)| path))
+}
+
+/// Every folder [`checked_out_at`] could give, and whether each is one git still has: not when its files were deleted
+/// without telling git, unless it is locked (on a drive not plugged in).
+pub(crate) fn holders(dir: &Path, branch: &str) -> Result<Vec<(PathBuf, bool)>> {
     let wanted = format!("branch refs/heads/{branch}");
     let full = format!("refs/heads/{branch}");
     let list = git(dir, &["worktree", "list", "--porcelain"])?;
-    Ok(list.split("\n\n").find_map(|record| {
+    let holder = |record: &str| {
         let mut lines = record.lines();
         let path = duolo_core::paths::native(PathBuf::from(lines.next()?.strip_prefix("worktree ")?));
         let rest: Vec<&str> = lines.collect();
@@ -73,8 +79,11 @@ fn checked_out_at(dir: &Path, branch: &str) -> Result<Option<PathBuf>> {
                     .is_some_and(|text| text.lines().any(|line| line.trim() == full))
             })
         };
-        (rest.contains(&wanted.as_str()) || (rest.contains(&"detached") && rebasing())).then_some(path)
-    }))
+        let holds = rest.contains(&wanted.as_str()) || (rest.contains(&"detached") && rebasing());
+        let there = path.exists() || rest.iter().any(|line| line.split(' ').next() == Some("locked"));
+        holds.then_some((path, there))
+    };
+    Ok(list.split("\n\n").filter_map(holder).collect())
 }
 
 /// 工作目录正在做到一半的事（合并、rebase、cherry-pick、revert）。

@@ -107,3 +107,6 @@ home_env = "GROK_HOME"
 args = ["--model", "{model}"]
 flags = ["-m"]
 acp_list = "x.ai/models/list"
+# `[models].default`, which its list goes by.
+settings = "config.toml"
+resume_keeps_model = true

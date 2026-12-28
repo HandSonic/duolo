@@ -15,8 +15,7 @@ import {
   type NewTaskOptions,
   type PluginInfo,
   type Snapshot,
-  type Task,
-} from "./lib/api";
+  type Task, type QuitOptions } from "./lib/api";
 import {
   followHosts, hosts, knownHosts, mayAppear, merge as mergeHosts, onHostConnected, syncHost, taskOn, useHosts,
 } from "./lib/hosts";
@@ -43,7 +42,6 @@ import { Confirm, type ConfirmSpec } from "./components/Confirm";
 import { AccessDialog, remindForTask } from "./components/SystemAccess";
 import { enqueueAccess, hasSeenAccess, receivedFirstPrompt, type AccessPrompt } from "./lib/systemAccess";
 import { DesktopPrompts } from "./components/DesktopPrompts";
-import { ErrorReportsNotice } from "./components/ErrorReports";
 import { QuitDialog } from "./components/QuitDialog";
 import { HandoffDialog, type Handoff } from "./components/HandoffDialog";
 import { AutomationsPage } from "./components/AutomationsPage";
@@ -55,12 +53,14 @@ import { SessionHistoryDialog } from "./components/SessionHistoryDialog";
 import { openTaskPanel, reusableTask, selectAddedProject, type TaskPanelState } from "./lib/newTaskDraft";
 import { NewTaskPanel } from "./components/NewTaskPanel";
 import { PaneGrid } from "./components/PaneGrid";
+import { PaneDivider } from "./components/PaneDivider";
+import { PluginPage, usePluginPage } from "./components/PluginPage";
 import { HostQuestions } from "./components/HostQuestion";
 import { PaneDragGhost } from "./components/PaneDragGhost";
 import { SetupDialog } from "./components/SetupDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Dock } from "./components/Dock";
-import { onSetupRequest, type SetupRequest } from "./lib/setup";
+import { onSetupReady, onSetupRequest, type SetupRequest } from "./lib/setup";
 import { endAgentUpdate, useAgentUpdates } from "./lib/agentUpdates";
 import { onAskBot, requestBotHome, takeBotDraft } from "./lib/botHome";
 import { showBotPanel, toggleBotPanel } from "./lib/botPanel";
@@ -69,7 +69,9 @@ import { setDropHandler, type DropZone } from "./lib/paneDrag";
 import { requestShell } from "./lib/shellPanel";
 import { forgetSidePanelState, requestSidePanel } from "./lib/sidePanel";
 import { isMac, kbd, matches } from "./lib/platform";
-import { QUICK } from "./lib/quick";
+import { QUICK, projectFor } from "./lib/quick";
+import type { PageAsk } from "./ui";
+import { referenceBytes, withReferences } from "./components/TaskContext";
 import { requestNotes } from "./lib/notes";
 import { useLaterInput } from "./lib/useLaterInput";
 import { dropAllUnsaved, unsavedIn } from "./lib/unsaved";
@@ -108,11 +110,17 @@ const EXTRA_SHORTCUTS: [string, string][] = [
   ["notes", "⌘⇧M"],
 ];
 
+/** What these do is only in the desktop app. */
+const NOT_IN_BROWSER = new Set(["quit", "reveal", "bot-panel", "bot-home", "notes", "new-note", "open-file"]);
+
 /**
  * While the keyboard is in the text editor these are its own: select the next match, move a line, find. On Windows and
- * Linux the app's ⌘D and ⌘F take Shift too, so they don't clash.
+ * Linux the app's ⌘D takes Shift too, so it doesn't clash.
  */
-const EDITOR_KEYS = isMac ? ["⌘D", "⌥↓", "⌘F"] : ["⌥↓"];
+const EDITOR_KEYS = isMac ? ["⌘D", "⌥↓", "⌘F"] : ["⌥↓", "⌘F"];
+/** In a plugin's page these are the page's, not the task's beside it: run a statement that writes, move between rows, find. */
+const PAGE_KEYS = ["⌘⇧↵", "⌥↓", "⌘F"];
+const inPage = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".plugin-page");
 const inEditor = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".cm-editor");
 
 export type View =
@@ -252,6 +260,7 @@ export function App() {
   }, []);
 
   const current = view.kind === "task" ? findTask(snap, view.task) : null;
+  const page = usePluginPage(view, current?.task.id ?? null);
   const blankTask = useRef<number | null>(null);
   useEffect(() => {
     const task = current?.task;
@@ -400,7 +409,7 @@ export function App() {
 
   /** Reuse a blank task only when there is no request or launch override to apply. */
   const createTask = useCallback(
-    async (project: string, prompt: string, opts: NewTaskOptions = {}): Promise<boolean> => {
+    async (project: string, prompt: string, opts: NewTaskOptions = {}, prepare?: (task: number) => Promise<void>): Promise<boolean> => {
       const p = snapRef.current?.projects.find((x) => x.id === project);
       // Whether new tasks get a git worktree of their own, asked each time: Settings may have changed it since.
       const worktree = opts.repo && !prompt ? await api.worktreeForNewTasks().catch(() => null) : null;
@@ -422,6 +431,8 @@ export function App() {
         const on = taskOn(id);
         if (on) await syncHost(on.host).catch(() => {});
         await refresh();
+        // Before the task is in view: that starts its agent. Failing, the agent still gets the message and asks.
+        await prepare?.(id).catch(fail);
         setView({ kind: "task", task: id });
       } catch (err) {
         fail(err);
@@ -432,6 +443,37 @@ export function App() {
       return created;
     },
     [openTask, refresh, fail],
+  );
+
+  /** A message from a plugin's page: to a task there is, or as the request of a new one. */
+  const askFromPage = useCallback(
+    async ({ text, refs, to, prepare }: PageAsk): Promise<boolean> => {
+      try {
+        if (!("task" in to)) {
+          const project = await projectFor(to.project ?? QUICK);
+          const defaults = await api.agentDefaults();
+          // What a plugin shows in the conversation needs the chat.
+          const surface = pluginOf(defaults.writer)?.chat === true ? "chat" : undefined;
+          return await createTask(project, withReferences(text, refs, t("context.heading")), { surface }, prepare && ((task) => prepare(project, task)));
+        }
+        const found = findTask(snapRef.current, to.task);
+        const writer = found && writerOf(found.task);
+        if (!found || !writer) return false;
+        await prepare?.(found.project.id, to.task);
+        if (writer.surface === "chat" && isLive(writer.status) && !found.task.host && referenceBytes(refs) > 2048) {
+          await api.sendChatContext({ task: to.task, agent: writer.id }, text, refs, []);
+        } else {
+          const sent = await api.execute({ type: "send_message", task: to.task, text: withReferences(text, refs, t("context.heading")) });
+          if (!sent.ok) throw { code: sent.error ?? "internal" };
+        }
+        openTask(to.task);
+        return true;
+      } catch (err) {
+        fail(err);
+        return false;
+      }
+    },
+    [createTask, openTask, fail, t],
   );
 
   /** ⌘N：打开新建任务面板。 */
@@ -458,6 +500,11 @@ export function App() {
   useEffect(() => {
     if (view.kind !== "empty") setOnboarding(false);
   }, [view.kind]);
+  /** Whether the guide is needed is known. */
+  const [started, setStarted] = useState(false);
+  useEffect(() => {
+    if (!__WEB__ && started) api.setFirstRunOver(!onboarding).catch(fail);
+  }, [started, onboarding, fail]);
 
   /**
    * A project was added (`known`: the projects before): one already there opens its latest task; a new one, or one
@@ -507,6 +554,8 @@ export function App() {
       setSnap(mergeHosts(local));
     });
     const offConnected = onHostConnected(reattachHost);
+    const caughtUp = () => void refresh().catch(() => {});
+    if (__WEB__) window.addEventListener("duolo:reconnected", caughtUp);
     // The network is back, or the user is: servers waiting to be connected again don't wait on.
     const tryNow = () => hosts().some((h) => h.status.state === "failed") && void api.hostsTryNow().catch(() => {});
     window.addEventListener("online", tryNow);
@@ -517,6 +566,7 @@ export function App() {
       void unlisten.then((f) => f());
       void unfollow.then((f) => f());
       offConnected();
+      if (__WEB__) window.removeEventListener("duolo:reconnected", caughtUp);
       window.removeEventListener("online", tryNow);
       window.removeEventListener("focus", tryNow);
     };
@@ -532,7 +582,9 @@ export function App() {
   /** 正在一键安装或登录的 Agent（和账号）。 */
   const [setup, setSetup] = useState<SetupRequest | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  useEffect(() => onSetupRequest(setSetup), []);
+  // A browser can't run an agent's installer or sign-in: the page says what to do instead (web/Layer.tsx).
+  useEffect(() => (__WEB__ ? undefined : onSetupRequest(setSetup)), []);
+  useEffect(() => (__WEB__ ? onSetupReady(refreshEnv) : undefined), [refreshEnv]);
   /** Commands of the plugins that are on, for ⌘K; read again after Settings closes (plugins may change there)
    *  and whenever the plugins change (`plugins-changed`, e.g. from `duolo plugin enable`). */
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
@@ -647,8 +699,9 @@ export function App() {
     void (async () => {
       const s = await refresh();
       const requested = await api.takeOpenRequest();
+      const unfinished = await api.firstRunUnfinished().catch(() => false);
       // New users see permissions inside onboarding, just before choosing a folder.
-      if (!hasSeenAccess("intro") && (requested || userProjects(s).length || allTasks(s).length)) setAccess("intro");
+      if (!__WEB__ && !hasSeenAccess("intro") && (requested || userProjects(s).length || allTasks(s).length)) setAccess("intro");
       if (requested) return addProject(requested);
       // The task and panes last looked at; the latest task when that one is gone.
       const last = saved.current;
@@ -663,10 +716,10 @@ export function App() {
         openTask(first);
         const restored = last.grid.filter((id) => findTask(s, id));
         if (restored.length >= 2 && restored.includes(first)) setGrid(restored);
-      } else if (userProjects(s).length > 0) await createTask(userProjects(s)[0].id, "");
       // With remote hosts it isn't the first run: their projects come once they are connected.
-      else if (remote.length === 0) setOnboarding(true);
-    })();
+      } else if (remote.length === 0 && (unfinished || userProjects(s).length === 0)) setOnboarding(true);
+      else if (userProjects(s).length > 0) await createTask(userProjects(s)[0].id, "");
+    })().then(() => setStarted(true));
   }, [refresh, addProject, openTask, createTask]);
   useEffect(() => {
     const task = awaited;
@@ -907,23 +960,23 @@ export function App() {
   );
 
   /** Quitting while something would stop with it asks whether to keep running in the background. */
-  const [quitAsk, setQuitAsk] = useState<number | null>(null);
+  const [quitAsk, setQuitAsk] = useState<Pick<QuitOptions, "live" | "kept" | "keeps"> | null>(null);
   const requestQuit = useCallback(() => {
     // Acknowledge before reading the options so the native fallback stays closed.
     void api.quitSeen();
     void api.quitOptions(true).then(
       (options) => {
         const live = options.live;
-        if (options.remembered === true) return void api.goBackground().catch(fail);
-        if (options.remembered === false || (live === 0 && options.phones === 0 && options.automations === 0)) {
+        if (options.remembered === "background") return void api.goBackground().catch(fail);
+        if (options.remembered !== null || (live === 0 && options.phones === 0 && options.automations === 0)) {
           return void api.requestFullQuit().catch(fail);
         }
-        setQuitAsk(live);
+        setQuitAsk(options);
       },
       (err) => {
         // Without the options, quitting still has to work.
         fail(err);
-        setQuitAsk(endingWithDuolo(snapRef.current));
+        setQuitAsk({ live: endingWithDuolo(snapRef.current), kept: 0, keeps: false });
       },
     );
   }, [fail]);
@@ -1000,7 +1053,9 @@ export function App() {
   handlers.current["toggle-sidebar"] = toggleSidebar;
   handlers.current["toggle-right-panel"] = () => {
     const v = viewRef.current;
-    if (v.kind === "task") requestSidePanel(v.task, { type: "toggle-panel" });
+    // A plugin's page on the right is what the key folds away and brings back.
+    if (page.shown && !page.shown.full) page.fold(!page.shown.folded);
+    else if (v.kind === "task") requestSidePanel(v.task, { type: "toggle-panel" });
   };
   handlers.current["changes"] = () => {
     const v = viewRef.current;
@@ -1122,8 +1177,9 @@ export function App() {
 
   useEffect(() => {
     const unlistenMenu = listen<string>("menu", (e) => handlers.current[e.payload]?.());
-    // macOS 上菜单里的快捷键由原生菜单处理；Windows / Linux 没有原生菜单，全部在这里处理。
-    const shortcuts = isMac ? EXTRA_SHORTCUTS : [...MENU_SHORTCUTS, ...EXTRA_SHORTCUTS];
+    // On macOS the native menu handles its own shortcuts; Windows, Linux and a browser have no native menu.
+    const all = isMac && !__WEB__ ? EXTRA_SHORTCUTS : [...MENU_SHORTCUTS, ...EXTRA_SHORTCUTS];
+    const shortcuts = __WEB__ ? all.filter(([id]) => !NOT_IN_BROWSER.has(id)) : all;
     const onKey = (e: KeyboardEvent) => {
       // ⌃`：开关当前任务下方的终端（各个系统都是 Ctrl，和 VS Code 一样）。
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Backquote") {
@@ -1133,6 +1189,7 @@ export function App() {
         if (v.kind === "task") requestShell(v.task, "toggle");
         return;
       }
+      if (inPage(e) && PAGE_KEYS.some((keys) => matches(e, keys))) return;
       if (inEditor(e) && EDITOR_KEYS.some((keys) => matches(e, keys))) return;
       const hit = shortcuts.find(([, keys]) => matches(e, keys));
       if (hit) {
@@ -1143,7 +1200,7 @@ export function App() {
         }
         return;
       }
-      if (isMac && MENU_SHORTCUTS.some(([, keys]) => matches(e, keys))) return;
+      if (isMac && !__WEB__ && MENU_SHORTCUTS.some(([, keys]) => matches(e, keys))) return;
       // Let the active toolbar claim its shortcuts before the terminal handles the key.
       window.dispatchEvent(new CustomEvent("duolo:task-shortcut", { detail: e }));
       if (e.defaultPrevented) e.stopPropagation();
@@ -1242,6 +1299,8 @@ export function App() {
         onAutomations={openAutomations}
         onTokens={() => setView({ kind: "tokens" })}
         onNotes={() => setView({ kind: "notes" })}
+        page={page.shown?.full && !page.shown.project ? page.shown.view : null}
+        onPage={page.open}
         onClosePane={closePane}
         onOpenShell={(task) => {
           openTask(task);
@@ -1254,7 +1313,7 @@ export function App() {
         onCloseTask={requestClose}
         onAddProject={openAddProject}
         onJumpToWaiting={jumpToWaiting}
-        commands={searchCommands}
+        commands={__WEB__ ? searchCommands.filter(({ id }) => !NOT_IN_BROWSER.has(id)) : searchCommands}
         onError={fail}
       />
       <main className="main">
@@ -1271,7 +1330,8 @@ export function App() {
             {waitingCount > 0 && <span className="sidebar-toggle-dot" aria-hidden="true" />}
           </button>
         )}
-        {view.kind === "task" && current ? (
+        <div className={`main-split${page.shown ? " has-page" : ""}`}>
+        {!page.shown?.full && <div className="main-view">{view.kind === "task" && current ? (
           <PaneGrid
             tasks={panes.map((p) => p.task.id)}
             active={current.task.id}
@@ -1374,7 +1434,20 @@ export function App() {
             onNewTask={() => newTask()}
             onProjectAdded={(id) => projectAdded(id, [])}
           />
+        )}</div>}
+        {page.shown && !page.shown.full && !page.shown.folded && (
+          <PaneDivider vertical onStart={page.grab} onDrag={page.drag} onEven={page.even} />
         )}
+        {page.shown && (
+          <PluginPage
+            page={page}
+            projects={userProjects(snap)}
+            current={current && current.task.id !== snap?.bot ? { task: current.task, project: current.project.id } : null}
+            onOpenTask={openTask}
+            onAsk={askFromPage}
+          />
+        )}
+        </div>
       </main>
       <Dock />
       {settingsOpen && (
@@ -1419,9 +1492,9 @@ export function App() {
           env={env}
           defaults={agentDefaults}
           onRefreshEnv={refreshEnv}
-          onCreate={async (project, prompt, opts, keepOpen) => {
+          onCreate={async (project, prompt, opts) => {
             const created = await createTask(project, prompt, opts);
-            if (created && !keepOpen) setPanel((current) => current?.key === panel.key ? null : current);
+            if (created) setPanel((current) => current?.key === panel.key ? null : current);
             return created;
           }}
           onAddProject={openAddProject}
@@ -1483,15 +1556,14 @@ export function App() {
       <DesktopPrompts blocked={!!access || confirm !== null || quitAsk !== null} onError={fail} />
       {quitAsk !== null && (
         <QuitDialog
-          live={quitAsk}
+          {...quitAsk}
           onBackground={(remember) => api.goBackground(remember)}
-          onQuit={(remember) => api.quit(remember)}
+          onQuit={(stop, remember) => api.quit(stop, remember)}
           onDone={() => setQuitAsk(null)}
           onError={fail}
         />
       )}
       {notices.length > 0 && <Notice problems={notices} onClose={clearNotices} />}
-      {!toast && <ErrorReportsNotice onError={fail} />}
       {toast && (
         <div className="toast" onClick={() => setToast(null)}>
           {toast}

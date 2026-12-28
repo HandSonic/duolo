@@ -12,7 +12,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const assets = fileURLToPath(new URL("../dist/assets/", import.meta.url));
+// `dist`, or the page for a browser (`pnpm build:web`).
+const folder = process.argv[2] ?? "dist";
+const assets = fileURLToPath(new URL(`../${folder}/assets/`, import.meta.url));
 
 /** Newer than Safari 15.0 and not in compat.ts: the first group names it, as a guard would. */
 const BUILTINS = [
@@ -30,7 +32,7 @@ const BUILTINS = [
 let problems = 0;
 const problem = (name, code, at, what) => {
   problems++;
-  console.error(`dist/assets/${name}: ${what}: …${code.slice(Math.max(0, at - 80), at + 80)}…`);
+  console.error(`${folder}/assets/${name}: ${what}: …${code.slice(Math.max(0, at - 80), at + 80)}…`);
 };
 
 for (const name of readdirSync(assets).filter((f) => f.endsWith(".js"))) {

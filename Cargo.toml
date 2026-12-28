@@ -43,6 +43,7 @@ vt100 = "0.18"
 portable-pty = "0.9"
 unicode-width = "0.2"
 libc = "0.2"
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
 backtrace = "0.3"
 regex = "1"
 windows-sys = "0.61"
@@ -80,6 +81,7 @@ missing_debug_implementations = "warn"
 all = { level = "warn", priority = -1 }
 
 [profile.release]
-lto = "thin"
+# "thin" links faster, but the programs come out a third bigger.
+lto = "fat"
 codegen-units = 1
 strip = true

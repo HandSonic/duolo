@@ -39,7 +39,7 @@ const view = (path: string): DocumentView => {
   const lines = content.split("\n").length;
   const preview = path.endsWith(".md") ? "markdown" : path.endsWith(".html") ? "html" : null;
   const text = { content, firstLine: 1, shownLines: lines, totalLines: lines, truncated: false };
-  return { path, text, preview, token: preview && "tok", file: preview && path, version: content };
+  return { path, text, preview, token: preview && "tok", file: preview && path, page: null, version: content };
 };
 
 function Panel({ stamp }: { stamp: string }) {
@@ -115,6 +115,7 @@ beforeEach(() => {
   }));
   vi.spyOn(api, "taskChanges").mockResolvedValue({ files: [] } as never);
   vi.spyOn(api, "viewDocument").mockImplementation(async (path) => view(path));
+  vi.spyOn(api, "documentVersion").mockImplementation(async (path) => disk[path] ?? null);
   vi.spyOn(api, "readDocument").mockImplementation(async (path) => ({ content: disk[path], version: disk[path] }));
   vi.spyOn(api, "saveDocument").mockImplementation(async (path, _place, content, version) => {
     if (version !== null && (disk[path] ?? "") !== version) throw { code: "fileChanged", message: "changed" };
@@ -349,6 +350,18 @@ it("keeps editing when the file can't be read for a moment", async () => {
   expect(host.querySelector(".files-conflict")).toBeNull();
   await press("s");
   expect(disk["notes.txt"]).toBe("one\ntwo");
+});
+
+it("shows what an agent wrote though the task's line counts stay as they were", async () => {
+  await render();
+  await open("notes.txt");
+  disk["notes.txt"] = "two\n";
+  const reads = vi.mocked(api.viewDocument).mock.calls.length;
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 2200)));
+  await until(() => editor().state.doc.toString() === "two\n");
+  // Only once: the file is as it was read.
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 2200)));
+  expect(vi.mocked(api.viewDocument).mock.calls.length).toBe(reads + 1);
 });
 
 it("says once that a file is gone, and in its place", async () => {

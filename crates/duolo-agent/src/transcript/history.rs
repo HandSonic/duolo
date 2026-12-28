@@ -104,7 +104,7 @@ fn scan_file_history(
     with_excerpt: bool,
 ) -> Vec<HistoricalSession> {
     let titles = if with_excerpt || wanted.is_none() { format.history_titles(data) } else { Default::default() };
-    let real = cwd.canonicalize().ok().filter(|p| p != cwd);
+    let real = duolo_core::paths::real(cwd).filter(|p| p != cwd);
     [Some(cwd), real.as_deref()]
         .into_iter()
         .flatten()
@@ -129,7 +129,7 @@ pub(crate) fn file_history_many(
     let mut names: Vec<(usize, PathBuf)> = Vec::new();
     for (index, folder) in folders.iter().enumerate() {
         names.push((index, folder.clone()));
-        if let Some(real) = folder.canonicalize().ok().filter(|p| p != folder) {
+        if let Some(real) = duolo_core::paths::real(folder).filter(|p| p != folder) {
             names.push((index, real));
         }
     }

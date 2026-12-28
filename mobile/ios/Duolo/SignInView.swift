@@ -22,7 +22,8 @@ struct SignInView: View {
     @State private var failure: AppError?
     /// The nonce the Apple sign-in in progress asked for, as the server checks it.
     @State private var appleNonce = ""
-    @FocusState private var focused: Bool
+    /// One value for each field: with one for both, going from the email to the code changes nothing, and neither has it.
+    @FocusState private var focused: Field?
 
     var body: some View {
         let t = model.t
@@ -66,9 +67,11 @@ struct SignInView: View {
                     Text(t.error(failure.code)).font(.app(14, relativeTo: .subheadline)).foregroundStyle(Palette.bad)
                         .multilineTextAlignment(compact ? .leading : .center).padding(.top, 12)
                 }
-                if !compact {
+                if compact {
+                    SignInAgreement(server: server).padding(.top, 24)
+                } else {
                     VStack(spacing: 8) {
-                        PrivacyPolicyLink()
+                        if ErrorReport.isOfficial(server) { SignInAgreement(server: server).multilineTextAlignment(.center) } else { PrivacyPolicyLink() }
                         Text(t("mobile.pair.privacy")).font(.app(13, relativeTo: .footnote)).foregroundStyle(Palette.dim).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity).padding(.top, 32)
@@ -88,8 +91,9 @@ struct SignInView: View {
         if codeSent {
             Text(t("mobile.signIn.codeSent", ["email": email])).font(.app(14, relativeTo: .subheadline)).foregroundStyle(Palette.muted)
                 .multilineTextAlignment(compact ? .leading : .center).frame(maxWidth: .infinity, alignment: compact ? .leading : .center)
-            field(t("mobile.signIn.code"), text: $code)
+            field(t("mobile.signIn.code"), text: $code, .code)
                 .textContentType(.oneTimeCode).keyboardType(.numberPad)
+                .task { focused = .code }
                 .onChange(of: code) { _, next in
                     let digits = String(next.filter(\.isNumber).prefix(6))
                     // Tidied up, it comes back here once more: sent then.
@@ -111,16 +115,18 @@ struct SignInView: View {
             }
             .font(.app(14, relativeTo: .subheadline)).foregroundStyle(Palette.greenText).padding(.top, 4)
         } else {
-            field(t("mobile.signIn.email"), text: $email)
+            field(t("mobile.signIn.email"), text: $email, .email)
                 .textContentType(.emailAddress).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.send).onSubmit(sendCode)
             Button(t("mobile.signIn.sendCode"), action: sendCode).buttonStyle(PrimaryButtonStyle(small: true)).disabled(!looksLikeEmail)
         }
     }
 
-    private func field(_ placeholder: String, text: Binding<String>) -> some View {
+    private enum Field { case email, code }
+
+    private func field(_ placeholder: String, text: Binding<String>, _ focus: Field) -> some View {
         TextField(placeholder, text: text)
-            .focused($focused)
+            .focused($focused, equals: focus)
             .font(.app(15))
             .padding(.horizontal, 20).frame(minHeight: 44)
             .background(Palette.raised, in: .capsule)
@@ -175,7 +181,6 @@ struct SignInView: View {
                 try await model.sendCode(email: email, server: server)
                 codeSent = true
                 code = ""
-                focused = true
             } catch {
                 failure = error as? AppError ?? .server
             }
@@ -202,5 +207,30 @@ struct SignInView: View {
             }
             working = false
         }
+    }
+}
+
+/// What signing in to a server of Duolo's developers agrees to; nothing for a server of the user's own.
+struct SignInAgreement: View {
+    @Environment(AppModel.self) private var model
+    let server: URL
+
+    var body: some View {
+        if ErrorReport.isOfficial(server) {
+            Text(text).font(.app(13, relativeTo: .footnote)).foregroundStyle(Palette.dim).tint(Palette.greenText)
+        }
+    }
+
+    private var text: AttributedString {
+        let t = model.t
+        let markdown = t("mobile.signIn.agree", [
+            "terms": link(t("mobile.signIn.terms"), "/terms"), "privacy": link(t("mobile.signIn.privacy"), "/privacy"),
+        ])
+        return (try? AttributedString(markdown: markdown)) ?? AttributedString(markdown)
+    }
+
+    private func link(_ name: String, _ path: String) -> String {
+        let page = server.appending(path: path).appending(queryItems: [URLQueryItem(name: "lang", value: model.t.locale.identifier)])
+        return "[\(name)](\(page.absoluteString))"
     }
 }

@@ -5,6 +5,7 @@ name: Release published
 # - puts the install commands at the top of the release notes;
 # - asks the Homebrew tap to pick it up now (it also checks every two hours on its own);
 # - submits the new version to winget;
+# - publishes the Docker image for Duolo in a browser (docker/Dockerfile);
 # - says "Fixed in …" under the issues it fixed and lists them in the notes (scripts/ci/fixed-issues.mjs);
 # - submits the iPhone version for App Store review (scripts/ci/app-store.mjs) and sends the Android one to Google
 #   Play's production track (scripts/ci/google-play.mjs), with the notes in mobile/store/whats-new/.
@@ -145,6 +146,46 @@ jobs:
           installers-regex: '_x64-setup\.exe$'
           token: ${{ secrets.WINGET_TOKEN }}
           fork-user: ${{ vars.WINGET_FORK_USER }}
+
+  # ghcr.io/ottermind/duolo, from the release's own files: nothing is compiled here. A preview gets its version's tag only.
+  docker:
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      IMAGE: ghcr.io/ottermind/duolo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Get the release's files
+        run: scripts/ci/docker-context.sh "$TAG" context
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Try the image
+        run: |
+          docker buildx build --platform linux/amd64 --file docker/Dockerfile --tag duolo-try --load context
+          docker run --detach --name duolo-try --publish 127.0.0.1:7420:7420 duolo-try
+          trap 'docker logs duolo-try; docker rm --force duolo-try >/dev/null' EXIT
+          curl --fail --silent --show-error --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:7420/
+          [[ "$(docker exec duolo-try duolo web link)" == *'#code='* ]]
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish
+        run: |
+          tags=(--tag "$IMAGE:${TAG#v}")
+          # `latest` is the newest release that isn't a preview, also when an older one is published again.
+          [ "$(gh release view --json tagName --jq .tagName)" != "$TAG" ] || tags+=(--tag "$IMAGE:latest")
+          docker buildx build --platform linux/amd64,linux/arm64 --file docker/Dockerfile "${tags[@]}" \
+            --label "org.opencontainers.image.source=https://github.com/$GH_REPO" \
+            --label "org.opencontainers.image.version=${TAG#v}" --push context
 
   app-store:
     if: startsWith(github.event.release.tag_name || inputs.tag, 'v') && !github.event.release.prerelease

@@ -484,8 +484,14 @@ fn mysql_family_server() {
     // A read must return columns: what returns none (`SET`, `DO`) can change things too.
     let err = run(&c, &password, &op(Action::Query, "SET @duolo = 1", vec![]), Access::Read).unwrap_err();
     assert!(format!("{err:#}").contains(&t("db.queryNeedsRows")), "{err:#}");
+    // The server refuses an account that may not write files by itself. One that may is held back by nothing else:
+    // MySQL writes the file in a read-only transaction too.
+    let mut root = serde_json::to_value(&c.target).unwrap();
+    root["user"] = "root".into();
+    let root = Connection { target: serde_json::from_value(root).unwrap(), ..make(false) };
     for sql in ["SELECT 1e5INTO OUTFILE '/tmp/duolo'", "SELECT 1 INTO OUTFILE '/tmp/duolo'"] {
-        let err = run(&c, &password, &op(Action::Query, sql, vec![]), Access::Read).unwrap_err();
+        run(&c, &password, &op(Action::Query, sql, vec![]), Access::Read).unwrap_err();
+        let err = run(&root, &password, &op(Action::Query, sql, vec![]), Access::Read).unwrap_err();
         assert!(format!("{err:#}").contains(&t("db.queryNeedsRows")), "{sql}: {err:#}");
     }
     let empty = read("SELECT 1 AS n WHERE 1=0", vec![]);

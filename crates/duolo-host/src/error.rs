@@ -40,6 +40,20 @@ impl Error {
     pub fn code(&self) -> &str {
         &self.code
     }
+
+    /// In the user's language, for a terminal; the UI words it from the code itself.
+    pub fn localized(&self) -> String {
+        let key = format!("error.{}", self.code);
+        let params: Vec<(&str, &dyn std::fmt::Display)> =
+            self.params.iter().map(|(name, value)| (name.as_ref(), value as _)).collect();
+        match duolo_core::tf(&key, &params) {
+            // No words for it: `internal`, or a code only the UI knows.
+            text if text == key || self.code == "internal" => {
+                duolo_core::tf("error.internal", &[("message", &self.message)])
+            }
+            text => text,
+        }
+    }
 }
 
 /// The code of [`Error::timed_out`].

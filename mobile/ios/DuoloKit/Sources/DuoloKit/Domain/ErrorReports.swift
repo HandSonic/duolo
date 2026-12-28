@@ -15,13 +15,17 @@ public struct ErrorReport: Codable, Hashable, Sendable {
     }
 
     public struct Record: Codable, Hashable, Sendable {
-        public let version, os, arch, program, kind, exception: String
+        public let version, os: String
+        /// The version of iOS.
+        public let system: String?
+        public let arch, program, kind, exception: String
         public let frames: [Frame]
 
         /// A crash of this app.
-        public init(version: String, arch: String, exception: String, frames: [Frame]) {
+        public init(version: String, system: String?, arch: String, exception: String, frames: [Frame]) {
             self.version = version
             os = "ios"
+            self.system = system
             self.arch = arch
             program = "phone"
             kind = "native"
@@ -49,8 +53,11 @@ public struct ErrorReport: Codable, Hashable, Sendable {
     private static let signals = [4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 8: "SIGFPE", 9: "SIGKILL", 10: "SIGBUS", 11: "SIGSEGV"]
     private static let maxFrames = 64
 
-    /// A crash as the system describes it (MetricKit): `callStacks` is its `MXCallStackTree` as JSON.
-    public static func crash(version: String, arch: String, signal: Int?, exceptionType: Int?, callStacks: Data) -> Record {
+    /// A crash as the system describes it (MetricKit): `system` is like `iPhone OS 18.1.1 (22B91)`, `callStacks` its
+    /// `MXCallStackTree` as JSON.
+    public static func crash(
+        version: String, system: String, arch: String, signal: Int?, exceptionType: Int?, callStacks: Data
+    ) -> Record {
         struct Tree: Decodable { let callStacks: [Stack] }
         struct Stack: Decodable { let threadAttributed: Bool?; let callStackRootFrames: [Node]? }
         struct Node: Decodable { let binaryName: String?; let offsetIntoBinaryTextSegment: UInt64?; let subFrames: [Node]? }
@@ -64,7 +71,9 @@ public struct ErrorReport: Codable, Hashable, Sendable {
             node = at.subFrames?.first
         }
         let exception = signal.map { signals[$0] ?? "signal \($0)" } ?? exceptionType.map { "exception \($0)" } ?? "unknown"
-        return Record(version: version, arch: arch, exception: exception, frames: frames)
+        // The number alone, which is all the server takes.
+        let number = system.split(separator: " ").first { $0.count <= 20 && $0.wholeMatch(of: /[0-9][0-9.]*/) != nil }
+        return Record(version: version, system: number.map(String.init), arch: arch, exception: exception, frames: frames)
     }
 }
 

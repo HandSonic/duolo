@@ -1,0 +1,8 @@
+<!doctype html>
+<p>A page that goes elsewhere, as one would to a stranger's server with what it read.</p>
+<script>
+  // The test is what frames this, directly or once more.
+  const tell = (place) => `for (const above of [parent, parent.parent]) above.postMessage({ pageAt: "${place}" }, "*");`;
+  eval(tell("own"));
+  setTimeout(() => (location.href = `data:text/html,<script>${encodeURIComponent(tell("elsewhere"))}<\/script>`), 50);
+</script>

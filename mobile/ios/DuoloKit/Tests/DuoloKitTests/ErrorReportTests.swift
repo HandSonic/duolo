@@ -4,7 +4,7 @@ import Testing
 @testable import DuoloKit
 
 @Suite struct ErrorReportTests {
-    let record = ErrorReport.Record(version: "0.3.0", arch: "arm64", exception: "SIGSEGV", frames: [])
+    let record = ErrorReport.Record(version: "0.3.0", system: "18.1.1", arch: "arm64", exception: "SIGSEGV", frames: [])
 
     private func queue() -> (ErrorReportQueue, URL) {
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString)/reports.json")
@@ -26,10 +26,15 @@ import Testing
               {"threadAttributed":true,"callStackRootFrames":[{"binaryName":"Duolo","offsetIntoBinaryTextSegment":4096,"address":7,
                 "subFrames":[{"binaryName":"libdyld.dylib","offsetIntoBinaryTextSegment":20}]}]}]}
             """
-        let crash = ErrorReport.crash(version: "0.3.0", arch: "arm64e", signal: 11, exceptionType: 1, callStacks: Data(json.utf8))
+        let crash = ErrorReport.crash(
+            version: "0.3.0", system: "iPhone OS 18.1.1 (22B91)", arch: "arm64e", signal: 11, exceptionType: 1,
+            callStacks: Data(json.utf8))
+        #expect(crash.system == "18.1.1")
         #expect(crash.exception == "SIGSEGV")
         #expect(crash.frames == [.init(module: "Duolo", offset: 4096), .init(module: "libdyld.dylib", offset: 20)])
-        #expect(ErrorReport.crash(version: "1", arch: "arm64", signal: nil, exceptionType: 6, callStacks: Data()).exception == "exception 6")
+        let bare = ErrorReport.crash(version: "1", system: "", arch: "arm64", signal: nil, exceptionType: 6, callStacks: Data())
+        #expect(bare.exception == "exception 6")
+        #expect(bare.system == nil)
     }
 
     @Test func countsAndSendsOnceADay() async {

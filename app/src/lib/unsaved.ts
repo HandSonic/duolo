@@ -16,6 +16,8 @@ export interface Unsaved {
   content: string;
   /** The version of the file these changes were made to; null when it wasn't there. */
   version: string | null;
+  /** How that file was written (`EditText.format`). */
+  format?: string;
 }
 
 const KEY = "duolo.unsaved:";
@@ -45,7 +47,7 @@ function load(): [string, Unsaved][] {
       .flatMap((key) => {
         const file = JSON.parse(localStorage.getItem(key)!) as Partial<Unsaved> | null;
         if (typeof file?.content !== "string") return [];
-        return [[key.slice(KEY.length), { content: file.content, version: file.version ?? null }] as [string, Unsaved]];
+        return [[key.slice(KEY.length), { content: file.content, version: file.version ?? null, ...(file.format && { format: file.format }) }] as [string, Unsaved]];
       });
   } catch {
     return [];

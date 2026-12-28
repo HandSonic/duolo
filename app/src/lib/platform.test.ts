@@ -39,6 +39,19 @@ describe("terminal selection modifiers", () => {
   });
 });
 
+describe("shortcuts on Windows and Linux", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("take Shift with a letter, but not those that work on what is shown, which would be Duolo's own then", async () => {
+    vi.resetModules();
+    vi.stubGlobal("navigator", { userAgent: "Windows NT" });
+    const { kbd, matches } = await import("./platform");
+    expect(["⌘N", "⌘⇧F", "⌘⇧R", "⌘F", "⌘R", "⌘C", "⌘A", "⌘S"].map(kbd)).toEqual(["Ctrl+Shift+N", "Ctrl+Shift+F", "Ctrl+Shift+R", "Ctrl+F", "Ctrl+R", "Ctrl+C", "Ctrl+A", "Ctrl+S"]);
+    const find = (shiftKey: boolean) => ({ key: "f", code: "KeyF", ctrlKey: true, metaKey: false, altKey: false, shiftKey }) as KeyboardEvent;
+    expect([matches(find(false), "⌘F"), matches(find(false), "⌘⇧F"), matches(find(true), "⌘F"), matches(find(true), "⌘⇧F")]).toEqual([true, false, false, true]);
+  });
+});
+
 describe("input method keys", () => {
   it("include the key that ends a composition in WebKit, where isComposing is already false", async () => {
     const { composing } = await import("./platform");

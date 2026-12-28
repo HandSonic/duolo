@@ -31,6 +31,8 @@ import { ChatFind } from "./ChatFind";
 import { COMPACT, ContextMeter } from "./ContextMeter";
 import { RewindDialog, useRewindPoints } from "./Rewind";
 import { ToolIcon, ToolRow, TurnChanges, type Tool } from "./ToolCall";
+import { ErrorBoundary } from "./ErrorBoundary";
+import type { ChatCard } from "../ui";
 
 interface Props {
   task: Task;
@@ -123,6 +125,24 @@ export function withChanges(items: Item[], entries: Entry[], working: boolean): 
   return out;
 }
 
+type Placed = Entry | { type: "card"; card: ChatCard };
+
+/** Puts what plugins show where it happened: before the first thing said after it. A run of tool calls it fell in stays
+ *  whole, so it comes after that. What is older than this conversation is left out. */
+export function withCards(entries: Entry[], cards: ChatCard[]): Placed[] {
+  const at = (entry: Entry): number | null => (entry.type === "changes" ? null : entry.type === "tools" || entry.type === "notices" ? at(entry.items[0]) : entry.at);
+  const begins = entries.length > 0 ? at(entries[0]) : null;
+  const waiting = cards.filter((c) => begins !== null && c.at >= begins).sort((a, b) => a.at - b.at);
+  if (waiting.length === 0) return entries;
+  const out: Placed[] = [];
+  for (const entry of entries) {
+    const said = entry.type === "tools" ? null : at(entry);
+    while (said !== null && waiting.length > 0 && waiting[0].at < said) out.push({ type: "card", card: waiting.shift()! });
+    out.push(entry);
+  }
+  return [...out, ...waiting.map((card) => ({ type: "card" as const, card }))];
+}
+
 /**
  * 聊天模式下的任务页：对话由 Duolo 自己画（事件流），下面是输入框。和终端里是同一个会话，可以随时切回去。
  * 正在写的话、在用的工具来自快照（`agent.draft`），写完后变成事件。
@@ -137,7 +157,9 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
   // Duolo Bot's earlier conversations stay out of sight until asked for.
   const [showEarlier, setShowEarlier] = useState(false);
   const workspace = useTaskContext();
-  const { text, setText } = workspace;
+  const { text, setText, sources } = workspace;
+  const placed = useMemo(() => withCards(entries, Object.values(sources).flatMap((s) => s.cards ?? [])), [entries, sources]);
+  const asks = Object.entries(sources).filter(([, s]) => s.asking);
   const textRef = useRef(text);
   textRef.current = text;
   const input = useRef<HTMLTextAreaElement>(null);
@@ -267,7 +289,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items, agent.draft, agent.waiting]);
+  }, [placed, asks.length, agent.draft, agent.waiting]);
   const onScroll = () => {
     const el = scroller.current;
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
@@ -439,7 +461,9 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
                   : t("chat.empty", { agent: agent.name })}
             </p>
           )}
-          {entries.map((entry) => (
+          {placed.map((entry) => entry.type === "card" ? (
+            <ErrorBoundary key={entry.card.id} scope="plugin">{entry.card.body}</ErrorBoundary>
+          ) : (
             <ChatEntry
               key={entry.seq}
               entry={entry}
@@ -449,6 +473,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
               onRewind={entry.type === "message" && points?.has(entry.seq) ? setBack : undefined}
             />
           ))}
+          {asks.map(([id, s]) => <ErrorBoundary key={id} scope="plugin">{s.asking}</ErrorBoundary>)}
           {asking && (
             <div className="chat-ask">
               {asking.questions?.length ? (
@@ -638,6 +663,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
                   <ImagePlus size={15} strokeWidth={1.75} />
                 </button>
               ) : picker.button}
+              {!bot && Object.entries(sources).map(([id, s]) => s.control && <ErrorBoundary key={id} scope="plugin">{s.control}</ErrorBoundary>)}
             </div>
             <div className="chat-input-actions">
               {agent.context && !bot && (
@@ -880,9 +906,15 @@ function useTimeline(task: number, kindOf: (agent: number) => string | undefined
       loaded = false;
       void load();
     });
+    const caughtUp = () => {
+      loaded = false;
+      void load();
+    };
+    if (__WEB__) window.addEventListener("duolo:reconnected", caughtUp);
     return () => {
       alive = false;
       offConnected();
+      if (__WEB__) window.removeEventListener("duolo:reconnected", caughtUp);
       void unlisten.then((stop) => stop());
     };
   }, [task]);
