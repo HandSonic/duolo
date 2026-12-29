@@ -1355,6 +1355,8 @@ function ScopeMenu({
   const t = useT();
   const { locale } = useI18n();
   const [dragging, setDragging] = useState<{ path: string; before: string | null } | null>(null);
+  const cancelDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelDrag.current?.(), []);
   const rows = [...chosen.flatMap((p) => repos.filter((r) => r.path === p)), ...repos.filter((r) => !chosen.includes(r.path))];
   const names = chosen.map((p) => repos.find((r) => r.path === p)).filter((r): r is Repo => !!r).map(label);
   const allChosen = repos.length > 0 && repos.every((r) => chosen.includes(r.path));
@@ -1362,8 +1364,12 @@ function ScopeMenu({
   const startDrag = (e: React.MouseEvent, path: string) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    let before: string | null = null;
+    cancelDrag.current?.();
+    const { clientX, clientY } = e;
+    // No movement means a click. Only an actual drag can target the end of the list (null).
+    let before: string | null | undefined;
     const move = (ev: MouseEvent) => {
+      if (before === undefined && Math.hypot(ev.clientX - clientX, ev.clientY - clientY) < 6) return;
       const heads = [...document.querySelectorAll<HTMLElement>("[data-chosen-repo]")];
       before = heads.find((row) => {
         const r = row.getBoundingClientRect();
@@ -1371,16 +1377,22 @@ function ScopeMenu({
       })?.dataset.chosenRepo ?? null;
       setDragging({ path, before });
     };
-    const up = () => {
+    const cancel = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
+      window.removeEventListener("blur", cancel);
+      cancelDrag.current = null;
       setDragging(null);
-      if (before === path) return;
+    };
+    const up = () => {
+      cancel();
+      if (before === undefined || before === path) return;
       const rest = chosen.filter((p) => p !== path);
       const at = before === null ? rest.length : rest.indexOf(before);
       onOrder([...rest.slice(0, at), path, ...rest.slice(at)]);
     };
-    setDragging({ path, before: null });
+    cancelDrag.current = cancel;
+    window.addEventListener("blur", cancel);
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
   };
