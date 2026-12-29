@@ -901,57 +901,62 @@ function useTimeline(task: number, kindOf: (agent: number) => string | undefined
   kinds.current = kindOf;
   useEffect(() => {
     let alive = true;
-    let last = 0;
-    let buffered: TaskEvent[] = [];
-    let loaded = false;
-    const keep = (events: TaskEvent[]) => {
-      const fresh = events.filter((e) => e.task === task && e.seq > last);
-      if (fresh.length === 0) return;
-      last = fresh[fresh.length - 1].seq;
-      setTimeline((old) => {
-        let { items, earlier } = old;
-        for (const e of fresh) {
-          if (e.type === "conversation_started") {
-            // Fold each previous conversation separately so a group never crosses a session boundary.
-            earlier = [...earlier, ...fold(items, kinds.current)];
-            items = [];
-          } else if (isItem(e)) {
-            items = keepItem(items, e);
-          }
+    let confirmed = { last: 0, items: [] as Item[], earlier: [] as Entry[] };
+    let shown = confirmed;
+    const buffered: TaskEvent[] = [];
+    let status: "loading" | "failed" | "live" = "loading";
+    const append = (old: typeof confirmed, events: TaskEvent[]) => {
+      let { last, items, earlier } = old;
+      for (const e of events) {
+        if (e.task !== task || e.seq <= last) continue;
+        last = e.seq;
+        if (e.type === "conversation_started") {
+          // Fold each previous conversation separately so a group never crosses a session boundary.
+          earlier = [...earlier, ...fold(items, kinds.current)];
+          items = [];
+        } else if (isItem(e)) {
+          items = keepItem(items, e);
         }
-        return items === old.items && earlier === old.earlier ? old : { items, earlier };
+      }
+      return last === old.last ? old : { last, items, earlier };
+    };
+    const display = (next: typeof shown) => {
+      if (next.items !== shown.items || next.earlier !== shown.earlier) setTimeline(next);
+      shown = next;
+      if (status === "live") {
+        confirmed = shown;
+        buffered.length = 0;
+      }
+    };
+    setTimeline(shown);
+    // After a failed read, show live events without advancing the next history request past the gap.
+    const unlisten = listen<TaskEvent[]>("task-events", ({ payload }) => {
+      if (!alive) return;
+      if (status !== "live") buffered.push(...payload.filter((e) => e.task === task));
+      if (status !== "loading") display(append(shown, payload));
+    });
+    let generation = 0;
+    const load = () => {
+      status = "loading";
+      const request = ++generation;
+      api.taskEvents(task, confirmed.last).catch(() => null).then((events) => {
+        if (!alive || status === "live") return;
+        // An overlapping read can supply earlier events, but only the latest can release the buffer.
+        if (events) confirmed = append(confirmed, events);
+        if (request === generation) status = events ? "live" : "failed";
+        if (status !== "loading") display(append(confirmed, buffered));
       });
     };
-    setTimeline({ items: [], earlier: [] });
-    // 取已有事件期间推来的先攒着，取完再接上，不丢不重。
-    const unlisten = listen<TaskEvent[]>("task-events", (e) => (loaded ? keep(e.payload) : buffered.push(...e.payload)));
-    const load = () =>
-      api.taskEvents(task, last).then(
-        (events) => {
-          if (!alive) return;
-          keep(events);
-          loaded = true;
-          keep(buffered);
-          buffered = [];
-        },
-        () => (loaded = true),
-      );
-    void load();
+    load();
     // What a server's agent said while the connection to it was gone.
     const offConnected = onHostConnected((host) => {
-      if (taskOn(task)?.host !== host) return;
-      loaded = false;
-      void load();
+      if (taskOn(task)?.host === host) load();
     });
-    const caughtUp = () => {
-      loaded = false;
-      void load();
-    };
-    if (__WEB__) window.addEventListener("duolo:reconnected", caughtUp);
+    if (__WEB__) window.addEventListener("duolo:reconnected", load);
     return () => {
       alive = false;
       offConnected();
-      if (__WEB__) window.removeEventListener("duolo:reconnected", caughtUp);
+      if (__WEB__) window.removeEventListener("duolo:reconnected", load);
       void unlisten.then((stop) => stop());
     };
   }, [task]);

@@ -8,7 +8,7 @@ import type { View } from "../App";
 import { api, type Agent, type Project, type Task, type TaskAction, type TaskEvent } from "../lib/api";
 import { loadBundledPlugins } from "../lib/bundledPlugins";
 import { onSetupRequest, type SetupRequest } from "../lib/setup";
-import { remoteTask } from "../lib/hosts";
+import { followHosts, remoteTask, resetHosts } from "../lib/hosts";
 import { loadPlugins } from "../lib/plugins";
 import { isMac } from "../lib/platform";
 import { onTaskPanel, toggleTaskPanel } from "../lib/taskPanels";
@@ -247,6 +247,78 @@ describe("chat timeline", () => {
   });
   const groups = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".chat-tools > button"));
   const targets = () => Array.from(document.querySelectorAll(".chat-tool .chat-tool-target"), (el) => el.textContent);
+
+  const remoteId = () => remoteTask("box", task.id);
+  const reconnect = () => act(async () => emit("host-status", { host: "box", status: { state: "connected" } }));
+  const said = (seq: number, text: string) => ({ ...message(seq, text), task: remoteId() });
+  const shown = () => Array.from(document.querySelectorAll(".chat-said .chat-agent"), (el) => el.textContent);
+
+  async function onServer() {
+    mockIPC((cmd) => cmd === "hosts_list" ? [] : undefined, { shouldMockEvents: true });
+    const stop = await followHosts(() => {});
+    await render(true, "idle", agent, { ...task, id: remoteId() });
+    return () => {
+      stop();
+      resetHosts();
+    };
+  }
+
+  it("keeps live messages through a failed history request and fills the gap on reconnect", async () => {
+    let fail = () => {};
+    const events = [said(1, "Earlier"), said(2, "During load"), said(3, "After load")];
+    const read = vi.mocked(api.taskEvents).mockReturnValueOnce(new Promise((_, reject) => {
+      fail = () => reject(new Error("offline"));
+    })).mockImplementation(async (_, after) => events.filter((e) => e.seq > after));
+    const stop = await onServer();
+    try {
+      await act(async () => emit("task-events", [events[1], events[1]]));
+      await act(async () => fail());
+      await act(async () => emit("task-events", [events[2]]));
+      expect(shown()).toEqual(["During load", "After load"]);
+      await reconnect();
+      expect(shown()).toEqual(["Earlier", "During load", "After load"]);
+      await reconnect();
+      expect(read).toHaveBeenLastCalledWith(remoteId(), 3);
+      expect(shown()).toEqual(["Earlier", "During load", "After load"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("keeps buffering through a stale failure until the new history request finishes", async () => {
+    let fail = () => {};
+    let finish = () => {};
+    vi.mocked(api.taskEvents)
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject(new Error("offline")); }))
+      .mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve([said(1, "Earlier")]); }));
+    const stop = await onServer();
+    try {
+      await reconnect();
+      await act(async () => fail());
+      await act(async () => emit("task-events", [said(2, "Live")]));
+      await act(async () => finish());
+      expect(shown()).toEqual(["Earlier", "Live"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("recovers an overlapping successful reply when a reconnect has failed", async () => {
+    let finish = () => {};
+    vi.mocked(api.taskEvents)
+      .mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve([said(1, "Earlier")]); }))
+      .mockRejectedValueOnce(new Error("offline"));
+    const stop = await onServer();
+    try {
+      await act(async () => emit("task-events", [said(2, "Live")]));
+      await reconnect();
+      expect(shown()).toEqual(["Live"]);
+      await act(async () => finish());
+      expect(shown()).toEqual(["Earlier", "Live"]);
+    } finally {
+      stop();
+    }
+  });
 
   it("leaves the conversation alone while typing", async () => {
     // Drawing an entry reads its words: a long chat drawn again on every key makes typing lag.
