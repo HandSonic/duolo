@@ -50,6 +50,16 @@ const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[
 const byText = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!;
 const titles = () => [...host.querySelectorAll(".notes-row-title")].map((row) => row.textContent);
 
+function holdSave() {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => (finish = resolve));
+  vi.mocked(api.saveDocument).mockImplementationOnce(async (path, place, content) => {
+    await pending;
+    return (disk[full(path, place)] = content);
+  });
+  return finish;
+}
+
 beforeEach(async () => {
   mockWindows("main");
   mockIPC(() => []);
@@ -180,6 +190,30 @@ it("sends a note to a task as a mention of its file, saved first", async () => {
   expect(onNewTask).toHaveBeenCalledWith(`@${DIR}/ideas.md `);
 });
 
+it("refreshes the current search when an earlier autosave finishes", async () => {
+  disk[`${DIR}/other.md`] = "# Other\n";
+  await act(async () => root.render(<Page />));
+  await until(() => titles().length === 2);
+  await act(async () => host.querySelector<HTMLButtonElement>(".notes-row-open")!.click());
+  await shows("# Ideas\nfirst\n");
+  const finish = holdSave();
+  await type("second");
+  await until(() => vi.mocked(api.saveDocument).mock.calls.length > 0);
+
+  const input = host.querySelector<HTMLInputElement>(".files-filter")!;
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "second");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await until(() => !titles().includes("Other"));
+  // The edit now matches the search, but the unrelated note must stay out.
+  await act(async () => finish());
+  expect(titles()).toEqual(["Ideas"]);
+  expect(document.activeElement).toBe(input);
+  expect(errors).toEqual([]);
+});
+
 it("shows a note again that is opened while it is still being saved", async () => {
   disk[`${DIR}/other.md`] = "# Other\n";
   await act(async () => root.render(<Page />));
@@ -187,11 +221,7 @@ it("shows a note again that is opened while it is still being saved", async () =
     act(async () => [...host.querySelectorAll<HTMLButtonElement>(".notes-row-open")].find((r) => r.textContent?.includes(title))!.click());
   await open("Ideas");
   await shows("# Ideas\nfirst\n");
-  let finish!: () => void;
-  vi.mocked(api.saveDocument).mockImplementationOnce(async (path, place, content) => {
-    await new Promise<void>((resolve) => (finish = resolve));
-    return (disk[full(path, place)] = content);
-  });
+  const finish = holdSave();
   await type("second");
   await open("Other");
   await open("Ideas");
