@@ -344,6 +344,20 @@ export function PrDialog({ task, uncommitted, onDone }: { task: Task; uncommitte
     );
   }
   if (done) {
+    const handleLink = async (action: "copy" | "open" | "openAndClose") => {
+      if (running) return;
+      setRunning(true);
+      setError(null);
+      try {
+        if (action === "copy") await navigator.clipboard.writeText(done.url);
+        else await api.openUrl(done.url);
+        if (action === "openAndClose") onDone();
+      } catch (err) {
+        setError(errorMessage(t, err));
+      } finally {
+        setRunning(false);
+      }
+    };
     const title = done.pushedOnly ? "changes.prPushed" : done.existed ? (mr ? "hosted.updated" : "changes.prExisted") : (mr ? "hosted.created" : "changes.prCreated");
     return (
       <Dialog title={t(title)} onDone={onDone}>
@@ -353,17 +367,18 @@ export function PrDialog({ task, uncommitted, onDone }: { task: Task; uncommitte
             href={done.url}
             onClick={(e) => {
               e.preventDefault();
-              void api.openUrl(done.url);
+              void handleLink("open");
             }}
           >
             {done.url}
           </a>
         </p>
+        {error && <p role="alert" className="changes-error selectable">{error}</p>}
         <div className="dialog-actions">
-          <button className="btn" onClick={() => void navigator.clipboard.writeText(done.url)}>
+          <button className="btn" disabled={running} onClick={() => void handleLink("copy")}>
             {t("changes.copyLink")}
           </button>
-          <button className="btn primary" onClick={() => void api.openUrl(done.url).then(onDone)}>
+          <button className="btn primary" disabled={running} onClick={() => void handleLink("openAndClose")}>
             {t("changes.openPr")}
           </button>
         </div>
