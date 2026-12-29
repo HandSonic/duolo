@@ -292,6 +292,7 @@ pub struct Exit {
 struct Activity {
     origin: Instant,
     last_output_ms: AtomicU64,
+    reader_done: AtomicBool,
 }
 
 impl Activity {
@@ -499,7 +500,11 @@ impl Session {
             turn_over: Arc::default(),
             reports_at_turn_over: AtomicU64::new(0),
             tap: Arc::default(),
-            activity: Arc::new(Activity { origin: Instant::now(), last_output_ms: AtomicU64::new(0) }),
+            activity: Arc::new(Activity {
+                origin: Instant::now(),
+                last_output_ms: AtomicU64::new(0),
+                reader_done: AtomicBool::new(false),
+            }),
             writer,
             stopping,
             process: Some(process),
@@ -761,6 +766,13 @@ impl Session {
     /// the engine). Within the time between two checks.
     pub fn exited_after(&self) -> Option<(Exit, Duration)> {
         self.exit.zip(self.ran)
+    }
+
+    /// A local child exited but its final output may still be on the way. A holder sends the exit after the output.
+    pub fn draining_output(&self) -> bool {
+        self.exit.is_some()
+            && matches!(&self.process, Some(Process::Own { .. }))
+            && !self.activity.reader_done.load(Ordering::Acquire)
     }
 
     /// 程序自己报告的状态（OSC 7501）。没报告过（不支持，或者还停在启动时的对话框上）时为 None。
@@ -1212,6 +1224,7 @@ fn spawn_reader(mut reader: Box<dyn Read + Send>, output: Output) {
             }
             // The end of its output is news too: it may take a moment to be reaped, so whoever watches looks again
             // soon (as after output) rather than at an idle pace.
+            output.activity.reader_done.store(true, Ordering::Release);
             output.news();
         })
         .expect("cannot spawn reader thread");

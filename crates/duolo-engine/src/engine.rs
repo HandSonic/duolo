@@ -921,6 +921,18 @@ fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+#[derive(Default)]
+struct TryingOptions {
+    options: Vec<String>,
+    drain_until: Option<Instant>,
+}
+
+impl TryingOptions {
+    fn waiting(&self) -> bool {
+        self.drain_until.is_some_and(|until| Instant::now() < until)
+    }
+}
+
 pub struct Engine {
     pub(crate) tools: crate::tools::ToolAccess,
     pub(crate) paths: Paths,
@@ -953,7 +965,7 @@ pub struct Engine {
     pub(crate) keep_session: HashSet<AgentKey>,
     /// Agents started with optional options (assigned session id, extra instructions) and still in the grace
     /// period: the options they were given.
-    trying: HashMap<AgentKey, Vec<String>>,
+    trying: HashMap<AgentKey, TryingOptions>,
     /// 钩子命令用的程序（Duolo 自己，见 `duolo_core::hook`）；没设置时不装钩子。
     pub(crate) hook_program: Option<PathBuf>,
     /// 放 `duolo` 命令的目录，排在 Agent 的 PATH 最前面（见 [`Engine::set_cli_dir`]）。
@@ -2852,7 +2864,15 @@ impl Engine {
             };
             match session.poll_exit() {
                 Some(exit) if !exit.success => {
-                    let options = self.trying.remove(&key).unwrap_or_default();
+                    // A descendant can keep the terminal open: never wait indefinitely for the last bytes.
+                    if session.draining_output() {
+                        let attempt = self.trying.get_mut(&key).unwrap();
+                        attempt.drain_until.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                        if attempt.waiting() {
+                            continue;
+                        }
+                    }
+                    let options = self.trying.remove(&key).unwrap_or_default().options;
                     let Ok(plugin) = self.plugin_of(key) else { continue };
                     let kind = plugin.kind();
                     let said =
@@ -2877,6 +2897,10 @@ impl Engine {
         }
         let keys: Vec<AgentKey> = self.resuming.iter().copied().collect();
         for key in keys {
+            // An option refusal must be decided first, even if the process exits between these two loops.
+            if self.trying.contains_key(&key) {
+                continue;
+            }
             let Some(session) = self.sessions.get_mut(&key) else {
                 self.resuming.remove(&key);
                 continue;
@@ -3111,7 +3135,7 @@ impl Engine {
         if trying.is_empty() {
             self.trying.remove(&key);
         } else {
-            self.trying.insert(key, trying);
+            self.trying.insert(key, TryingOptions { options: trying, drain_until: None });
         }
         // 定好编号的新会话要从头读，不能当成恢复的（恢复的会跳过已有的内容）。
         self.watch_transcript(key, resumed);
@@ -3299,6 +3323,10 @@ impl Engine {
             return chat.status().into();
         }
         let Some(session) = self.sessions.get_mut(&key) else { return AgentStatus::NotStarted };
+        // The next retry check decides if it failed. Don't report a failed turn to automations in between.
+        if self.trying.get(&key).is_some_and(TryingOptions::waiting) {
+            return AgentStatus::Running;
+        }
         if !self.live.forms.contains_key(&key) {
             return session.state().into();
         }
@@ -4384,6 +4412,48 @@ pub(crate) mod tests {
         engine.shutdown();
     }
 
+    /// Stop the PTY reader between two writes so the process is reaped before the refusal is visible.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_restart_keeps_its_session_while_the_last_output_is_in_flight() {
+        use std::sync::{mpsc, Arc, Mutex};
+
+        let script = "case \"$*\" in *--append-system-prompt*) echo checking; read -r line; \
+                      echo \"error: unknown option '--append-system-prompt'\"; exit 1;; esac; exec cat";
+        let (dir, mut engine, project) = crate::live::tests::engine(script);
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        engine.set_cli_dir(dir.path().join("bin"));
+
+        let (reading, ready) = mpsc::channel();
+        let gate = Arc::new(Mutex::new(()));
+        let pause = gate.lock().unwrap();
+        let reader = Arc::clone(&gate);
+        engine.set_output_hook(Arc::new(move || {
+            let _ = reading.send(());
+            drop(reader.lock());
+        }));
+        engine.relaunch(key).unwrap();
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        let session = engine.session_mut(key).unwrap();
+        session.write(b"\r").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while session.poll_exit().is_none() {
+            assert!(Instant::now() < deadline, "the agent did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(engine.retry_failed_resumes().is_empty());
+        assert!(engine.keep_session.contains(&key));
+        let events = engine.poll_events();
+        assert!(!events.iter().any(|e| matches!(&e.kind, EventKind::Status { status, .. } if status == "failed")));
+        drop(pause);
+        assert_eq!(retried(&mut engine), [key]);
+        assert!(engine.refuses(Some(&engine.plugin_of(key).unwrap().kind()), "--append-system-prompt"));
+        assert!(engine.keep_session.contains(&key), "still resuming the original session");
+        engine.shutdown();
+    }
+
     #[test]
     fn failed_resume_starts_fresh() {
         let (dir, mut engine, project) = engine_with_repo();
@@ -4430,7 +4500,7 @@ pub(crate) mod tests {
         let restarted = engine.session_id(key).unwrap();
         // Until the resume has quit (a loaded machine, a Windows runner, takes more than a moment to start `sh`).
         let until = Instant::now() + Duration::from_secs(10);
-        while engine.early_exit(key).is_none() && Instant::now() < until {
+        while (engine.early_exit(key).is_none() || engine.keep_session.contains(&key)) && Instant::now() < until {
             assert!(engine.retry_failed_resumes().is_empty(), "not started again with the request");
             thread::sleep(Duration::from_millis(50));
         }
