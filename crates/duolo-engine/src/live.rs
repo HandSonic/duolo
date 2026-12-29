@@ -7152,7 +7152,8 @@ pub(crate) mod tests {
             if goes && later {
                 assert_eq!(engine.session_id(key), session, "it waits");
             } else if goes {
-                assert_eq!(engine.started_account(key), Some(second));
+                // Not `started_account`: it may have quit already.
+                assert_eq!(engine.accounts.used.get(&key).map(|a| a.id()), Some(second));
                 quits_for_good(&mut engine, key);
             } else {
                 assert_eq!(engine.session_id(key), session, "left as it is");
