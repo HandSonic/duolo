@@ -1561,7 +1561,7 @@ mod tests {
 
     fn repo_at(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
-        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["init", "-q", "--template=", "-b", "main"]);
         git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
     }
 
@@ -1774,8 +1774,7 @@ mod tests {
         let program = agent.join("old-agent");
         let script =
             "#!/bin/sh\n[ \"$1\" = --version ] && { cat .version 2>/dev/null || echo 1.1.0; exit; }\nexec cat\n";
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&program, script);
         let command = program.display().to_string();
         let manifest = format!(
             "schema = 1\nid = \"old\"\nname = \"Old\"\ncommand = {command:?}\n[start]\nprompt = \"paste\"\n\
@@ -1897,12 +1896,10 @@ mod tests {
         std::fs::create_dir_all(&agent).unwrap();
         let starts = dir.path().join("starts");
         let script = dir.path().join("idle");
-        std::fs::write(
+        crate::engine::tests::write_script(
             &script,
             format!("#!/bin/sh\n[ \"$1\" = --version ] && exit\necho started >> '{}'\nexec cat\n", starts.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
         let manifest = format!(
             "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = {:?}\n[start]\nprompt = \"paste\"\n",
             script.display().to_string()
@@ -2049,7 +2046,7 @@ mod tests {
         }
         for repo in [&web, &docs] {
             let upstream = dir.path().join(format!("{}.git", repo.file_name().unwrap().to_string_lossy()));
-            git(dir.path(), &["init", "-q", "--bare", &upstream.to_string_lossy()]);
+            git(dir.path(), &["init", "-q", "--template=", "--bare", &upstream.to_string_lossy()]);
             git(repo, &["remote", "add", "origin", &upstream.to_string_lossy()]);
             git(repo, &["push", "-q", "origin", "HEAD:release"]);
             git(repo, &["fetch", "-q", "origin"]);
@@ -2083,7 +2080,7 @@ mod tests {
         }
         git(&api, &["branch", "release"]);
         let upstream = dir.path().join("web.git");
-        git(dir.path(), &["init", "-q", "--bare", &upstream.to_string_lossy()]);
+        git(dir.path(), &["init", "-q", "--template=", "--bare", &upstream.to_string_lossy()]);
         git(&web, &["remote", "add", "origin", &upstream.to_string_lossy()]);
         git(&web, &["push", "-q", "origin", "HEAD:release"]);
         git(&web, &["fetch", "-q", "origin"]);
@@ -2091,7 +2088,7 @@ mod tests {
         engine.set_repo_base(&project, &web, Some("origin/release")).unwrap();
         engine.set_repo_base(&project, &docs, Some("gone")).unwrap();
         let outside = dir.path().join("outside");
-        git(dir.path(), &["init", "-q", &outside.to_string_lossy()]);
+        git(dir.path(), &["init", "-q", "--template=", &outside.to_string_lossy()]);
         let err = engine.set_repo_base(&project, &outside, Some("main")).unwrap_err();
         assert_eq!(err.downcast_ref::<UserError>(), Some(&UserError::NoRepository));
         let current = duolo_git::current_branch(&docs).unwrap();
@@ -2191,7 +2188,7 @@ mod tests {
     fn only_a_clone_of_the_same_url_is_used_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
         let upstream = dir.path().join("api.git");
-        git(dir.path(), &["init", "-q", "--bare", &upstream.to_string_lossy()]);
+        git(dir.path(), &["init", "-q", "--template=", "--bare", &upstream.to_string_lossy()]);
         let url = format!("file://{}", upstream.display());
         let group = dir.path().join("shop");
         let clone = group.join("api");
@@ -2431,7 +2428,7 @@ mod tests {
         let (dir, engine, project, _root) = with_remote_topic();
         let root = lock(&engine).state().project(&project).unwrap().root.join("empty");
         std::fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q", "-b", "topic"]);
+        git(&root, &["init", "-q", "--template=", "-b", "topic"]);
         git(&root, &["remote", "add", "origin", &dir.path().join("upstream.git").to_string_lossy()]);
         git(&root, &["fetch", "-q", "origin"]);
         let opts = TaskOptions { repo: Some(root.clone()), ..right_on("origin/topic") };
@@ -2445,12 +2442,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_checkout_lets_the_branch_go() {
-        use std::os::unix::fs::PermissionsExt;
         let (_dir, engine, project, root) = with_remote_topic();
         let hook = root.join(".git/hooks/post-checkout");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&hook, "#!/bin/sh\nexit 1\n");
         create_task(&engine, &project, "One", &right_on("topic")).unwrap_err();
         std::fs::remove_file(&hook).unwrap();
         create_task(&engine, &project, "One", &right_on("topic")).unwrap();

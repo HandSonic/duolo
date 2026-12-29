@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{ensure, Context, Result};
 use duolo_core::process::OneShot;
@@ -151,9 +151,11 @@ impl Registry {
         (found, problems)
     }
 
-    /// Adapters compiled from the shipped agent manifests in display order.
+    /// Adapters compiled from the shipped agent manifests in display order. Read once: they don't change, and the
+    /// agents are read again with every change in Settings.
     pub fn builtin() -> Self {
-        Self::compiled(BUILTIN)
+        static BUILT: LazyLock<Registry> = LazyLock::new(|| Registry::compiled(BUILTIN));
+        BUILT.clone()
     }
 
     /// A manifest with a mistake costs only its own agent, in every build: Duolo and the other agents still start.

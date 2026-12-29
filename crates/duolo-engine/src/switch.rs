@@ -391,7 +391,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("shop");
         std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
         git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
@@ -553,13 +553,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_disabled_agent_is_not_asked_anything() {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, engine, project) = engine();
         drop(engine);
         let (home, ran) = (dir.path().join("home"), dir.path().join("ran"));
         let program = dir.path().join("disabled-agent");
-        std::fs::write(&program, format!("#!/bin/sh\ntouch '{}'\necho 9.9.9\n", ran.display())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&program, format!("#!/bin/sh\ntouch '{}'\necho 9.9.9\n", ran.display()));
         let config =
             format!("[agents.claude]\ncommand = {:?}\n[agents.toy]\ncommand = \"sh\"\n", program.display().to_string());
         std::fs::write(home.join("config.toml"), config).unwrap();

@@ -527,7 +527,9 @@ impl Plugin {
     pub fn account_status(&self) -> Option<OneShot> {
         let spec = self.manifest.account.as_ref()?;
         // A gated check can be interpreted as a prompt: only a version known to support it runs it.
-        if spec.status_since.as_ref().is_some_and(|since| self.version().is_none_or(|v| is_older(&v, since))) {
+        // One that can't be read isn't known to.
+        let old = |v: String, since: &str| duolo_core::text::parse_version(&v).is_none() || is_older(&v, since);
+        if spec.status_since.as_ref().is_some_and(|since| self.version().is_none_or(|v| old(v, since))) {
             return None;
         }
         self.login_step(&spec.status_args)

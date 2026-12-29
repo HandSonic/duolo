@@ -1642,7 +1642,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let kinds = ["mysql", "starrocks", "postgres", "sqlserver", "dameng", "clickhouse"];
-        for (kind, tls) in kinds.into_iter().flat_map(|kind| [(kind, false), (kind, true)]) {
+        let gives_up = |kind: &str, tls: bool| {
             let c: Connection = serde_json::from_value(json!({"id":"c","name":"Shop","target":{
                 "kind":kind,"host":"127.0.0.1","port":port,"database":"shop","user":"app","tls":tls
             }}))
@@ -1655,7 +1655,13 @@ mod tests {
             let ran = crate::traced(&c, &secrets, &op, Access::Write, asked);
             assert!(ran.result.is_err());
             assert!(begun.elapsed() < Duration::from_secs(4), "{kind}, TLS {tls}: {:?}", begun.elapsed());
-        }
+        };
+        // Each waits a second for an answer: at once.
+        std::thread::scope(|scope| {
+            for (kind, tls) in kinds.into_iter().flat_map(|kind| [(kind, false), (kind, true)]) {
+                scope.spawn(move || gives_up(kind, tls));
+            }
+        });
     }
 
     #[test]

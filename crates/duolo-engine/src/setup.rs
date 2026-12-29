@@ -310,12 +310,10 @@ mod tests {
     /// npm updates the installed package only: an older copy the program runs from is updated after it, once.
     #[test]
     fn an_older_copy_is_updated_after_an_install() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         let program = |name: &str, script: &str| {
-            std::fs::write(at(name), format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::engine::tests::write_script(at(name), format!("#!/bin/sh\n{script}\n"));
         };
         let copy = at("copy.json");
         let put = |version: &str| std::fs::write(&copy, format!("{{\"version\": \"{version}\"}}")).unwrap();

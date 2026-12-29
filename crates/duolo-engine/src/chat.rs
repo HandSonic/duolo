@@ -819,7 +819,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("shop");
         std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
         git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
         let plugin = dir.path().join("home/agents/fake");
         std::fs::create_dir_all(&plugin).unwrap();
@@ -869,7 +869,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("shop");
         std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
         let file = "total.py";
         std::fs::write(
             repo.join(file),
@@ -1923,14 +1923,12 @@ submit_delay_ms = 400
     #[cfg(unix)]
     #[test]
     fn a_running_terminal_stays_one_when_its_program_goes() {
-        use std::os::unix::fs::PermissionsExt;
         let exe = format!("{:?}", std::env::current_exe().unwrap().display().to_string());
         let lone = format!("command = {exe}\nalone = true\n");
         let (dir, engine, project) = engine_with_protocol("permission.txt", "acp", &lone);
         drop(engine);
         let tui = dir.path().join("fake-tui");
-        std::fs::write(&tui, "#!/bin/sh\nexec sleep 60\n").unwrap();
-        std::fs::set_permissions(&tui, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&tui, "#!/bin/sh\nexec sleep 60\n");
         let file = dir.path().join("home/agents/fake/agent.toml");
         let manifest = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, manifest.replacen(&exe, &format!("{:?}", tui.display().to_string()), 1)).unwrap();
@@ -1956,15 +1954,15 @@ submit_delay_ms = 400
     #[cfg(unix)]
     #[test]
     fn a_terminal_program_back_again_is_used() {
-        use std::os::unix::fs::PermissionsExt;
         let exe = format!("{:?}", std::env::current_exe().unwrap().display().to_string());
         let (dir, engine, project) =
             engine_with_protocol("permission.txt", "acp", &format!("command = {exe}\nalone = true\n"));
         drop(engine);
         let tui = dir.path().join("fake-tui");
         let put = || {
-            std::fs::write(&tui, "#!/bin/sh\nexec sleep 60\n").unwrap();
-            std::fs::set_permissions(&tui, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Without an answer to `--version` each question would take its whole time limit.
+            let script = "#!/bin/sh\n[ \"$1\" = --version ] && exec echo 1.0.0\nexec sleep 60\n";
+            crate::engine::tests::write_script(&tui, script);
         };
         let file = dir.path().join("home/agents/fake/agent.toml");
         let manifest = std::fs::read_to_string(&file).unwrap();

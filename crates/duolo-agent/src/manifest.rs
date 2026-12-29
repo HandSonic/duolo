@@ -1261,6 +1261,8 @@ impl Manifest {
             all.extend(hooks.events.iter().map(|(event, v)| (format!("hooks.events.{event}"), v.as_str())));
         }
         all.extend(one("models.until", self.models.as_ref().and_then(|m| m.until.as_ref())));
+        let switch = self.models.as_ref().and_then(|m| m.switch.as_ref());
+        all.extend(one("models.switch.since", switch.and_then(|s| s.since.as_ref())));
         all.extend(one("chat.minimum_version", self.chat.as_ref().and_then(|c| c.minimum_version.as_ref())));
         all
     }

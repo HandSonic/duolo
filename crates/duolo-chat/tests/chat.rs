@@ -1734,7 +1734,7 @@ fn acp_takes_a_level_in_the_models_id_for_part_of_it() {
     for model in ["carbon-low", "orchestrator"] {
         c.set_model(Some(model.into()), None);
         updates.extend(until(&mut c, model, |c, _| c.model_in_use() == on(model)));
-        // The options come after the reply.
+        // The options may come after the reply.
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(c.model_in_use(), on(model));
     }
@@ -1744,6 +1744,7 @@ fn acp_takes_a_level_in_the_models_id_for_part_of_it() {
     let lists: Vec<_> =
         updates.iter().filter_map(|u| if let Update::Models(list) = u { Some(list) } else { None }).collect();
     assert!(!lists.is_empty() && lists.iter().all(|list| list.len() == 5 && list.iter().all(|m| m.efforts.is_empty())));
+    assert!(refused(&updates).is_empty(), "{updates:?}");
     c.stop();
 }
 

@@ -449,6 +449,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             fs::create_dir_all(dir.path().join("home")).unwrap();
             let config = "[agents.codex]\ncommand = \"sh\"\nargs = [\"-c\", \"cat\", \"agent\"]\n";
+            let config = crate::engine::tests::only_these_agents(config);
             fs::write(dir.path().join("home/config.toml"), config).unwrap();
             let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
             engine.set_agent_home(dir.path().to_owned());
