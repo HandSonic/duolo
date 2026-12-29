@@ -211,6 +211,29 @@ it("keeps its icons inside a narrow sidebar, and lets the open search take their
   expect(buttons()).toHaveLength(count);
 });
 
+it("keeps the pane enlarged when replacing its task from the sidebar", async () => {
+  saveLayout({ task: 41, grid: [41, 42], ratio: 0.5, sizes: null });
+  mockApp([makeTask(41, "Original"), makeTask(42, "Neighbor"), makeTask(43, "Replacement")]);
+  const host = document.body.appendChild(document.createElement("div"));
+  host.style.cssText = "width: 1500px; height: 700px;";
+  root = createRoot(host);
+  await act(async () => root!.render(<App />));
+  const panes = () => [...host.querySelectorAll<HTMLElement>("[data-pane-task]")].map((p) => Number(p.dataset.paneTask));
+  await vi.waitFor(() => expect(panes()).toEqual([41, 42]));
+
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-pane-task="41"] button[title^="Enlarge this pane"]')!.click());
+  expect(panes()).toEqual([41]);
+  const row = (name: string) =>
+    [...host.querySelectorAll<HTMLElement>(".sidebar .task-row")].find((el) => el.textContent?.includes(name))!;
+  await act(async () => row("Replacement").click());
+  expect(loadLayout()).toMatchObject({ task: 43, grid: [43, 42] });
+  expect(panes()).toEqual([43]);
+  await act(async () => host.querySelector<HTMLButtonElement>('button[title^="Back to all panes"]')!.click());
+  expect(panes()).toEqual([43, 42]);
+  await act(async () => row("Original").click());
+  expect(panes()).toEqual([41, 42]);
+});
+
 it("clears macOS traffic lights when collapsed and only pads the top-left pane in split view", async () => {
   document.documentElement.classList.add("mac");
   localStorage.setItem("duolo.sidebarCollapsed", "1");

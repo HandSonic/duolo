@@ -304,8 +304,10 @@ export function App() {
     const [v, g] = [viewRef.current, gridRef.current];
     if (v.kind === "task" && v.task !== task) lastTask.current = v.task;
     // 并排时打开不在格子里的任务：换掉正在操作的那一格，其他格不动。
-    if (g.length >= 2 && !g.includes(task) && v.kind === "task") setGrid(g.map((id) => (id === v.task ? task : id)));
-    if (g.includes(task)) setZoom((z) => (z != null && z !== task ? task : z));
+    if (g.length >= 2 && v.kind === "task") {
+      if (!g.includes(task)) setGrid(g.map((id) => (id === v.task ? task : id)));
+      setZoom((z) => (z === null ? null : task));
+    }
     setView({ kind: "task", task });
   }, []);
 
