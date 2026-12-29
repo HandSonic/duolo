@@ -411,6 +411,10 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
   const points = useRewindPoints(ref, !bot && agent.status === "idle", said);
   const [back, setBack] = useState<Message | null>(null);
   const backTo = back && points?.get(back.seq);
+  // A new turn can take the choice away. Becoming idle again must not reopen the old dialog.
+  useEffect(() => {
+    if (back && !backTo) setBack(null);
+  }, [back, backTo]);
   // The message is there to write again.
   const rewind = async (files: boolean) => {
     if (!back) return;

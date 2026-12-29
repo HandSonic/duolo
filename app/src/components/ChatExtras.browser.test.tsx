@@ -151,6 +151,24 @@ it("goes back to before a message, with the files when asked", async () => {
   expect((one(".chat-input textarea") as HTMLTextAreaElement).value).toBe("Two");
 });
 
+it("discards a rewind confirmation interrupted by another turn", async () => {
+  const events = [said(1, "user", "Try again")];
+  const points = vi.mocked(api.rewindPoints).mockResolvedValue([{ seq: 1, files: true }]);
+  const rewind = () => button("Go back to before this message");
+  await show(events);
+  await click(rewind());
+  expect(one(".dialog")).not.toBeNull();
+  await show(events, { status: "running" });
+  expect(one(".dialog")).toBeNull();
+  await show(events);
+  expect(one(".dialog")).toBeNull();
+  expect(rewind()).not.toBeNull();
+  await show(events, { status: "running" });
+  points.mockRejectedValueOnce("Unavailable");
+  await show(events);
+  expect(rewind()).toBeNull();
+});
+
 it("gives back what was typed, also when the files did not go back", async () => {
   vi.spyOn(api, "rewindPoints").mockResolvedValue([{ seq: 1, files: true }]);
   const problem = { code: "rewindFilesFailed", params: { reason: "locked" }, message: "" };
