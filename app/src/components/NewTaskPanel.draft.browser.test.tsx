@@ -421,6 +421,46 @@ describe("new task panel draft", () => {
     expect(onCreate.mock.calls[0]).toMatchObject(["a", issue.prompt, { repo: "/work/a", issue: issue.issue }]);
   });
 
+  it("waits for a pasted issue before starting the task", async () => {
+    const { loadPluginUi } = await import("../plugins/views");
+    await loadPluginUi((View) => View, vi.fn());
+    save(a, { text: issue.prompt, issue: { repo: "/work/a", draft: issue, filled: issue.prompt } });
+    vi.spyOn(api, "pluginCall").mockResolvedValue([]);
+    let stale!: (draft: IssueDraft) => void;
+    let resolve!: (draft: IssueDraft) => void;
+    const lookup = vi.spyOn(api, "githubIssue")
+      .mockReturnValueOnce(new Promise((done) => { stale = done; }))
+      .mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    const onCreate = vi.fn(async () => true);
+    const host = await open(onCreate);
+    act(() => host.querySelector<HTMLButtonElement>(".issue-anchor .tool-btn")!.click());
+    const box = host.querySelector<HTMLInputElement>(".issue-anchor input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "#43");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    act(() => host.querySelector<HTMLButtonElement>(".issue-chip button")!.click());
+    expect(input(host).value).toBe("");
+    const data = new DataTransfer();
+    data.setData("text/plain", issue.issue.url);
+    act(() => {
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      input(host).dispatchEvent(Object.assign(paste, { clipboardData: data }));
+    });
+    expect(lookup).toHaveBeenCalledTimes(2);
+    await act(async () => stale({ ...issue, prompt: "Stale request" }));
+    expect(input(host).value).toBe("");
+    enter(host);
+    await act(async () => {});
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(host.querySelector<HTMLButtonElement>(".send-btn")!.disabled).toBe(true);
+    await act(async () => resolve(issue));
+    enter(host);
+    await act(async () => {});
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", issue.prompt, { issue: issue.issue }]);
+  });
+
   it("isn't another project's that had the same id", async () => {
     saveNewTaskDraft({ project: newTaskDraftKey({ id: "a", root: "/old/a" }), text: "Old request" });
     const host = await open();
