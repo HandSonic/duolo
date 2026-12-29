@@ -51,3 +51,25 @@ it("opens chat documents in the current task without navigating the WebView", as
     vi.restoreAllMocks();
   }
 });
+
+it("keeps heading links distinct when a numbered heading and a duplicate would use the same anchor", async () => {
+  const { default: DocumentMarkdown } = await import("./DocumentMarkdown");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const text = [
+    "[First](#usage) [Numbered](#usage-1) [Again](#usage-2) [Last](#usage-1-1)",
+    "# Usage", "# Usage-1", "# Usage", "# Usage-1",
+  ].join("\n\n");
+  try {
+    act(() => root.render(<DocumentMarkdown folder="" text={text} imageUrl={() => null} />));
+    const headings = [...host.querySelectorAll("h1")];
+    const reached: Element[] = [];
+    for (const h of headings) h.scrollIntoView = () => reached.push(h);
+    for (const button of host.querySelectorAll("button")) button.click();
+    expect(headings).toHaveLength(4);
+    expect(reached).toEqual(headings);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

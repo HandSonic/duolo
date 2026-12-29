@@ -77,10 +77,14 @@ function goToHeading(link: HTMLElement, href: string) {
   // A heading repeated gets `-1`, `-2`, …
   const seen = new Map<string, number>();
   const heading = () => [...page.querySelectorAll("h1, h2, h3, h4, h5, h6")].find((h) => {
-    const id = anchor(h.textContent ?? "");
-    const count = seen.get(id) ?? 0;
-    seen.set(id, count + 1);
-    return (count ? `${id}-${count}` : id) === wanted.toLowerCase();
+    const base = anchor(h.textContent ?? "");
+    let id = base;
+    let count = seen.get(base) ?? 0;
+    // A heading such as "Usage-1" can already own the next suffix.
+    while (seen.has(id)) id = `${base}-${++count}`;
+    seen.set(base, count);
+    if (id !== base) seen.set(id, 0);
+    return id === wanted.toLowerCase();
   });
   (named ?? heading())?.scrollIntoView({ block: "start" });
 }
