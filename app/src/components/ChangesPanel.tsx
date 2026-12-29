@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Activity,
   Check,
@@ -35,7 +35,14 @@ import { MergeDialog, PrDialog } from "./PublishDialogs";
 
 /** Draft comments per task, kept across panel unmounts and restarts (unsent work the user wrote). */
 const DRAFTS_KEY = "duolo.lineCommentDrafts";
-const drafts = new Map<number, LineComment[]>();
+interface Drafts { comments: LineComment[]; sending: boolean }
+const drafts = new Map<number, Drafts>();
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
 
 function storedDrafts(): Record<string, LineComment[]> {
   try {
@@ -45,12 +52,21 @@ function storedDrafts(): Record<string, LineComment[]> {
   }
 }
 
-function draftsOf(task: number): LineComment[] {
-  return drafts.get(task) ?? storedDrafts()[task] ?? [];
+function draftsOf(task: number): Drafts {
+  let draft = drafts.get(task);
+  if (!draft) {
+    draft = { comments: storedDrafts()[task] ?? [], sending: false };
+    drafts.set(task, draft);
+  }
+  return draft;
 }
 
-function keepDrafts(task: number, list: LineComment[]) {
-  drafts.set(task, list);
+function keepDrafts(task: number, list: LineComment[], sending?: boolean) {
+  const previous = draftsOf(task);
+  drafts.set(task, { comments: list, sending: sending ?? previous.sending });
+  listeners.forEach((notify) => notify());
+  // An in-flight send belongs to the task across panel switches, but not across restarts.
+  if (list === previous.comments) return;
   try {
     const all = storedDrafts();
     if (list.length > 0) all[task] = list;
@@ -92,7 +108,7 @@ export function ChangesPanel({
   const [failure, setFailure] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
-  const [comments, setCommentsState] = useState<LineComment[]>(() => draftsOf(task.id));
+  const { comments, sending } = useSyncExternalStore(subscribe, () => draftsOf(task.id));
   const [sent, setSent] = useState(false);
   const [dialog, setDialog] = useState<"merge" | "pr" | null>(null);
   // A multi-repo task's files shown: all, or one repository's (by its folder name).
@@ -109,10 +125,7 @@ export function ChangesPanel({
     const first = changes?.files.find((f) => !next || f.path.startsWith(`${next}/`));
     setPicked((p) => (p && (!next || p.startsWith(`${next}/`)) ? p : (first?.path ?? null)));
   };
-  const setComments = (list: LineComment[]) => {
-    keepDrafts(task.id, list);
-    setCommentsState(list);
-  };
+  const remove = (comment: LineComment) => keepDrafts(task.id, draftsOf(task.id).comments.filter((c) => c !== comment));
 
   // Only the latest load counts: one for the old base may answer after the new one.
   const latest = useRef(0);
@@ -155,15 +168,22 @@ export function ChangesPanel({
   }, [changes, file?.path]);
 
   const send = async () => {
+    const batch = draftsOf(task.id);
+    if (batch.sending || !batch.comments.length) return;
+    keepDrafts(task.id, batch.comments, true);
     try {
-      await api.sendComments(task.id, comments);
-      setComments([]);
-      setSent(true);
-      window.setTimeout(() => setSent(false), 4000);
-      onSent();
+      await api.sendComments(task.id, batch.comments);
     } catch (err) {
-      onError(err);
+      keepDrafts(task.id, draftsOf(task.id).comments, false);
+      return onError(err);
     }
+    // Two identical comments can be separate drafts. Remove only the objects we actually sent.
+    const submitted = new Set(batch.comments);
+    const left = draftsOf(task.id).comments.filter((c) => !submitted.has(c));
+    keepDrafts(task.id, left, false);
+    setSent(true);
+    window.setTimeout(() => setSent(false), 4000);
+    onSent();
   };
 
   // Merging or opening a pull request waits for the list of what it would bring.
@@ -181,7 +201,7 @@ export function ChangesPanel({
           <RepoFilter names={repoNames} files={changes.files} scope={scope} onScope={pickScope} />
         )}
         <PrRollup key={task.id} published={prsShown} task={task} comments={comments}
-          posted={(c) => setComments(comments.filter((item) => item !== c))} />
+          posted={remove} />
         <BasePicker task={task} onChanged={load} onError={onError} />
         <button className="icon-btn" title={t("changes.refresh")} onClick={load} disabled={loading}>
           <RefreshCw size={13} strokeWidth={1.75} className={loading ? "spin" : ""} />
@@ -220,8 +240,8 @@ export function ChangesPanel({
                   file={file}
                   diff={diff}
                   comments={comments.filter((c) => c.path === file.path)}
-                  onAdd={(c) => setComments([...comments, c])}
-                  onRemove={(c) => setComments(comments.filter((x) => x !== c))}
+                  onAdd={(c) => keepDrafts(task.id, [...draftsOf(task.id).comments, c])}
+                  onRemove={remove}
                 />
               )}
             </div>
@@ -231,10 +251,10 @@ export function ChangesPanel({
       <div className="review-foot changes-foot">
         {comments.length > 0 ? (
           <>
-            <button className="btn primary" onClick={() => void send()}>
+            <button className="btn primary" disabled={sending} onClick={() => void send()}>
               {t("changes.send", { agent: writer, count: comments.length })}
             </button>
-            <button className="icon-btn" title={t("changes.discard")} onClick={() => setComments([])}>
+            <button className="icon-btn" title={t("changes.discard")} onClick={() => keepDrafts(task.id, [])}>
               <Trash2 size={14} strokeWidth={1.75} />
             </button>
           </>

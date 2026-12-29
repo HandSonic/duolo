@@ -192,3 +192,74 @@ it("shows no review chip for a repository with nowhere to open one", async () =>
   await act(async () => render());
   expect(chip("PR").querySelector(".warn")).not.toBeNull();
 });
+
+const draftKey = "duolo.lineCommentDrafts";
+const renderPanel = (id: number, onError = vi.fn()) => act(async () => root.render(
+  <ChangesPanel key={id} task={{ ...task, id }} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={onError} />,
+));
+const submit = () => host.querySelector<HTMLButtonElement>(".changes-foot .primary")!;
+const bodies = () => [...host.querySelectorAll(".diff-comment-body")].map((el) => el.textContent);
+const add = (body: string) => {
+  act(() => host.querySelector<HTMLElement>(".diff-num.is-new")!.click());
+  const field = host.querySelector<HTMLTextAreaElement>(".diff-compose textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, body);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => host.querySelector<HTMLButtonElement>(".diff-compose .primary")!.click());
+};
+
+function delaySend() {
+  vi.mocked(api.fileDiff).mockResolvedValue({
+    binary: false, tooLarge: false, truncated: false,
+    hunks: [{ section: "", oldStart: 0, newStart: 1, lines: [{ kind: "added", old: null, new: 1, text: "CREATE TABLE items;" }] }],
+  });
+  let finish!: () => void;
+  const sent = vi.spyOn(api, "sendComments").mockResolvedValue(undefined)
+    .mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  return { finish, sent };
+}
+
+afterEach(() => localStorage.removeItem(draftKey));
+
+it("only removes the sent comments, even if the panel reopened and the same text was added again", async () => {
+  const { finish, sent } = delaySend();
+  await renderPanel(301);
+  add("Check this");
+  act(() => submit().click());
+  await act(async () => root.render(null));
+  await renderPanel(301);
+  add("Check this");
+  expect(bodies()).toEqual(["Check this", "Check this"]);
+  expect(sent.mock.calls[0][1]).toHaveLength(1);
+  await act(async () => finish());
+  expect(bodies()).toEqual(["Check this"]);
+  expect(JSON.parse(localStorage.getItem(draftKey)!)["301"]).toHaveLength(1);
+  await act(async () => submit().click());
+  expect(sent.mock.calls[1][1]).toHaveLength(1);
+  expect(bodies()).toEqual([]);
+});
+
+it("blocks repeat sends for that task only, and lets a failed batch be retried", async () => {
+  const { finish, sent } = delaySend();
+  await renderPanel(302);
+  add("First");
+  act(() => submit().click());
+  act(() => submit().click());
+  expect(sent).toHaveBeenCalledTimes(1);
+  const onError = vi.fn();
+  await renderPanel(303, onError);
+  add("Second");
+  sent.mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => submit().click());
+  expect(onError).toHaveBeenCalledOnce();
+  await renderPanel(302);
+  expect(submit().disabled).toBe(true);
+  await act(async () => finish());
+  expect(bodies()).toEqual([]);
+  await renderPanel(303);
+  expect(bodies()).toEqual(["Second"]);
+  await act(async () => submit().click());
+  expect(sent.mock.calls.map(([id]) => id)).toEqual([302, 303, 303]);
+  expect(bodies()).toEqual([]);
+});
