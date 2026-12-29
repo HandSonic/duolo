@@ -421,11 +421,7 @@ impl Engine {
     pub fn model_target(&self, kind: &AgentKind, account: Option<&str>) -> Result<ModelTarget> {
         let plugin = self.agents.get(kind)?.clone();
         let account = match account {
-            Some(id) => self
-                .accounts_of(kind)?
-                .into_iter()
-                .find(|a| a.id() == id)
-                .ok_or(duolo_core::UserError::AccountNotFound)?,
+            Some(id) => self.account_at(kind, id).ok_or(duolo_core::UserError::AccountNotFound)?,
             None => self.chosen_account(kind),
         };
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();

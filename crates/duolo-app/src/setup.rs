@@ -166,7 +166,7 @@ pub fn setup_start(
                 (Some(Account { dir: Some(dir), source: AccountSource::Duolo }), Some(added))
             }
             Some(id) => {
-                let found = engine.accounts_of(&kind)?.into_iter().find(|a| a.id() == id);
+                let found = engine.account_at(&kind, id);
                 (Some(found.ok_or(UserError::AccountNotFound)?), None)
             }
         }

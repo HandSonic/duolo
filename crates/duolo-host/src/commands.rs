@@ -867,12 +867,14 @@ host_commands! {
             problem: p.problem.map(Into::into),
             base: p.base,
             setup: p.setup,
+            setup_left: p.setup_left,
             sessions: p.sessions.into_iter().map(session).collect(),
         };
         Ok(view::OrcaScanView {
             projects: scan.projects.into_iter().map(project).collect(),
             remote: scan.remote,
             accounts: scan.accounts,
+            switches: scan.switches,
             failed: scan.failed,
         })
     }

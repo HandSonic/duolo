@@ -18,9 +18,9 @@ const session = (id: string, extra: Record<string, unknown> = {}) => ({
   id, title: `Chat ${id}`, updated: 1700000000, kind: "writer", folder: `/trees/${id}`, task: null, ...extra,
 });
 const project = (name: string, extra: Record<string, unknown> = {}) => ({
-  path: `/work/${name}`, name, project: null, problem: null, base: null, setup: null, sessions: [], ...extra,
+  path: `/work/${name}`, name, project: null, problem: null, base: null, setup: null, setup_left: null, sessions: [], ...extra,
 });
-const scan = (extra: Record<string, unknown> = {}) => ({ projects: [], remote: 0, accounts: [], failed: [], ...extra });
+const scan = (extra: Record<string, unknown> = {}) => ({ projects: [], remote: 0, accounts: [], switches: false, failed: [], ...extra });
 
 async function render(found: unknown, answer: unknown = { projects: 1, tasks: 1, failed: [] }) {
   const moved = vi.fn();
@@ -90,6 +90,21 @@ it("moves what is new, less what the user takes off", async () => {
   expect(document.querySelector("[role=status]")!.textContent).toContain("Projects: 1. Conversations: 1.");
   await click(button("Done"));
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("shows a setup command that is left out", async () => {
+  await render(scan({ projects: [project("shop", { setup_left: "./reset-db.sh" })] }));
+  expect(row("shop").textContent).toContain("Setup command not moved over");
+  expect(row("shop").textContent).toContain("./reset-db.sh");
+});
+
+it("has something to move only for what isn't here yet", async () => {
+  const moved = project("shop", { project: "shop", sessions: [session("tax", { task: 7 })] });
+  await render(scan({ projects: [moved], accounts: [["Writer", 1]] }));
+  expect(button("Move over").disabled).toBe(true);
+  act(() => root.unmount());
+  await render(scan({ projects: [moved], accounts: [["Writer", 1]], switches: true }));
+  expect(button("Move over").disabled).toBe(false);
 });
 
 it("says what could not be moved", async () => {

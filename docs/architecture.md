@@ -176,13 +176,16 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
   启动时的对话框基本不会出现。测试里 Agent 的家目录换成临时目录（`DUOLO_AGENT_HOME`），不会改到真的配置文件。
 - 会话编号：存在 `AgentSpec.session`，恢复时用插件的 `resume_session_args`。插件有 `session_id_args` 的（Claude Code），
   新开会话时由 Duolo 定好编号；没有的（Codex）从会话记录里认，同一个目录里别的 Agent 已经认领的会话不会认成它的。
-- 一个文件夹属于哪个项目只在 `ops/belongs.rs` 判断，历史列表、导入会话、从 Orca 迁移都用它：在项目的文件夹里，或者是项目里某个仓库的 worktree
-  （从仓库自己的 `.git/worktrees` 记录里找，不起 git）。列表从项目往外找，不去碰会话所在的文件夹；裸仓库的 worktree 各算各的；
-  Duolo 自己的 worktree 不算。
+- 一个文件夹属于哪个项目只在 `ops/belongs.rs` 判断，历史列表、导入会话、从 Orca 迁移都用它：在项目的文件夹里，或者在项目的某个仓库
+  （文件夹里的，或从别处加进来的 `extra_repos`）或它的 worktree 里（从仓库自己的 `.git/worktrees` 记录里找，不起 git）。
+  列表从项目往外找，不去碰会话所在的文件夹；只在需要时才翻项目文件夹，每个项目在自己的线程里翻、最多等 2 秒，各 Agent 的列表共用一次结果。
+  裸仓库的 worktree 各算各的；Duolo 自己的 worktree 不算。
+- **账号分两件事**：额度跟着登录走，会话跟着文件夹走。列给用户选的（`Engine::accounts_of`）一个登录只列一次；已经知道编号的用
+  `Engine::account_at` 按文件夹找，不管列没列出来；额度用完、恢复记在这个登录的所有文件夹上（`same_login`）。
 - 从 Orca 迁移：`duolo-engine/src/orca.rs` 只读它的数据（`profile-state.db`，旧版是 `orca-data.json`；字段缺了、类型不对都当没设置），
   `ops/migrate.rs` 扫描和导入。不复制、不移动文件：对话走 `import_session`，账号走插件的 `[account].import`；重复做只添加新的。
-  每个账号可能有自己的会话目录，所以扫描时就用迁移后要用的那个账号去读，列出来的都能接着用。
-  同一个登录在两个文件夹里时平时只列一个，正在用的那个文件夹也列出来（`Plugin::accounts`）。
+  每个账号可能有自己的会话目录，所以用 Orca 正在用的账号去读，导入的任务也记住这个账号（`Task.account`）。这种 Agent 在 Duolo 里
+  还没有任务、也没选过账号时才换默认账号，否则已有的任务会找不到自己的会话。Orca 不会自动运行的初始化命令不带过来。
 - 语音：`duolo-voice` 用 cpal 录系统当前的输入设备，转成 16 kHz 单声道 PCM，通过 WebSocket 发给服务器的 `/v1/voice`
   （协议见 `server/src/voice.ts`），服务器转给豆包流式识别。开始时带上 `hints.rs` 从任务事件里取的热词和最近的对话。
   没登录过时先领一个匿名身份（`~/.duolo/account.json`）。三个系统同一套，没有本机识别。

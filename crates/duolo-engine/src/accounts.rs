@@ -31,7 +31,8 @@ pub(crate) struct Accounts {
     pub(crate) used: HashMap<AgentKey, Account>,
     /// One restart may use a fallback while the persisted global choice stays in effect.
     pub(crate) restart_account: Option<(duolo_core::TaskId, Account)>,
-    /// 额度用完的账号，什么时候发现的。
+    /// Accounts that ran out of usage and when that was noticed. Usage goes with the login: every folder of one login is
+    /// in here ([`Engine::same_login`]).
     exhausted: HashMap<(AgentKind, String), Instant>,
     /// When a run-out account's usage is back (Unix seconds), as the host read it from its usage: switching skips it
     /// until then instead of for an hour.
@@ -61,14 +62,47 @@ impl Engine {
         self.paths.root().join("accounts").join(&kind.0)
     }
 
-    /// 这种 Agent 能用的账号，第一个是默认的。只看文件夹，很快。
+    /// The accounts of `kind` to choose from, the default first. A login is listed once, whichever folders it is signed
+    /// in from, and the folders in use besides. An account that is known by its id is looked up with [`Self::account_at`]
+    /// instead: what is kept in a folder (its conversations) doesn't depend on what is listed. Only looks at folders.
     pub fn accounts_of(&self, kind: &AgentKind) -> Result<Vec<Account>> {
         let in_use = |account: &Account| {
             let id = account.id();
             let of_task = |t: &duolo_core::Task| t.account.as_ref().is_some_and(|a| a.agent == *kind && a.id == id);
-            self.chosen_account_id(kind) == id || self.state.tasks.iter().any(of_task)
+            let runs = |key: &AgentKey| self.sessions.contains_key(key) || self.chats.contains_key(key);
+            self.chosen_account_id(kind) == id
+                || self.accounts.used.iter().any(|(key, used)| used.id() == id && runs(key))
+                || self.state.tasks.iter().any(of_task)
         };
         Ok(self.agents.get(kind)?.accounts(&self.own_accounts(kind), &self.live.home, &in_use))
+    }
+
+    /// Every folder `kind` is signed in from, the default first.
+    fn account_folders(&self, kind: &AgentKind) -> Vec<Account> {
+        let folders = |plugin: &duolo_agent::Plugin| plugin.account_folders(&self.own_accounts(kind), &self.live.home);
+        self.agents.get(kind).map(folders).unwrap_or_default()
+    }
+
+    /// The account whose folder is `id` ([`Account::id`]), listed or not.
+    pub fn account_at(&self, kind: &AgentKind, id: &str) -> Option<Account> {
+        self.account_folders(kind).into_iter().find(|a| a.id() == id)
+    }
+
+    /// The folders signed in to with the login of `id`, itself included: they run out of usage together.
+    fn same_login(&self, kind: &AgentKind, id: &str) -> Vec<String> {
+        let folders = self.account_folders(kind);
+        let login = |a: &Account| self.agents.get(kind).ok()?.login(&self.live.home, a);
+        let of = folders.iter().find(|a| a.id() == id).and_then(login);
+        let others = folders.iter().filter(|a| of.is_some() && a.id() != id && login(a) == of).map(Account::id);
+        std::iter::once(id.to_string()).chain(others).collect()
+    }
+
+    /// The account has usage again, as far as is known.
+    fn not_exhausted(&mut self, kind: &AgentKind, id: &str) {
+        for id in self.same_login(kind, id) {
+            self.accounts.exhausted.remove(&(kind.clone(), id.clone()));
+            self.accounts.exhausted_until.remove(&(kind.clone(), id));
+        }
     }
 
     /// The id of the account chosen for `kind` (the default's is empty), as remembered: nothing is read.
@@ -81,28 +115,21 @@ impl Engine {
         self.accounts.chosen.contains_key(&kind.0)
     }
 
-    /// 现在选的账号；选过的文件夹没了时用默认的。
+    /// The account chosen for `kind`; the default when the chosen folder is gone.
     pub fn chosen_account(&self, kind: &AgentKind) -> Account {
-        let id = self.accounts.chosen.get(&kind.0).cloned().unwrap_or_default();
-        self.accounts_of(kind)
-            .unwrap_or_default()
-            .into_iter()
-            .find(|a| a.id() == id)
-            .unwrap_or_else(Account::default_account)
+        self.account_at(kind, &self.chosen_account_id(kind)).unwrap_or_else(Account::default_account)
     }
 
-    /// 选账号（`id` 见 [`Account::id`]）：之后启动的用它，正在运行的不受影响。
-    /// Any folder signed in from will do, also one not listed because its login is listed already.
+    /// Chooses an account ([`Account::id`]): what starts from now on uses it, what runs goes on as it is.
     pub fn choose_account(&mut self, kind: &AgentKind, id: &str) -> Result<()> {
-        let folders = self.agents.get(kind)?.account_folders(&self.own_accounts(kind), &self.live.home);
-        if !folders.iter().any(|a| a.id() == id) {
+        self.agents.get(kind)?;
+        if self.account_at(kind, id).is_none() {
             return Err(UserError::AccountNotFound.into());
         }
         let mut chosen = self.accounts.chosen.clone();
         chosen.insert(kind.0.clone(), id.to_string());
         self.save_account_settings(chosen, self.accounts.auto_switch, self.accounts.fresh_session)?;
-        self.accounts.exhausted.remove(&(kind.clone(), id.to_string()));
-        self.accounts.exhausted_until.remove(&(kind.clone(), id.to_string()));
+        self.not_exhausted(kind, id);
         self.wake_quota_waits(kind);
         Ok(())
     }
@@ -110,16 +137,19 @@ impl Engine {
     /// One of the account's usage-limit resets was spent: it no longer counts as run out when switching, and what
     /// waits for it goes on now.
     pub fn limit_reset(&mut self, kind: &AgentKind, id: &str) {
-        self.accounts.exhausted.remove(&(kind.clone(), id.to_string()));
-        self.accounts.exhausted_until.remove(&(kind.clone(), id.to_string()));
-        self.reset_quota_waits(kind, id);
+        self.not_exhausted(kind, id);
+        for id in self.same_login(kind, id) {
+            self.reset_quota_waits(kind, &id);
+        }
     }
 
     /// The host read from a run-out account's usage when it is back (Unix seconds).
     pub fn note_exhausted_until(&mut self, kind: &AgentKind, id: &str, until: u64) {
-        let key = (kind.clone(), id.to_string());
-        if self.accounts.exhausted.contains_key(&key) {
-            self.accounts.exhausted_until.insert(key, until);
+        for id in self.same_login(kind, id) {
+            let key = (kind.clone(), id);
+            if self.accounts.exhausted.contains_key(&key) {
+                self.accounts.exhausted_until.insert(key, until);
+            }
         }
     }
 
@@ -130,7 +160,7 @@ impl Engine {
 
     /// The account of `kind` phones know by `token` ([`account_token`]): its folder.
     pub fn account_by_token(&self, kind: &AgentKind, token: &str) -> Option<String> {
-        self.accounts_of(kind).ok()?.iter().map(Account::id).find(|id| account_token(id) == token)
+        self.account_folders(kind).iter().map(Account::id).find(|id| account_token(id) == token)
     }
 
     /// The kind of agent writing in the task.
@@ -140,12 +170,7 @@ impl Engine {
 
     /// [`Engine::choose_account`] by the id phones know it by ([`account_token`]).
     pub fn choose_account_by_token(&mut self, kind: &AgentKind, token: &str) -> Result<()> {
-        let id = self
-            .accounts_of(kind)?
-            .iter()
-            .map(Account::id)
-            .find(|id| account_token(id) == token)
-            .ok_or(UserError::AccountNotFound)?;
+        let id = self.account_by_token(kind, token).ok_or(UserError::AccountNotFound)?;
         self.choose_account(kind, &id)
     }
 
@@ -158,7 +183,7 @@ impl Engine {
         version: &str,
         expected: Option<&str>,
     ) -> Result<()> {
-        let accounts: Vec<String> = self.accounts_of(kind)?.iter().map(Account::id).collect();
+        let accounts: Vec<String> = self.account_folders(kind).iter().map(Account::id).collect();
         let id = accounts.iter().find(|id| account_token(id) == token).cloned().ok_or(UserError::AccountNotFound)?;
         let path = self.paths.settings_file();
         let _lock = duolo_core::store::Store::new(&path).lock()?;
@@ -177,8 +202,7 @@ impl Engine {
         settings.account_version = version.into();
         settings.save(&path)?;
         self.accounts.chosen = settings.accounts;
-        self.accounts.exhausted.remove(&(kind.clone(), id.clone()));
-        self.accounts.exhausted_until.remove(&(kind.clone(), id));
+        self.not_exhausted(kind, &id);
         self.accounts.rev += 1;
         self.wake_quota_waits(kind);
         Ok(())
@@ -317,7 +341,7 @@ impl Engine {
         let task = self.state.task(key.task)?;
         let chosen = task.account.as_ref()?;
         let agent = task.agent(key.agent).filter(|a| a.role == AgentRole::Writer && a.kind == chosen.agent)?;
-        self.accounts_of(&agent.kind).ok()?.into_iter().find(|a| a.id() == chosen.id)
+        self.account_at(&agent.kind, &chosen.id)
     }
 
     /// The account the task's writer starts with next ([`Account::id`]): the one chosen for the task, or for its kind.
@@ -328,7 +352,7 @@ impl Engine {
     /// Whether `id` is one of the accounts of `agent` (the default writer when None).
     pub fn has_account(&self, agent: Option<&AgentKind>, id: &str) -> bool {
         let kind = agent.cloned().unwrap_or_else(|| self.default_writer());
-        self.accounts_of(&kind).is_ok_and(|accounts| accounts.iter().any(|a| a.id() == id))
+        self.account_at(&kind, id).is_some()
     }
 
     /// The account chosen for the task's writer ([`duolo_core::Task::account`]): its folder, when one is.
@@ -349,7 +373,7 @@ impl Engine {
             self.available_agent(&kind)?;
         }
         if let Some(id) = id {
-            if !self.accounts_of(&kind)?.iter().any(|a| a.id() == id) {
+            if self.account_at(&kind, id).is_none() {
                 return Err(UserError::AccountNotFound.into());
             }
         }
@@ -449,9 +473,11 @@ impl Engine {
         if !self.accounts.auto_switch {
             return None;
         }
-        self.accounts.exhausted.insert((kind.clone(), used.to_string()), Instant::now());
-        // What was read of it before is old now; the host reads when it is back again.
-        self.accounts.exhausted_until.remove(&(kind.clone(), used.to_string()));
+        for id in self.same_login(kind, used) {
+            // What was read of it before is old now; the host reads when it is back again.
+            self.accounts.exhausted_until.remove(&(kind.clone(), id.clone()));
+            self.accounts.exhausted.insert((kind.clone(), id), Instant::now());
+        }
         let now = duolo_core::text::now_secs();
         let exhausted_for = |a: &Account| {
             let key = (kind.clone(), a.id());
@@ -468,13 +494,7 @@ impl Engine {
                 return Some((chosen, true));
             }
         }
-        let mut accounts = self.accounts_of(kind).ok()?;
-        // The same login in another folder has run out with it.
-        let plugin = self.agents.get(kind).ok()?;
-        let login = |a: &Account| plugin.login(&self.live.home, a);
-        if let Some(out) = accounts.iter().find(|a| a.id() == used).and_then(login) {
-            accounts.retain(|a| a.id() == used || login(a).as_ref() != Some(&out));
-        }
+        let accounts = self.accounts_of(kind).ok()?;
         let next = next_account(&accounts, used, &exhausted_for)?;
         let mut chosen = self.accounts.chosen.clone();
         chosen.insert(kind.0.clone(), next.id());
@@ -759,8 +779,16 @@ mod tests {
         assert!(engine.ran_out(&codex, &again).is_none(), "the same login has run out too");
         let other = engine.own_accounts(&codex).join("other");
         sign_in(&other, "eyJzdWIiOiJib2IifQ");
-        assert_eq!(engine.ran_out(&codex, &again).map(|(a, _)| a.id()), Some(other.display().to_string()));
+        let other = other.display().to_string();
+        assert_eq!(engine.ran_out(&codex, &again).map(|(a, _)| a.id()), Some(other.clone()));
+        // Its second folder is not listed now, but the login is still the one that ran out.
+        assert_eq!(ids(&engine), ["", other.as_str()]);
+        assert!(engine.ran_out(&codex, &other).is_none(), "back to a login that ran out");
+        engine.limit_reset(&codex, "");
+        assert_eq!(engine.ran_out(&codex, &other).map(|(a, _)| a.id()), Some(String::new()));
         assert!(engine.choose_account(&codex, "/nowhere").is_err());
+        // An agent that goes on in the second folder is still known to use it, whatever is chosen.
+        assert_eq!(engine.account_at(&codex, &again).map(|a| a.id()), Some(again));
     }
 
     /// The chosen account's folder went away: phones see the default one in use, and switching from it works.

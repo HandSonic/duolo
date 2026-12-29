@@ -377,8 +377,9 @@ impl Plugin {
         self.manifest.account.as_ref()?.import.iter().find(|spec| spec.name == app)?.chosen.as_deref()
     }
 
-    /// 能用的账号：默认的、在 Duolo 里添加的（`own_root` 下）、别的软件里登录好的（`home` 是用户的家目录时）。
-    /// 不支持多个账号时只有默认的。只看文件夹，很快。
+    /// The accounts to choose from: the default one, those added in Duolo (under `own_root`) and those signed in to in
+    /// other apps (when `home` is the user's own); only the default when it can't have several. Each login once, and
+    /// besides the folders that are `in_use`. Only looks at folders: quick.
     pub fn accounts(&self, own_root: &Path, home: &Home, in_use: &dyn Fn(&Account) -> bool) -> Vec<Account> {
         let mut found = self.account_folders(own_root, home);
         // The same login in another folder (the default one, signed in to again in Orca) is the same account with the

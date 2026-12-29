@@ -81,6 +81,8 @@ pub struct OrcaScanView {
     pub remote: usize,
     /// Agents with accounts signed in to in Orca: the name and how many.
     pub accounts: Vec<(String, usize)>,
+    /// An agent goes on with the account Orca uses: something to do without any project.
+    pub switches: bool,
     /// Agents whose sessions could not be read, by name.
     pub failed: Vec<String>,
 }
@@ -96,6 +98,8 @@ pub struct OrcaProjectView {
     /// The branch new tasks start from and the command they run first, as set in Orca.
     pub base: Option<String>,
     pub setup: Option<String>,
+    /// The setup command that isn't taken over: Orca asks first or skips it, or it only works there.
+    pub setup_left: Option<String>,
     /// The last session in each of its checkouts, newest first.
     pub sessions: Vec<OrcaSessionView>,
 }
@@ -1686,13 +1690,7 @@ fn account_note(
     let kind_of = |agent: u32| task.agent(agent).map(|a| a.kind.clone());
     // The folder of the account a token names (tokens are what events keep).
     let folder = |engine: &Engine, kind: &duolo_core::AgentKind, token: &str| {
-        engine
-            .accounts_of(kind)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| a.id())
-            .find(|id| duolo_engine::account_token(id) == token)
-            .unwrap_or_default()
+        engine.account_by_token(kind, token).unwrap_or_default()
     };
     if let Some(wait) = engine.quota_wait(task.id) {
         let until = wait.until.map(|s| s * 1000);

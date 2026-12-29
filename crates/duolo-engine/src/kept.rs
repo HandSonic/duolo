@@ -224,8 +224,8 @@ impl Engine {
             self.tools.restore(key, token, label.var(PORT_ENV).and_then(|port| port.parse().ok()));
         }
         let kind = self.plugin_of(key).map(|plugin| plugin.kind()).ok();
-        let accounts = kind.and_then(|kind| self.accounts_of(&kind).ok()).unwrap_or_default();
-        if let Some(account) = accounts.into_iter().find(|a| Some(a.id()) == label.account) {
+        let account = kind.zip(label.account.as_deref()).and_then(|(kind, id)| self.account_at(&kind, id));
+        if let Some(account) = account {
             self.accounts.used.insert(key, account);
         }
         self.sizes.insert(key, session.size());

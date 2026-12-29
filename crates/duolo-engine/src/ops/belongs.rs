@@ -1,11 +1,15 @@
-//! Which project a folder belongs to: the one it is in, or the one with the repository it is a worktree of, wherever
-//! that worktree is. Listing sessions, resuming one and moving over from Orca all ask here, so that they agree.
+//! Which project a folder belongs to: the one it is in, or else the one with the repository it is in or is a worktree of,
+//! wherever that is. Listing sessions, resuming one and moving over from Orca all ask here, so that they agree.
 //!
-//! A project's repositories are those [`repos_in`] finds in its folder. A listing goes from them to their worktrees
-//! ([`trees`]) and never looks at the folders the sessions name, which can ask for access to protected folders or
-//! wait on a network drive; resuming goes from the one folder to its repository ([`Projects::of`]).
+//! A project's repositories are those of [`crate::project_repos`]: in its folder, and added to it from elsewhere. A
+//! listing goes from them to their worktrees ([`Walks`]) and never looks at the folders the sessions name, which can
+//! ask for access to protected folders or wait on a network drive; resuming goes from the one folder to its repository
+//! ([`Projects::of`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Result};
 use duolo_core::{
@@ -13,7 +17,13 @@ use duolo_core::{
     UserError,
 };
 
-use crate::repos_in;
+use crate::engine::{repos_in, repos_with};
+
+/// How long a listing waits for a project's folder to be looked through. One that takes longer (a network drive that is
+/// away) is left out, not waited for: its sessions are listed all the same, only not as those of its worktrees.
+const WALK_WITHIN: Duration = Duration::from_secs(2);
+/// The agents' listings are asked for together: they share one look at each project.
+const WALK_AGAIN: Duration = Duration::from_secs(2);
 
 /// A folder and the same folder with links followed, for telling whether a session's folder is inside it without
 /// resolving each session's folder.
@@ -41,6 +51,7 @@ pub(super) fn project_root(folder: &Path) -> PathBuf {
 }
 
 /// A worktree of one of a project's repositories. Its folder may have been deleted.
+#[derive(Clone)]
 pub(super) struct Tree {
     pub path: PathBuf,
     /// As [`both`].
@@ -61,31 +72,105 @@ pub(super) fn trees(repos: &[PathBuf]) -> Vec<Tree> {
     repos.iter().flat_map(of).collect()
 }
 
+/// What is in a project: its folder, when it can be read, with its repositories, and their worktrees.
+#[derive(Clone, Default)]
+pub(super) struct Walked {
+    pub folders: Vec<PathBuf>,
+    pub trees: Vec<Tree>,
+}
+
+#[derive(Default)]
+struct Walk {
+    /// What was found and when; None while it is being looked for.
+    found: Mutex<Option<(Walked, Instant)>>,
+    done: Condvar,
+}
+
+/// A project's folder and the repositories added to it from elsewhere.
+type Ground = (PathBuf, Vec<PathBuf>);
+
+/// The looks at projects going on or just done, each on its own thread.
+#[derive(Default)]
+pub(super) struct Walks(Mutex<HashMap<Ground, Arc<Walk>>>);
+
+impl Walks {
+    /// What is in each of `grounds`, in their order; nothing for one that doesn't answer in time. All are looked
+    /// through at once, and one still being looked through isn't started again.
+    pub fn look(&self, grounds: &[Ground]) -> Vec<Walked> {
+        self.look_with(grounds, |(root, extra)| {
+            let repos = repos_with(root, extra);
+            let trees = trees(&repos);
+            let root = std::fs::read_dir(root).is_ok().then(|| root.clone());
+            Walked { folders: root.into_iter().chain(repos).collect(), trees }
+        })
+    }
+
+    fn look_with(&self, grounds: &[Ground], walk: fn(&Ground) -> Walked) -> Vec<Walked> {
+        let until = Instant::now() + WALK_WITHIN;
+        let started: Vec<Arc<Walk>> = grounds.iter().map(|ground| self.start(ground, walk)).collect();
+        let wait = |of: Arc<Walk>| {
+            let left = until.saturating_duration_since(Instant::now());
+            let found = of.found.lock().unwrap_or_else(|p| p.into_inner());
+            let waited = of.done.wait_timeout_while(found, left, |found| found.is_none());
+            let (found, _) = waited.unwrap_or_else(|p| p.into_inner());
+            found.as_ref().map(|(walked, _)| walked.clone()).unwrap_or_default()
+        };
+        started.into_iter().map(wait).collect()
+    }
+
+    fn start(&self, ground: &Ground, walk: fn(&Ground) -> Walked) -> Arc<Walk> {
+        let mut walks = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        walks.retain(|_, of| {
+            let found = of.found.lock().unwrap_or_else(|p| p.into_inner());
+            found.as_ref().is_none_or(|(_, at)| at.elapsed() < WALK_AGAIN)
+        });
+        if let Some(known) = walks.get(ground) {
+            return known.clone();
+        }
+        let new = Arc::new(Walk::default());
+        walks.insert(ground.clone(), new.clone());
+        let (of, ground) = (new.clone(), ground.clone());
+        std::thread::spawn(move || {
+            // Also when it panics: whoever waits goes on, and it is looked through again later.
+            let walked = std::panic::catch_unwind(|| walk(&ground)).unwrap_or_default();
+            *of.found.lock().unwrap_or_else(|p| p.into_inner()) = Some((walked, Instant::now()));
+            of.done.notify_all();
+        });
+        new
+    }
+}
+
 struct Root<Id> {
     id: Id,
     root: PathBuf,
     /// As [`both`], resolved once.
     paths: Vec<PathBuf>,
+    /// The repositories added from elsewhere, each as [`both`].
+    extra: Vec<Vec<PathBuf>>,
+}
+
+impl<Id> Root<Id> {
+    /// The repositories added from elsewhere include the one at `places`, or, with `inside`, one it is in.
+    fn has_extra(&self, places: &[PathBuf], inside: bool) -> bool {
+        let is = |a: &PathBuf, b: &PathBuf| if inside { is_within(a, b) } else { same_folder(a, b) };
+        self.extra.iter().flatten().any(|extra| places.iter().any(|place| is(place, extra)))
+    }
 }
 
 /// Projects by their folders.
 pub(super) struct Projects<Id>(Vec<Root<Id>>);
 
-impl<Id> Projects<Id> {
-    /// Resolves the folders: not under the engine's lock.
-    pub fn new(roots: impl IntoIterator<Item = (Id, PathBuf)>) -> Self {
-        Self(roots.into_iter().map(|(id, root)| Root { id, paths: both(&root), root }).collect())
-    }
-
-    pub fn root(&self, id: &Id) -> Option<&Path>
-    where
-        Id: PartialEq,
-    {
-        self.0.iter().find(|p| &p.id == id).map(|p| p.root.as_path())
-    }
-
-    pub fn roots(&self) -> impl Iterator<Item = &Path> {
-        self.0.iter().map(|p| p.root.as_path())
+impl<Id: PartialEq> Projects<Id> {
+    /// Projects with their folder and the repositories added from elsewhere. Resolves the folders: not under the
+    /// engine's lock.
+    pub fn new(projects: impl IntoIterator<Item = (Id, PathBuf, Vec<PathBuf>)>) -> Self {
+        let resolved = |(id, root, extra): (Id, PathBuf, Vec<PathBuf>)| Root {
+            id,
+            paths: both(&root),
+            root,
+            extra: extra.iter().map(|repo| both(repo)).collect(),
+        };
+        Self(projects.into_iter().map(resolved).collect())
     }
 
     /// The project whose folder is `root`, by its real path too: one may have been added through a link.
@@ -102,31 +187,44 @@ impl<Id> Projects<Id> {
         found.max_by_key(|(p, _)| p.root.components().count()).map(|(p, at)| (&p.id, p.paths[at].as_path()))
     }
 
+    /// The project one of `places` is in, or in a repository of from elsewhere.
+    pub fn containing(&self, places: &[PathBuf]) -> Option<&Id> {
+        let extra = || self.0.iter().find(|p| p.has_extra(places, true)).map(|p| &p.id);
+        self.holding(places).map(|(id, _)| id).or_else(extra)
+    }
+
     /// The project a worktree belongs to: the one it is in, or else the one its repository is in.
     pub fn of_tree(&self, tree: &Tree) -> Option<&Id> {
-        self.holding(&tree.paths).or_else(|| self.holding(&tree.repo)).map(|(id, _)| id)
+        self.containing(&tree.paths).or_else(|| self.containing(&tree.repo))
     }
 
     /// The project `folder` belongs to. Looks at the folder, and at the project's for the repository of a worktree.
     pub fn of(&self, folder: &Path) -> Option<&Id> {
-        if let Some((id, _)) = self.holding(&both(folder)) {
-            return Some(id);
-        }
-        let main = duolo_git::main_checkout(folder)?;
-        let (id, root) = self.holding(&both(&main))?;
-        has_repo(root, &main).then_some(id)
+        self.containing(&both(folder)).or_else(|| {
+            let main = both(&duolo_git::main_checkout(folder)?);
+            self.containing(&main).filter(|id| self.has_repo(id, &main))
+        })
     }
-}
 
-/// Whether `folder` is in the project at `root` or a worktree of a repository there, whichever other projects there are.
-pub(super) fn holds(root: &Path, folder: &Path) -> bool {
-    let within = |folder: &Path| both(root).iter().any(|r| both(folder).iter().any(|f| is_within(f, r)));
-    within(folder) || duolo_git::main_checkout(folder).is_some_and(|main| within(&main) && has_repo(root, &main))
-}
+    /// Whether `folder` belongs to the project `id`, whichever other projects there are.
+    pub fn holds(&self, id: &Id, folder: &Path) -> bool {
+        let Some(project) = self.0.iter().find(|p| &p.id == id) else { return false };
+        let within = |places: &[PathBuf]| {
+            let root = project.paths.iter().any(|root| places.iter().any(|place| is_within(place, root)));
+            root || project.has_extra(places, true)
+        };
+        within(&both(folder))
+            || duolo_git::main_checkout(folder).is_some_and(|main| {
+                let main = both(&main);
+                within(&main) && self.has_repo(id, &main)
+            })
+    }
 
-fn has_repo(root: &Path, repo: &Path) -> bool {
-    let repo = both(repo);
-    repos_in(root).iter().any(|r| both(r).iter().any(|a| repo.iter().any(|b| same_folder(a, b))))
+    fn has_repo(&self, id: &Id, repo: &[PathBuf]) -> bool {
+        let inside =
+            |root: &Path| repos_in(root).iter().flat_map(|r| both(r)).any(|a| repo.iter().any(|b| same_folder(&a, b)));
+        self.0.iter().any(|p| &p.id == id && (p.has_extra(repo, false) || inside(&p.root)))
+    }
 }
 
 #[cfg(test)]
@@ -162,19 +260,30 @@ mod tests {
         ] {
             tree(of, name);
         }
-        let projects = Projects::new([("work", at("work")), ("api", at("work/api"))]);
-        let expected =
-            [("trees/shop", Some("work")), ("trees/api", Some("api")), ("trees/deep", None), ("trees/alone", None)];
-        let listed: Vec<Tree> = ["work", "work/api"].iter().flat_map(|root| trees(&repos_in(&at(root)))).collect();
+        // One added to `work` from elsewhere.
+        repo("far");
+        tree("far", "trees/far");
+        let projects = Projects::new([("work", at("work"), vec![at("far")]), ("api", at("work/api"), vec![])]);
+        let expected = [
+            ("trees/shop", Some("work")),
+            ("trees/api", Some("api")),
+            ("trees/far", Some("work")),
+            ("trees/deep", None),
+            ("trees/alone", None),
+        ];
+        let grounds = [(at("work"), vec![at("far")]), (at("work/api"), vec![])];
+        let listed: Vec<Tree> = Walks::default().look(&grounds).into_iter().flat_map(|walked| walked.trees).collect();
         for (name, project) in expected {
             assert_eq!(projects.of(&at(name)).copied(), project, "{name}");
             let found = listed.iter().find(|tree| same_folder(&tree.path, &at(name)));
             assert_eq!(found.and_then(|tree| projects.of_tree(tree)).copied(), project, "{name}, listed");
-            let in_work = matches!(name, "trees/shop" | "trees/api");
-            assert_eq!(holds(&at("work"), &at(name)), in_work, "{name}");
+            let in_work = matches!(name, "trees/shop" | "trees/api" | "trees/far");
+            assert_eq!(projects.holds(&"work", &at(name)), in_work, "{name}");
         }
         // Where a worktree is counts before whose it is.
         assert_eq!(projects.of(&at("work/alone-too")), Some(&"work"));
+        assert_eq!(projects.of(&at("far")), Some(&"work"));
+        assert!(projects.holds(&"work", &at("far")) && !projects.holds(&"api", &at("far")));
         assert_eq!(projects.at(&at("work/api")), Some(&"api"));
         assert_eq!(projects.at(&at("work/shop")), None);
         assert_eq!(project_root(&at("trees/alone")), at("alone"));
@@ -195,10 +304,38 @@ mod tests {
         git(&root.join("proj"), &["worktree", "add", "-q", "-b", "two", "../away"]);
         assert_eq!(project_root(&root.join("proj/main2")), root.join("proj/main2"));
         // The folder around a bare repository holds what is in it, by the folder alone.
-        let projects = Projects::new([(1, root.join("proj"))]);
+        let projects = Projects::new([(1, root.join("proj"), vec![])]);
         assert_eq!(projects.of(&root.join("proj/main2")), Some(&1));
         assert_eq!(projects.of(&root.join("away")), None);
         assert!(trees(&repos_in(&root.join("proj"))).is_empty());
+    }
+
+    /// A project on a network drive that is away doesn't hold up the list, and isn't looked at again meanwhile.
+    #[test]
+    fn a_project_that_does_not_answer_is_left_out() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        let walk = |(root, _): &Ground| {
+            LOOKS.fetch_add(1, Ordering::SeqCst);
+            if root.ends_with("away") {
+                std::thread::sleep(WALK_WITHIN * 3);
+            }
+            Walked { folders: vec![root.clone()], trees: vec![] }
+        };
+        let walks = Walks::default();
+        let grounds = [(PathBuf::from("/away"), vec![]), (PathBuf::from("/here"), vec![])];
+        let started = Instant::now();
+        // As when each agent's sessions are asked for at once.
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let found = walks.look_with(&grounds, walk);
+                    assert!(found[0].folders.is_empty() && found[1].folders.len() == 1);
+                });
+            }
+        });
+        assert!(started.elapsed() < WALK_WITHIN * 2, "{:?}", started.elapsed());
+        assert_eq!(LOOKS.load(Ordering::SeqCst), 2);
     }
 
     #[test]

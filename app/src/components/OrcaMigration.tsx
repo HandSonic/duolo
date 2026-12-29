@@ -55,7 +55,7 @@ export function OrcaMigration({ onClose }: { onClose(): void }) {
   const added = projects.filter((p) => p.project === null && kept(p));
   const resumed = projects.filter(kept).flatMap((p) => p.sessions).filter((s) => s.task === null && !left.has(sessionKey(s)));
   const accounts = scan?.accounts ?? [];
-  const ready = !!scan && !busy && added.length + resumed.length + accounts.length > 0;
+  const ready = !!scan && !busy && (added.length + resumed.length > 0 || scan.switches);
 
   const move = async () => {
     if (!ready) return;
@@ -133,6 +133,9 @@ export function OrcaMigration({ onClose }: { onClose(): void }) {
                         {/* It runs in every new task: seen before it is taken over. */}
                         {p.project === null && !p.problem && p.setup && (
                           <small className="ellipsis" title={p.setup}>{t("orca.setup", { command: p.setup })}</small>
+                        )}
+                        {p.project === null && !p.problem && p.setup_left && (
+                          <small className="ellipsis" title={p.setup_left}>{t("orca.setupLeft", { command: p.setup_left })}</small>
                         )}
                       </span>
                       {p.project !== null && <span className="history-badge">{t("orca.added")}</span>}

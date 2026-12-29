@@ -555,6 +555,8 @@ export interface OrcaScan {
   remote: number;
   /** Agents with accounts signed in to in Orca: the name and how many. */
   accounts: [string, number][];
+  /** An agent goes on with the account Orca uses: something to do without any project. */
+  switches: boolean;
   /** Agents whose sessions could not be read, by name. */
   failed: string[];
 }
@@ -569,6 +571,8 @@ export interface OrcaProject {
   /** The branch new tasks start from and the command they run first, as set in Orca. */
   base: string | null;
   setup: string | null;
+  /** The setup command that isn't taken over: Orca asks first or skips it, or it only works there. */
+  setup_left: string | null;
   /** The last session in each of its checkouts, newest first. */
   sessions: OrcaSession[];
 }

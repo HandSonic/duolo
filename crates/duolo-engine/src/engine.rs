@@ -1817,7 +1817,7 @@ impl Engine {
             self.available_agent(kind)?;
         }
         if let Some(id) = &opts.account {
-            if !self.accounts_of(&writer)?.iter().any(|a| a.id() == *id) {
+            if self.account_at(&writer, id).is_none() {
                 return Err(UserError::AccountNotFound.into());
             }
         }
@@ -3659,8 +3659,13 @@ pub fn repo_name(root: &Path, repo: &Path) -> String {
 /// The project's repositories: those in its folder (see [`repos_in`]), then those added from elsewhere that are still
 /// repositories. Looking through a big folder takes a while: not under the engine's lock.
 pub fn project_repos(project: &Project) -> Vec<PathBuf> {
-    let mut repos = repos_in(&project.root);
-    for extra in &project.extra_repos {
+    repos_with(&project.root, &project.extra_repos)
+}
+
+/// [`project_repos`] of the project at `root` with the repositories `extra` added from elsewhere.
+pub(crate) fn repos_with(root: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut repos = repos_in(root);
+    for extra in extra {
         if duolo_git::is_repo_root(extra) && !repos.iter().any(|r| duolo_core::paths::same_folder(r, extra)) {
             repos.push(extra.clone());
         }

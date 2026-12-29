@@ -28,8 +28,11 @@ pub(crate) struct OrcaProject {
     pub name: Option<String>,
     /// The branch its new worktrees start from, when chosen.
     pub base: Option<String>,
-    /// The user's own command for new worktrees (not the one in the repository's `orca.yaml`).
+    /// The user's own command for new worktrees (not the one in the repository's `orca.yaml`), when Orca runs it by
+    /// itself and it runs here too: Duolo runs it in every new task without asking.
     pub setup: Option<String>,
+    /// That command when it isn't.
+    pub setup_left: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -101,15 +104,27 @@ pub(crate) fn read(dir: &Path) -> Result<Option<OrcaData>> {
             continue;
         }
         let Some(path) = text(repo.get("path")).map(PathBuf::from).filter(|path| path.is_absolute()) else { continue };
+        let setup = text(repo.pointer("/hookSettings/scripts/setup")).map(String::from);
+        let taken = setup.as_deref().is_some_and(|command| runs_by_itself(repo) && runs_in_duolo(command));
+        let (setup, setup_left) = if taken { (setup, None) } else { (None, setup) };
         data.projects.push(OrcaProject {
             path: duolo_core::paths::native(path),
             plain: text(repo.get("kind")) == Some("folder"),
             name: text(repo.get("displayName")).map(String::from),
             base: text(repo.get("worktreeBaseRef")).map(String::from),
-            setup: text(repo.pointer("/hookSettings/scripts/setup")).filter(|s| runs_in_duolo(s)).map(String::from),
+            setup,
+            setup_left,
         });
     }
     Ok(Some(data))
+}
+
+/// Whether Orca runs the user's own setup command in a new worktree without being told to: it may be set to ask or to
+/// skip it, or to run only the repository's.
+fn runs_by_itself(repo: &Value) -> bool {
+    let set = |key: &str| text(repo.pointer(&format!("/hookSettings/{key}")));
+    set("setupRunPolicy").is_none_or(|policy| policy == "run-by-default")
+        && set("commandSourcePolicy").is_none_or(|source| matches!(source, "local-only" | "run-both"))
 }
 
 /// A command that uses what only Orca sets (`$ORCA_ROOT_PATH`) would do something else here, such as copying from `/`.
@@ -195,12 +210,37 @@ pub(crate) mod tests {
             name: Some("Shop".into()),
             base: Some("origin/dev".into()),
             setup: Some("pnpm install".into()),
+            setup_left: None,
         };
-        let docs = OrcaProject { path: here("docs"), plain: true, name: None, base: None, setup: None };
+        let left = Some("cp $ORCA_ROOT_PATH/.env .env".into());
+        let docs =
+            OrcaProject { path: here("docs"), plain: true, name: None, base: None, setup: None, setup_left: left };
         assert_eq!(data.projects, [shop, docs]);
         assert_eq!(data.chosen_account("activeToyId"), Some("acc-2"));
         assert_eq!(data.chosen_account("otherId"), Some("acc-1"));
         assert_eq!(data.chosen_account("missing"), None);
+    }
+
+    /// Duolo runs a project's setup command in every new task: one Orca asks about or skips is not taken over.
+    #[test]
+    fn a_setup_command_orca_does_not_run_by_itself_is_left() {
+        let taken = |settings: Value| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut settings = settings;
+            settings["scripts"] = json!({"setup": "reset-db"});
+            write_database(dir.path(), &json!([{"path": here("shop"), "hookSettings": settings}]), &json!({}));
+            let data = read(dir.path()).unwrap().unwrap();
+            let project = data.projects[0].clone();
+            assert_eq!(project.setup.clone().or(project.setup_left).as_deref(), Some("reset-db"));
+            project.setup.is_some()
+        };
+        assert!(taken(json!({})));
+        assert!(taken(json!({"setupRunPolicy": "run-by-default", "commandSourcePolicy": "run-both"})));
+        assert!(taken(json!({"commandSourcePolicy": "local-only"})));
+        for policy in ["ask", "skip-by-default", "one of a later version"] {
+            assert!(!taken(json!({"setupRunPolicy": policy})), "{policy}");
+        }
+        assert!(!taken(json!({"commandSourcePolicy": "shared-only"})));
     }
 
     #[test]
