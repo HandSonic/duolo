@@ -59,12 +59,13 @@ export function OrcaMigration({ onClose }: { onClose(): void }) {
 
   const move = async () => {
     if (!ready) return;
+    // Before the button is disabled: that drops the focus to the page, and Esc would then reach the window behind.
+    dialog.current?.focus();
     setBusy(true);
     setError(null);
     try {
       const picks = resumed.map((s) => ({ folder: s.folder, kind: s.kind, session: s.id }));
       setDone(await api.orcaImport(added.map((p) => p.path), picks));
-      dialog.current?.focus();
     } catch (err) {
       setError(err);
     }

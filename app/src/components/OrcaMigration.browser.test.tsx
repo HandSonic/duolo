@@ -107,6 +107,28 @@ it("has something to move only for what isn't here yet", async () => {
   expect(button("Move over").disabled).toBe(false);
 });
 
+it("keeps Esc while it is moving over", async () => {
+  // As the settings do behind it: Esc is theirs unless the focus is in a dialog above.
+  const behind = vi.fn();
+  const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.activeElement?.closest(".dialog")) behind(); };
+  window.addEventListener("keydown", key, true);
+  let finish = (_: unknown) => {};
+  const { onClose } = await render(scan({ projects: [project("shop")] }), new Promise((resolve) => { finish = resolve; }));
+  button("Move over").focus();
+  await click(button("Move over"));
+  // A disabled button loses the focus with the next frame.
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  act(() => {
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(document.activeElement!.closest(".dialog")).not.toBeNull();
+  expect(behind).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  finish({ projects: 1, tasks: 0, failed: [] });
+  await vi.waitFor(() => expect(button("Done")).toBeTruthy());
+  window.removeEventListener("keydown", key, true);
+});
+
 it("says what could not be moved", async () => {
   await render(
     scan({ projects: [project("shop"), project("docs")] }),

@@ -744,7 +744,11 @@ export function RecentConversation({ task, agent, count }: { task: Task; agent: 
       alive = false;
     };
   }, [task.id, agent]);
-  const entries = useMemo(() => fold(turns.length ? turns : items, kindOf).slice(-count), [turns, items, kindOf, count]);
+  const entries = useMemo(() => {
+    // A task's record is of all its agents.
+    const own = turns.length ? turns : items.filter((item) => item.agent === agent);
+    return fold(own, kindOf).slice(-count);
+  }, [turns, items, agent, kindOf, count]);
   return entries.map((entry) => <ChatEntry key={entry.seq} entry={entry} open={null} bot={false} onToggle={nothing} />);
 }
 

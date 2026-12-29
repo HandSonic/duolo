@@ -64,6 +64,14 @@ it("reads the agent's own records when Duolo's lack what was said in the termina
   expect(overlay()!.textContent, "one or the other").not.toContain("Fixed in tax.ts");
 }, 10_000);
 
+it("shows only that agent's part of the task", async () => {
+  const other = { ...said(3, "agent", "Looks good to me"), agent: 1 } as TaskEvent;
+  vi.spyOn(api, "taskEvents").mockResolvedValue([said(1, "user", "Fix the tax"), said(2, "agent", "Fixed in tax.ts"), other]);
+  root.render(<AgentTerminal task={task} agent={agent} onError={vi.fn()} />);
+  await vi.waitFor(() => expect(overlay()?.textContent).toContain("Fixed in tax.ts"), { timeout: 4000 });
+  expect(overlay()!.textContent).not.toContain("Looks good to me");
+}, 10_000);
+
 it("says that a slow agent is downloading, and lets the user see the terminal", async () => {
   vi.spyOn(api, "firstStartPending").mockResolvedValue(true);
   const now = Date.now();

@@ -50,6 +50,20 @@ pub(super) fn project_root(folder: &Path) -> PathBuf {
     repo.filter(|repo| !too_broad(repo)).unwrap_or_else(|| folder.to_path_buf())
 }
 
+/// The repository a task in `folder` changes: the one it is a worktree of, or its own. One too broad for a project isn't
+/// named, as agents are told to trust the repository named: the worktree is then on its own. Runs git.
+pub(super) fn repo_changed(folder: &Path) -> Option<PathBuf> {
+    repo_unless(folder, too_broad)
+}
+
+fn repo_unless(folder: &Path, too_broad: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    match duolo_git::main_checkout(folder) {
+        Some(main) if !too_broad(&main) => Some(main),
+        Some(_) => Some(folder.to_path_buf()),
+        None => duolo_git::is_repo_root(folder).then(|| folder.to_path_buf()),
+    }
+}
+
 /// A worktree of one of a project's repositories. Its folder may have been deleted.
 #[derive(Clone)]
 pub(super) struct Tree {
@@ -343,5 +357,15 @@ mod tests {
         let home = duolo_core::process::home_dir();
         assert!(too_broad(&home) && check_not_broad(&home).is_err());
         assert!(!too_broad(&home.join("notes")));
+
+        // Nor is it named as what a task in a worktree of it changes: agents would be told to trust all of it.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (dotfiles, tree) = (root.join("home"), root.join("trees/dot"));
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        duolo_git::init_repo(&dotfiles).unwrap();
+        duolo_git::add_worktree(&dotfiles, &tree, "dot", &duolo_git::current_branch(&dotfiles).unwrap()).unwrap();
+        assert_eq!(repo_unless(&tree, |_| false), Some(dotfiles.clone()));
+        assert_eq!(repo_unless(&tree, |repo| same_folder(repo, &dotfiles)), Some(tree));
     }
 }

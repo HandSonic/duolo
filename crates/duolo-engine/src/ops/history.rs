@@ -278,8 +278,7 @@ pub(super) fn import_session_as(
     let row = plugin.history(folder, &home, remove, Some(id))?.pop().ok_or(UserError::SessionUnavailable)?;
     let new_root = belongs::project_root(folder);
     // The repository it changes, for the task to name when that isn't the project itself.
-    let main = duolo_git::main_checkout(folder);
-    let repo = main.or_else(|| duolo_git::is_repo_root(folder).then(|| folder.to_path_buf()));
+    let repo = belongs::repo_changed(folder);
 
     let mut engine = lock(engine);
     if let Some(task) = owner(engine.state(), folder, kind, id) {
