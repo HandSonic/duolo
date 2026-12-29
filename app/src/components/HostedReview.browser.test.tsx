@@ -29,6 +29,59 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("keeps the reviewer input focused and usable while suggestions load", async () => {
+  let finish!: (value: HostedResult) => void;
+  const action = vi.spyOn(api, "hostedReview").mockImplementation((_task, _repo, _pr, what) =>
+    what.kind === "people" ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(result([])));
+  await act(async () => render(pr));
+  const field = dialog().querySelector<HTMLInputElement>("input[list]")!;
+  field.closest("details")!.open = true;
+  await act(async () => field.focus());
+  expect(action).toHaveBeenLastCalledWith(3, "", pr, { kind: "people" });
+  expect(field.matches(":disabled")).toBe(false);
+  expect(document.activeElement).toBe(field);
+  await act(async () => { field.blur(); field.focus(); });
+  expect(action.mock.calls.filter((c) => c[3].kind === "people")).toHaveLength(1);
+  await act(async () => finish({ ...result([]), people: [{ login: "alice", name: "A" }] }));
+  expect(field.list?.options[0].value).toBe("alice");
+});
+
+it("retries failed reviewer suggestions on refocus without hiding other errors", async () => {
+  const action = vi.spyOn(api, "hostedReview").mockResolvedValue(result([]));
+  await act(async () => render(pr));
+  const field = dialog().querySelector<HTMLInputElement>("input[list]")!;
+  field.closest("details")!.open = true;
+  action.mockRejectedValueOnce("Suggestion lookup failed");
+  await act(async () => field.focus());
+  expect(dialog().textContent).toContain("Suggestion lookup failed");
+  action.mockRejectedValueOnce("Save failed");
+  await act(async () => button("Save").click());
+  expect(dialog().textContent).toContain("Save failed");
+  await act(async () => { field.blur(); field.focus(); });
+  expect(dialog().textContent).not.toContain("Suggestion lookup failed");
+  expect(dialog().textContent).toContain("Save failed");
+  expect(action.mock.calls.filter((c) => c[3].kind === "people")).toHaveLength(2);
+});
+
+it("does not add an unfinished reviewer when Enter confirms input method composition", async () => {
+  vi.spyOn(api, "hostedReview").mockResolvedValue(result([]));
+  await act(async () => render(pr));
+  const field = dialog().querySelector<HTMLInputElement>("input[list]")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "alice");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const enter = (isComposing: boolean) => act(() => {
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing, bubbles: true }));
+  });
+  enter(true);
+  expect(field.isConnected).toBe(true);
+  expect(field.value).toBe("alice");
+  expect(dialog().textContent).not.toContain("+@alice");
+  enter(false);
+  expect(dialog().textContent).toContain("+@alice");
+});
+
 const render = (shown: Pr) => root.render(
   <HostedReview task={3} repo="" pr={shown} comments={[]} posted={vi.fn()} onDone={vi.fn()} refresh={vi.fn()} />,
 );
