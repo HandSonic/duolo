@@ -33,7 +33,10 @@ export function BotPanel({ bot, botTask, chat, tab, onError }: Props) {
   const t = useT();
   const pending = pendingItems(bot.plans, bot.tasks, bot.ask);
   const say = useCallback(
-    (text: string) => void api.execute({ type: "send_message", task: botTask, text }).catch(onError),
+    (text: string) =>
+      void api
+        .execute({ type: "send_message", task: botTask, text })
+        .then((r) => !r.ok && onError({ code: r.error ?? "internal" }), onError),
     [botTask, onError],
   );
   const prefill = (text: string) => (chat ? askBot(text) : say(text));
