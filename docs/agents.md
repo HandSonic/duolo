@@ -496,6 +496,8 @@ Agent 报告额度用完（`[account].limit_errors`），设置里又开着自�
 换号的结果记一条 `account_switched { agent, from, to, fresh, resumed }`（账号用匿名编号 `account_token`）：桌面任务顶部、
 手机对话里都说一句"已换到 X 接着做"。重新启动失败时 5 秒后再试一次（`Engine::retry_restarts`），还不行就记
 `resumed: false`，任务算"等你处理"（等待项 `restart-<事件>`，推送原因 `crashed`），桌面上有「重试」。
+等着重试或已经失败时，不管谁启动这个 Agent 都算这次换号的重试（`Engine::start_after_switching`）：任务开着时，窗口看到
+Agent 没在运行会自己启动它，不能当成用户另起了一次，否则重试和提示都会丢。
 
 **All of them ran out** (switching is off, or every account ran out within the hour): the engine records
 `no_account_left { agent, resets_at }` and the task waits for the user (pending item `quota-<event>`, push reason `quota`, not

@@ -240,9 +240,9 @@ impl Limits {
         self.phases.remove(&key)
     }
 
-    /// Its start failed: what the user can still act on, or usage coming back can, is as it was before.
+    /// Its start failed: what it was started for is still to be done.
     pub(crate) fn start_failed(&mut self, key: AgentKey, before: Option<Phase>) {
-        if let Some(phase @ (Phase::Waiting(_) | Phase::Failed(_))) = before {
+        if let Some(phase @ (Phase::Waiting(_) | Phase::Retrying(_) | Phase::Failed(_))) = before {
             self.phases.insert(key, phase);
         }
     }
@@ -481,23 +481,42 @@ impl Engine {
             _ => None,
         };
         let due: Vec<(AgentKey, Retry)> = self.accounts.limits.phases.iter().filter_map(due).collect();
-        for (key, Retry { from, went, to, .. }) in due {
+        for (key, retry) in due {
             self.accounts.limits.end(key);
             if self.state.task(key.task).and_then(|t| t.agent(key.agent)).is_none() {
                 continue;
             }
-            let Some(to) = self.account_to_retry(key, &to) else {
-                self.switched(key, &from, &to, went, false);
-                continue;
-            };
-            let went = if went == Went::Fresh { went } else { Went::leaving(self.leaves_for(key, &to)) };
-            let resumed = self.spawn_as(key, false, Some(&to)).is_ok();
-            // A new session is told what to do by its handoff; the same one is told to go on.
-            if resumed && went == Went::On {
-                self.queue_message(key, continue_message(&from, &to.id(), true));
+            if self.go_on_again(key, &retry).is_err() {
+                let to = self.account_to_retry(key, &retry.to).map_or(retry.to, |a| a.id());
+                self.switched(key, &retry.from, &to, retry.went, false);
             }
-            self.switched(key, &from, &to.id(), went, resumed);
         }
+    }
+
+    /// Starts an agent that couldn't start after switching accounts. Whoever starts it means that: the window starts
+    /// the agent of the task on screen by itself. None when nothing of the kind is left to do.
+    pub(crate) fn start_after_switching(&mut self, key: AgentKey) -> Option<Result<()>> {
+        match self.accounts.limits.phases.get(&key)? {
+            Phase::Retrying(retry) => {
+                let retry = retry.clone();
+                Some(self.go_on_again(key, &retry))
+            }
+            Phase::Failed(_) => Some(self.restart_now(key)),
+            Phase::Checking(_) | Phase::Waiting(_) => None,
+        }
+    }
+
+    /// Tries a start after switching accounts again, and says in the task that it went on.
+    fn go_on_again(&mut self, key: AgentKey, retry: &Retry) -> Result<()> {
+        let to = self.account_to_retry(key, &retry.to).ok_or(UserError::AgentNotRunning)?;
+        let went = if retry.went == Went::Fresh { Went::Fresh } else { Went::leaving(self.leaves_for(key, &to)) };
+        self.spawn_as(key, false, Some(&to))?;
+        // A new session is told what to do by its handoff; the same one is told to go on.
+        if went == Went::On {
+            self.queue_message(key, continue_message(&retry.from, &to.id(), true));
+        }
+        self.switched(key, &retry.from, &to.id(), went, true);
+        Ok(())
     }
 
     /// The account a failed start is tried again with: the one chosen for the task by now, else `to`, the one it was
@@ -790,7 +809,7 @@ mod tests {
         assert!(!limits.is_out(&kind, "a"));
     }
 
-    /// Whatever failed about a start, the agent is in one phase only, and one the user can act on isn't lost.
+    /// Whatever failed about a start, the agent is in one phase only, and what is still to be done isn't lost.
     #[test]
     fn a_failed_start_keeps_only_what_can_still_go_on() {
         let (key, mut limits) = (AgentKey { task: TaskId(1), agent: 0 }, Limits::default());
@@ -802,6 +821,6 @@ mod tests {
         let retry = Retry { at: Instant::now(), from: String::new(), went: Went::On, to: String::new() };
         limits.end(key);
         limits.start_failed(key, Some(Phase::Retrying(retry)));
-        assert!(limits.phases.is_empty(), "the user's own start failed: not tried again behind their back");
+        assert!(limits.busy(key), "the window started it: still to be tried again");
     }
 }

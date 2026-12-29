@@ -2695,7 +2695,7 @@ impl Engine {
             return Ok(());
         }
         self.note_turn(key);
-        self.spawn(key, false)
+        self.start_after_switching(key).unwrap_or_else(|| self.spawn(key, false))
     }
 
     /// The programs starting `key` runs, to be found before the engine's lock is taken for it (`ops::start_agent`):

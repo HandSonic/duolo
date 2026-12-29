@@ -1641,7 +1641,8 @@ fn account_note(
     digest: &duolo_engine::Digest,
 ) -> Option<AccountNoteView> {
     let kind_of = |agent: u32| task.agent(agent).map(|a| a.kind.clone());
-    // The folder of the account a token names (tokens are what events keep).
+    // The folder of the account a token names (tokens are what events keep). One removed since stays its token: empty
+    // is the default account.
     let folder = |engine: &Engine, kind: &duolo_core::AgentKind, token: &str| {
         engine
             .accounts_of(kind)
@@ -1649,7 +1650,7 @@ fn account_note(
             .into_iter()
             .map(|a| a.id())
             .find(|id| duolo_engine::account_token(id) == token)
-            .unwrap_or_default()
+            .unwrap_or_else(|| token.to_string())
     };
     if let Some(wait) = engine.quota_wait(task.id) {
         let until = wait.until.map(|s| s * 1000);
@@ -2391,6 +2392,32 @@ mod tests {
         assert_eq!(view.state, TaskState::NeedsYou);
         assert_eq!(view.agents[0].logins[0].id, "pi_terminal_login");
         engine.shutdown();
+    }
+
+    /// Went on with the default account after one that was removed since: a switch, not usage that is back.
+    #[test]
+    fn a_switch_from_a_removed_account_is_still_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = duolo_core::Paths::at(dir.path().join("home"));
+        let folder = dir.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let mut engine = Engine::open(paths.clone()).unwrap();
+        let project = engine.add_project(&folder).unwrap();
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let agent = engine.state().task(task).unwrap().agent_with_role(AgentRole::Writer).unwrap().id;
+        drop(engine);
+        let line = serde_json::json!({
+            "task": task.0, "seq": 9, "at": 1, "type": "account_switched",
+            "agent": agent, "from": "ab12cd34ef56ab78", "to": "", "resumed": true,
+        });
+        let log = paths.root().join("events").join(format!("{}.jsonl", task.0));
+        let before = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(&log, format!("{before}{line}\n")).unwrap();
+        let mut engine = Engine::open(paths).unwrap();
+        let tasks = snapshot(&mut engine, false).projects.into_iter().flat_map(|p| p.tasks);
+        let note = tasks.filter_map(|t| t.account_note).next();
+        let Some(AccountNoteView::Switched { from, to, .. }) = note else { panic!("{note:?}") };
+        assert_eq!((from.as_str(), to.as_str()), ("ab12cd34ef56ab78", ""));
     }
 
     #[test]

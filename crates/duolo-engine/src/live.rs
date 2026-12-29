@@ -6459,6 +6459,47 @@ mod tests {
         assert!(engine.restart_failed(key.task).is_some(), "left to the user");
     }
 
+    /// The window starts the agent of the task on screen as soon as it isn't running, also right after switching
+    /// accounts failed: that start is the switch tried again. One that fails is still tried once more, then said; one
+    /// that works is told to go on.
+    #[cfg(unix)]
+    #[test]
+    fn the_window_starting_an_agent_goes_on_with_the_switch() {
+        for after_it_was_said in [false, true] {
+            let (dir, mut engine, key, _, b) = waiting_account();
+            engine.user_took_over(key);
+            engine.set_auto_switch_account(true).unwrap();
+            let path = dir.path().join("home/config.toml");
+            let config = std::fs::read_to_string(&path).unwrap();
+            let runs = |engine: &mut Engine, program: &str| {
+                std::fs::write(&path, config.replace("\"sh\"", program)).unwrap();
+                let config = duolo_core::Config::load(&path).unwrap();
+                engine.agents = duolo_agent::Registry::load(&config, dir.path()).0;
+            };
+            // Its command is gone for a moment.
+            runs(&mut engine, "\"/no-such-folder/sh\"");
+            assert!(engine.agent_failed(key, "rate_limit", ""));
+            assert!(!engine.is_running(key));
+            engine.start_agent(key).unwrap_err();
+            assert!(engine.restart_failed(key.task).is_none(), "still to be tried once more");
+            if after_it_was_said {
+                engine.retry_soon(key, "", &b);
+                engine.retry_restarts();
+                assert!(engine.restart_failed(key.task).is_some(), "said in the task");
+                engine.start_agent(key).unwrap_err();
+                assert!(engine.restart_failed(key.task).is_some(), "the user can still try again");
+            }
+            runs(&mut engine, "\"sh\"");
+            engine.start_agent(key).unwrap();
+            assert_eq!(engine.started_account(key).unwrap(), b.id());
+            assert!(engine.restart_failed(key.task).is_none());
+            let said = |e: &TaskEvent| matches!(e.kind, EventKind::AccountSwitched { resumed: true, .. });
+            assert!(engine.events_since(key.task, 0).unwrap().iter().any(said));
+            let told = duolo_core::t("account.continue");
+            assert_eq!(engine.live.pending[&key].iter().filter(|m| m.text.contains(&told)).count(), 1);
+        }
+    }
+
     /// A subagent's session goes on again: the main one that ran out still waits.
     #[cfg(unix)]
     #[test]
