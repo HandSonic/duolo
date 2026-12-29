@@ -27,6 +27,20 @@ npm = "@github/copilot"
 [account]
 login_args = ["login"]
 usage = "copilot"
+# Several accounts, a COPILOT_HOME each: its config.json says who is signed in, and the token is in the system's
+# credential store under that name (`copilot login --help`, `copilot help config`). Signed out it borrows the GitHub
+# CLI's sign-in (seen on 1.0.121), so the default account may work without one.
+home_env = "COPILOT_HOME"
+home = "~/.copilot"
+login_file = { file = "config.json", key = "lastLoggedInUser", name = "/lastLoggedInUser/login" }
+# Who is signed in, the token too where there is no credential store (its /logout's help); besides that only what was
+# shown already and the trusted folders. The token in the credential store is by user name: the default account may be
+# signed in as the same one, so it stays until the user signs out in Copilot itself.
+sign_in = ["config.json"]
+share = [
+  "session-state/", "session-store.db", "settings.json", "mcp-config.json", "copilot-instructions.md", "instructions",
+  "agents", "skills", "hooks", "command-history-state.json",
+]
 
 [start]
 # Over ACP it read this from a working directory outside a git repository and followed it (checked on 1.0.121).

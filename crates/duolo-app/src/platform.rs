@@ -273,6 +273,19 @@ fn launch_viewer(path: &Path) -> bool {
     result as usize > 32
 }
 
+/// Shows `text` in the system's message box and waits until it is closed. Needs no window and no WebView.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn alert(title: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().filter(|unit| *unit != 0).chain([0]).collect() };
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: Both strings are NUL-terminated and live through the call; no owner window is given.
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND)
+    };
+}
+
 #[cfg(not(windows))]
 fn launch_viewer(path: &Path) -> bool {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
@@ -654,6 +667,7 @@ pub fn migrate_bundle_id(new_id: &str) {
         if old.is_dir() && !new.exists() {
             if let Err(err) = copy_dir(&old, &new) {
                 eprintln!("cannot copy {} to {}: {err}", old.display(), new.display());
+                duolo_core::errors::failed("storage.copy", &err.into());
             }
         }
     }
@@ -1208,6 +1222,7 @@ pub fn follow_moved_app(id: &str, paths: &duolo_core::Paths) {
         std::env::current_exe().map_err(Into::into).and_then(|exe| duolo_core::storage::follow_install(paths, &exe));
     if let Err(err) = followed {
         eprintln!("cannot choose where new tasks go: {err:#}");
+        duolo_core::errors::failed("storage.follow", &err);
     }
 }
 

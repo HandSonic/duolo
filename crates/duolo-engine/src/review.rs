@@ -36,7 +36,7 @@ const PROGRESS_LINES: usize = 40;
 const PROGRESS_CHARS: usize = 240;
 
 /// A review that didn't come to a conclusion: why, as the reviewer said it, and the error it reported (one of its
-/// plugin's `account.limit_errors` when the account ran out).
+/// plugin's `account.limit_errors` when the account ran out, of its `sign_in_errors` when it was signed out).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failed {
     pub(crate) text: String,
@@ -135,14 +135,10 @@ impl Reviewer {
     }
 }
 
-/// Stands in a review's prompt for the commit the task forked from its base at: telling it runs git, which the review
-/// does on its own thread.
-pub(crate) const FORK: &str = "{duolo:fork}";
-
-/// One way a review can run, with the prompt that goes with it.
+/// One way a review can run, with what the reviewer is told then.
 pub(crate) struct Way {
     pub(crate) reviewer: Reviewer,
-    pub(crate) prompt: String,
+    pub(crate) told: Instructions,
 }
 
 /// How a review runs. Which release reviews is only known once it is asked in the copy (a project may ask for one of
@@ -225,8 +221,8 @@ pub(crate) struct ReviewJob {
 pub(crate) struct Companion {
     pub name: String,
     pub worktree: PathBuf,
-    /// Where its branch forked from its base: its changes since are written for the reviewer.
-    pub fork: String,
+    /// Its base branch: its changes since it forked from there are written for the reviewer.
+    pub base: String,
 }
 
 /// How a multi-repo task's copy is laid out, as its folder is: a folder holding each repository's checkout by name,
@@ -239,12 +235,20 @@ pub(crate) struct Layout {
     pub companions: Vec<Companion>,
 }
 
+/// What the reviewer is told.
+pub(crate) struct Instructions {
+    /// `{commit}` in it is where the task forked from its base.
+    pub prompt: String,
+    /// Follows it as it is: the user and earlier rounds may say `{commit}` in it.
+    pub more: String,
+}
+
 impl ReviewJob {
-    /// In the background, checks `worktree` out into `copy`, runs the review command there and deletes `copy` after.
-    /// The copy gets the changes since the task forked from `base`, for the reviewer to read; [`FORK`] in the prompt
-    /// becomes that commit.
+    /// Checks `worktree` out into `copy` in the background, picks how to review there, runs that and removes `copy` once
+    /// it ends. The changes since the task forked from `base` are written into the copy for the reviewer. All git runs
+    /// in the background: this is called with the engine's lock held.
     /// `since` is the snapshot the previous round reviewed: what changed after it is written into the copy too, and
-    /// `{since}` in the prompt says whether it could be.
+    /// `{since}` in what it is told says whether it could be.
     pub(crate) fn spawn(
         ways: Ways,
         worktree: PathBuf,
@@ -293,7 +297,7 @@ impl ReviewJob {
         };
         thread::Builder::new().name("duolo-review".into()).spawn(move || {
             let (mut before, mut interactive) = (None, None);
-            let fork = crate::engine::fork_of(&worktree, &base);
+            let fork = fork_of(&worktree, &base);
             let prepared = match &layout {
                 Some(layout) => prepare_layout(&worktree, &copy, &fork, since.as_deref(), layout),
                 None => prepare(&worktree, &copy, &fork, since.as_deref()),
@@ -307,8 +311,8 @@ impl ReviewJob {
                     Ok((ways.pick(&copy)?, known))
                 });
             let outcome = match prepared {
-                Ok((Way { reviewer, prompt }, known)) => {
-                    let prompt = prompt.replace(FORK, &fork);
+                Ok((Way { reviewer, told }, known)) => {
+                    let prompt = told.prompt.replace("{commit}", &fork) + &told.more;
                     let prompt = prompt.replace("{since}", if known { SINCE_IN_FILE } else { SINCE_UNKNOWN });
                     let _ = may_write.set(reviewer.may_write());
                     before = reviewer.may_write().then(|| files_in(&copy));
@@ -410,6 +414,11 @@ impl Drop for ReviewJob {
     }
 }
 
+/// The commit where the branch in `worktree` forked from `base`; the name of `base` when that can't be told.
+pub(crate) fn fork_of(worktree: &Path, base: &str) -> String {
+    duolo_git::fork_point(worktree, base).unwrap_or_else(|_| base.to_string())
+}
+
 /// 把任务现在的样子检出到副本，写好给审阅者看的改动: the snapshot commit, and whether what changed since `since` (the
 /// previous round's snapshot) could be written too.
 fn prepare(worktree: &Path, copy: &Path, fork: &str, since: Option<&str>) -> Result<(String, bool)> {
@@ -447,7 +456,7 @@ fn prepare_layout(
     let mut report = format!("# Repository `{}` (the main one)\n\n{main_report}", layout.main);
     for c in &layout.companions {
         let snapshot = duolo_git::snapshot(&c.worktree, &copy.join(&c.name))?;
-        let changes = duolo_git::changes_report(&c.worktree, &c.fork, &snapshot)?;
+        let changes = duolo_git::changes_report(&c.worktree, &fork_of(&c.worktree, &c.base), &snapshot)?;
         report.push_str(&format!("\n\n# Repository `{}`\n\n{changes}", c.name));
     }
     std::fs::write(copy.join(REVIEW_FILE), report)?;
@@ -913,7 +922,7 @@ mod tests {
             Ways {
                 way: Way {
                     reviewer: Reviewer::Command { command: Box::new(command), stream: None, may_write: false },
-                    prompt: "Review changes".into(),
+                    told: Instructions { prompt: "Review changes".into(), more: String::new() },
                 },
                 older: None,
                 plugin: None,

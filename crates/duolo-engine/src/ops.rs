@@ -63,6 +63,7 @@ fn decide_finding(
             // Not handed back: the finding is as the user saw it, to try again.
             if let Err(undo) = engine.put_finding(task, before) {
                 eprintln!("cannot undo the decision on finding {item} of task {task}: {undo:#}");
+                duolo_core::errors::failed("review.undo", &undo);
             }
             return Err(err);
         }
@@ -345,6 +346,7 @@ pub(crate) fn take_back(repo: &std::path::Path, worktree: &std::path::Path, bran
     });
     if let Err(err) = removed {
         eprintln!("kept {} (branch {branch}) of a task that wasn't added: {err:#}", worktree.display());
+        duolo_core::errors::failed("worktree.remove", &err);
     }
 }
 
@@ -952,7 +954,16 @@ pub fn clone_name(url: &str, name: Option<&str>) -> Result<String> {
     }
 }
 
+/// The command's name on the wire (`create_task`), for the records of errors.
+fn type_of(command: &Command) -> String {
+    // `{"type":"create_task",…`: writing stops where the space ends, however long the prompt after it is.
+    let mut head = [0; 64];
+    let _ = serde_json::to_writer(&mut head[..], command);
+    String::from_utf8_lossy(&head).split('"').nth(3).unwrap_or("unknown").to_string()
+}
+
 pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Command) -> CommandResult {
+    let name = format!("execute.{}", type_of(&command));
     // A pull request's address, for the result.
     let mut url = None;
     let result = match command {
@@ -1185,6 +1196,11 @@ pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Comma
         Ok(task) => CommandResult { ok: true, task, error: None, url, ..Default::default() },
         Err(err) => {
             let user = err.chain().find_map(|e| e.downcast_ref::<UserError>());
+            if user.is_none() {
+                // The answer says only `internal`: what it was is known here alone.
+                eprintln!("{name}: {err:#}");
+            }
+            duolo_core::errors::failed(&name, &err);
             let code = user.map_or("internal", UserError::code);
             let params =
                 user.map(|e| e.params().into_iter().map(|(k, v)| (k.to_string(), v)).collect()).unwrap_or_default();
@@ -1312,20 +1328,6 @@ pub fn set_bot_agent(engine: &Mutex<Engine>, kind: AgentKind) -> Result<()> {
     lock(engine).set_bot_agent(kind)
 }
 
-/// [`Engine::limit_reset`], what waits for that account got ready first: it goes on now.
-pub fn limit_reset(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) {
-    // Bound first: the lock is let go here.
-    let waits = lock(engine).quota_waits();
-    waits.iter().filter(|w| w.kind == *kind).for_each(|w| make_ready(engine, w.key, true));
-    lock(engine).limit_reset(kind, id);
-}
-
-/// [`Engine::end_quota_wait`], the agent got ready first: hours may have passed since it was started.
-pub fn end_quota_wait(engine: &Mutex<Engine>, wait: &crate::QuotaWait, account: Option<crate::Account>) {
-    make_ready(engine, wait.key, true);
-    lock(engine).end_quota_wait(wait.key, wait.seq, account);
-}
-
 /// Gets the task's writer ready before the lock is taken to send it something, which starts it when it doesn't run.
 pub(crate) fn get_writer_ready(engine: &Mutex<Engine>, task: TaskId) {
     // Bound first: the lock is let go here.
@@ -1343,6 +1345,86 @@ pub fn find_writer(engine: &Mutex<Engine>, task: TaskId) {
     if let Ok(key) = key {
         make_ready(engine, key, true);
     }
+}
+
+/// Removes an account. The folder of one added in Duolo is moved away without its sign-in; a sign-in from elsewhere
+/// only leaves the list and can be brought back.
+pub fn remove_account(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) -> Result<()> {
+    let own = lock(engine).own_folder(kind, id)?;
+    match own {
+        Some(folder) => {
+            folder.put_away()?;
+            lock(engine).forget_account(kind, id)?;
+        }
+        None => change_accounts(engine, kind, |engine, accounts| engine.hide_account(kind, id, accounts))?,
+    }
+    change_accounts(engine, kind, |engine, accounts| engine.choose_instead(kind, id, accounts))
+}
+
+/// Gets `key` ready before what was read of its account's usage has it started again
+/// ([`Engine::limit_checked`], [`Engine::quota_checked`]).
+pub fn find_to_restart(engine: &Mutex<Engine>, key: AgentKey) {
+    make_ready(engine, key, true);
+}
+
+/// One of the account's usage-limit resets was spent, or its usage is back: switching no longer skips it, and what waits
+/// for it goes on with it now. Except what the user already woke with another account ([`crate::QuotaWait::chose`]): it
+/// goes on with that one at the next check.
+pub fn limit_reset(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) {
+    let waiting = {
+        let mut engine = lock(engine);
+        engine.account_back(kind, id);
+        engine.waiting_agents(kind)
+    };
+    for key in waiting {
+        // Again when something it depends on changed meanwhile, until it no longer waits, or not for this account.
+        loop {
+            let Some(check) = lock(engine).wait_check(key) else { break };
+            let Some(account) = check.waits_for(id) else { break };
+            find_to_restart(engine, key);
+            if lock(engine).quota_checked(&check, &[], crate::WaitStep::GoOn(account)) {
+                break;
+            }
+        }
+    }
+}
+
+/// Changes what the user set for the accounts of `kind`, which `change` gets as listed, in their order: the folders are
+/// read without the lock, again when the accounts changed meanwhile.
+pub fn change_accounts(
+    engine: &Mutex<Engine>,
+    kind: &AgentKind,
+    change: impl FnOnce(&mut Engine, &[crate::Account]) -> Result<()>,
+) -> Result<()> {
+    loop {
+        let (reader, rev) = {
+            let engine = lock(engine);
+            (engine.account_reader(kind)?, engine.accounts_rev())
+        };
+        let accounts = reader.read().accounts;
+        let mut engine = lock(engine);
+        if engine.accounts_rev() == rev {
+            return change(&mut engine, &accounts);
+        }
+    }
+}
+
+/// The running writer `key` goes on with `account`, just chosen for its kind ([`Engine::follow_chosen_account`]).
+pub fn follow_chosen_account(engine: &Mutex<Engine>, key: AgentKey, account: &str, drop_draft: bool) -> Result<()> {
+    find_writer(engine, key.task);
+    let kind = {
+        let engine = lock(engine);
+        if engine.writer_key(key.task)? != key {
+            return Err(UserError::TaskChanged.into());
+        }
+        engine.plugin_of(key)?.kind()
+    };
+    change_accounts(engine, &kind, |engine, accounts| engine.follow_chosen_account(key, account, accounts, drop_draft))
+}
+
+/// Lists the accounts of `kind` taken off the list again.
+pub fn restore_accounts(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<()> {
+    lock(engine).restore_accounts(kind)
 }
 
 /// What starting `key` needs and is slow, before the lock is taken for it.
@@ -1372,8 +1454,22 @@ fn make_startable(engine: &Mutex<Engine>, key: AgentKey, either: bool) {
     let starts = lock(engine).starts(key, either).is_some();
     let review = lock(engine).to_review(key).filter(|_| starts);
     if let Some((worktree, base)) = review {
-        let fork = crate::engine::fork_of(&worktree, &base);
+        let fork = crate::review::fork_of(&worktree, &base);
         lock(engine).reviewed_from.insert(key, fork);
+    }
+    // Which conversations its account can open depends on its version, known by now.
+    if starts {
+        place_session(engine, key);
+    }
+}
+
+/// Notes which account the session of `key` is in, when that isn't known: a task from before Duolo noted it. Whether a
+/// start can go on with it depends on that.
+fn place_session(engine: &Mutex<Engine>, key: AgentKey) {
+    let Some(session) = lock(engine).unplaced_session(key) else { return };
+    let Some(account) = session.find() else { return };
+    if let Err(err) = lock(engine).place_session(key, &session.id, &account) {
+        eprintln!("cannot note the account of a session: {err:#}");
     }
 }
 
@@ -1464,6 +1560,16 @@ mod tests {
     }
 
     #[test]
+    fn a_command_is_named_as_on_the_wire_however_long_it_is() {
+        let long = format!("\"quoted\" {}", "x".repeat(10_000));
+        let send = serde_json::json!({ "type": "send_message", "task": 1, "text": long });
+        assert_eq!(type_of(&serde_json::from_value(send).unwrap()), "send_message");
+        assert_eq!(type_of(&Command::OpenBot), "open_bot");
+        let longest = serde_json::json!({ "type": "set_auto_switch_account", "on": true });
+        assert_eq!(type_of(&serde_json::from_value(longest).unwrap()), "set_auto_switch_account");
+    }
+
+    #[test]
     fn adding_a_clone_runs_nothing_slow_under_the_lock() {
         let dir = tempfile::tempdir().unwrap();
         let (api, web) = (dir.path().join("api"), dir.path().join("web"));
@@ -1484,13 +1590,18 @@ mod tests {
         let agent = home.join("agents/idle");
         std::fs::create_dir_all(&agent).unwrap();
         // Found through the PATH, by its name.
-        let manifest = "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = \"cat\"\n[start]\nprompt = \"paste\"\n";
-        std::fs::write(agent.join("agent.toml"), manifest).unwrap();
+        let manifest = format!(
+            "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = \"cat\"\n[start]\nprompt = \"paste\"\nresume_args = [\"-u\"]\n\
+             [account]\nhome_env = \"IDLE_HOME\"\nhome = {:?}\n",
+            dir.path().join("idle-home").display().to_string()
+        );
+        std::fs::write(agent.join("agent.toml"), &manifest).unwrap();
         let other = home.join("agents/other");
         std::fs::create_dir_all(&other).unwrap();
         // How it is started depends on its version.
-        let versioned = "review_env = { READ_ONLY = \"1\" }\n[permissions.since]\nauto = \"1.0.0\"\n";
+        let versioned = "[permissions.since]\nauto = \"1.0.0\"\n";
         let manifest = manifest.replace("idle", "other").replace("Idle", "Other");
+        let manifest = manifest.replace("[account]", "review_env = { READ_ONLY = \"1\" }\n[account]");
         std::fs::write(other.join("agent.toml"), manifest + versioned).unwrap();
         let selfish = home.join("agents/selfish");
         std::fs::create_dir_all(&selfish).unwrap();
@@ -1565,6 +1676,18 @@ mod tests {
             assert!(lock(&engine).is_running(key));
         };
         assert_eq!(slow_calls_held(restart), 0, "restarting");
+        let kind = lock(&engine).writer_kind(task).unwrap();
+        let other = lock(&engine).new_account_dir(&kind).unwrap().display().to_string();
+        // Another account each time: with the one it uses there is nothing to do.
+        let mut next = [other.as_str(), ""].into_iter().cycle();
+        let follow = || {
+            let account = next.next().unwrap();
+            lock(&engine).choose_account(&kind, account).unwrap();
+            follow_chosen_account(&engine, key, account, false).unwrap();
+            assert_eq!(lock(&engine).started_account(key).as_deref(), Some(account));
+        };
+        assert_eq!(slow_calls_held(follow), 0, "going on with the account just chosen");
+        lock(&engine).choose_account(&kind, "").unwrap();
         let to = std::cell::Cell::new("idle");
         let switch = || {
             to.set(if to.get() == "idle" { "other" } else { "idle" });
@@ -1671,8 +1794,7 @@ mod tests {
         let failed = |key: AgentKey| {
             let mut engine = lock(&engine);
             engine.stop_agent(key);
-            engine.accounts.waits.retry_later(key, "", false, None);
-            engine.ask_again(key);
+            engine.retry_soon(key, "", &crate::Account::default_account());
         };
         type Way<'a> = (&'a str, Box<dyn Fn(AgentKey) + 'a>);
         let ways: Vec<Way> = vec![
@@ -1704,7 +1826,6 @@ mod tests {
                 Box::new(|key| {
                     failed(key);
                     deliver_messages(&engine);
-                    std::thread::sleep(crate::quota_wait::RETRY_AFTER);
                     lock(&engine).retry_restarts();
                 }),
             ),
@@ -1721,6 +1842,43 @@ mod tests {
             engine.stop_agent(key);
         }
         assert_eq!(lock(&engine).agents().get(&kind).unwrap().version().as_deref(), Some("1.1.0"), "elsewhere");
+    }
+
+    /// A turn failed and the usage read for it says the account ran out: the agent goes on with the next one.
+    #[test]
+    fn switching_accounts_after_a_usage_check_runs_nothing_slow_under_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let agent = home.join("agents/idle");
+        std::fs::create_dir_all(&agent).unwrap();
+        // One for each try of `slow_calls_held`.
+        (1..=5).for_each(|n| std::fs::create_dir_all(home.join(format!("accounts/idle/{n}"))).unwrap());
+        let manifest = "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = \"cat\"\n[start]\nprompt = \"paste\"\n\
+            [account]\nlogin_args = [\"login\"]\nhome_env = \"IDLE_HOME\"\nhome = \"~/.idle\"\nusage = \"idle\"\nchecks_usage = true\n";
+        std::fs::write(agent.join("agent.toml"), manifest).unwrap();
+        let folder = dir.path().join("project");
+        repo_at(&folder);
+        let mut engine = Engine::open(Paths::at(&home)).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let project = engine.add_project(&folder).unwrap();
+        let engine = Mutex::new(engine);
+        let kind = AgentKind("idle".into());
+        let opts = TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = create_task(&engine, &project, "Export orders", &opts).unwrap();
+        let key = lock(&engine).writer_key(task).unwrap();
+        start_agent(&engine, key).unwrap();
+        let switch = || {
+            let before = lock(&engine).chosen_account_id(&kind);
+            lock(&engine).turn_failed(key, "model".into());
+            let check = lock(&engine).limit_checks().remove(0);
+            find_to_restart(&engine, key);
+            lock(&engine).limit_checked(&check, Some(None));
+            let mut engine = lock(&engine);
+            assert!(engine.is_running(key) && engine.chosen_account_id(&kind) != before);
+        };
+        assert_eq!(slow_calls_held(switch), 0);
+        let stop = lock(&engine).take_shutdown();
+        stop();
     }
 
     /// The lock is let go between the steps: tasks made at once still get branches and folders of their own, an agent

@@ -116,8 +116,9 @@ impl App {
         {
             let env = Arc::clone(&env);
             let (config, agents) = (engine.config().clone(), engine.available_agents());
+            let accounts = engine.chosen_accounts();
             thread::spawn(move || {
-                let checks = check_environment(&config, &agents);
+                let checks = check_environment(&config, &agents, &accounts.read());
                 *env.lock().unwrap_or_else(|p| p.into_inner()) = Some(checks);
             });
         }

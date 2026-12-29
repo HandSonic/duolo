@@ -438,6 +438,7 @@ impl Session {
                 }
                 Err(err) => {
                     eprintln!("the holder didn't start {program}: {err:#}");
+                    duolo_core::errors::failed("agent.hold", &err);
                     // At hand for `Session::start_here`, which is called under a lock.
                     duolo_core::process::find_before_start(&program);
                     link.give_up();
@@ -772,6 +773,12 @@ impl Session {
             Some(Reported::Working) if self.turn_over.load(Ordering::Relaxed) => Some(Reported::Done),
             _ => reported,
         }
+    }
+
+    /// Its turn is over ([`Session::reported`] says done) with commands left running in the background, which end with it.
+    pub fn commands_left(&self) -> bool {
+        let reported = self.reported.lock().unwrap_or_else(|p| p.into_inner());
+        *reported == Some(Reported::Working) && self.turn_over.load(Ordering::Relaxed)
     }
 
     /// Its hooks say the turn ended with only commands left running in the background (`true`), or that a turn
@@ -1349,9 +1356,10 @@ mod tests {
                       printf '\\033]7501;state=working\\007'; sleep 10";
         let mut session = Session::spawn(spec("sh", &["-c", script])).unwrap();
         wait_until(|| session.working_reports() == 1);
+        assert!(!session.commands_left());
         session.set_turn_over(true);
         assert_eq!(session.state(), AgentState::Idle);
-        assert!(session.is_ready_for_input());
+        assert!(session.is_ready_for_input() && session.commands_left());
         session.write(b"x").unwrap();
         wait_until(|| session.working_reports() == 2);
         assert_eq!(session.state(), AgentState::Idle, "still only the command: it says working again");
@@ -1362,6 +1370,7 @@ mod tests {
         session.write(b"x").unwrap();
         wait_until(|| *session.reported.lock().unwrap() == Some(Reported::Done));
         session.set_turn_over(true);
+        assert!(!session.commands_left(), "they ended");
         session.write(b"x").unwrap();
         wait_until(|| session.working_reports() == 3);
         assert_eq!(session.state(), AgentState::Running, "said late, it doesn't hide the next turn");

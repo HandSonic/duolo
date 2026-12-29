@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use duolo_agent::Plugin;
 use duolo_core::process::{self, OneShot};
-use duolo_core::{AgentKey, AgentKind, Settings, TaskId};
+use duolo_core::{AgentKey, AgentKind, TaskId};
 
 use crate::Engine;
 
@@ -50,10 +50,9 @@ impl Engine {
     /// None for one that can't be started: nothing of a plugin turned off runs.
     pub(crate) fn release_ask(&self, task: TaskId, kind: &AgentKind) -> Option<Ask> {
         let plugin = self.available_agent(kind).ok()?.clone();
-        let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
         let account = self.chosen_account(kind);
-        let env = plugin.start_env().into_iter().chain(settings.env_for(&kind.0)).chain(plugin.account_vars(&account));
-        let run = OneShot { env: env.collect(), ..vec![plugin.command().to_string()].into() };
+        let run = OneShot { env: plugin.start_env(), ..vec![plugin.command().to_string()].into() };
+        let run = plugin.run_as(&account, &self.user_env(kind)).command(run);
         let folder = self.state.task(task)?.folder().to_path_buf();
         Some(Ask { task, plugin, run: self.agents.clean(run), folder })
     }
@@ -84,7 +83,7 @@ impl Engine {
             })
         };
         let running = self.sessions.keys().chain(self.chats.keys()).copied();
-        running.chain(self.accounts.waits.retried()).filter(not_asked).collect()
+        running.chain(self.accounts.limits.retried()).filter(not_asked).collect()
     }
 
     /// Whether `ops::deliver_messages` has something to do.

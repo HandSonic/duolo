@@ -42,6 +42,7 @@ pub fn write_live(writer: &mut LiveWriter, paths: &Paths, snapshot: &Snapshot) {
     });
     if let Err(err) = writer.write(paths, tasks) {
         eprintln!("live: {err:#}");
+        duolo_core::errors::failed("live.write", &err);
     }
 }
 
@@ -101,6 +102,7 @@ pub fn run_due(host: &HostState) {
     duolo_engine::automation::run_due(&host.engine);
     duolo_engine::patrol::run_due(&host.engine);
     duolo_engine::wake::run_due(&host.engine);
+    crate::quota_wait::check_failures(host);
     crate::quota_wait::resume_due(host);
 }
 

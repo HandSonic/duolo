@@ -244,7 +244,7 @@ Codex 回复里的会话编号要和要接的一致，Claude Code 的接回参�
   - DeepSeek dsh：不装（要往它的 profile 里装钩子包再加补丁，也没有授权、出错事件）。
   - Antigravity：`~/.gemini/config/hooks.json` 里 Duolo 自己的一组：SessionStart（1.6.0 实测）、
     PreToolUse 只接 ask_permission 当请求授权（未实测）。agy 1.6.0 不认 `GEMINI_HOME`，钩子只从 `$HOME/.gemini` 读。
-  - Devin（并进 `~/.config/devin/config.json`，Windows 用 `%APPDATA%/devin/config.json`）、Muse（`managed_hooks_path` 指向 Duolo 自己的文件）、
+  - Devin（并进 `~/.config/devin/config.json`，Windows 用 `%APPDATA%/devin/config.json`）、Muse（`managed_hooks_path` 指向 Duolo 自己的文件，另有 StopFailure）、
     jcode（并进 `~/.jcode/config.toml`）、Amp（插件）：照 Orca 的代码和样例，没装，未实测。
   - OpenCode：插件目录放 `duolo-hooks.js`，接收主会话开始、请求授权、执行失败和 `question` 工具的事件。
     同一个默认导出提供 V1（1.18.29 起）的 `server` 和 V2 的 `setup`，已在 1.19.6 和 2.6.6 实测。
@@ -386,7 +386,7 @@ Grok 1.0.92 要注意的（实测）：
 Cursor（`cursor-agent acp`）、Droid（`droid exec --output-format acp`）、Kiro（`kiro-cli acp`）、Auggie（`auggie --acp`）、
 Qoder（`qodercli --acp`）的聊天模式按 ACP Registry 给的命令接上了，`real_chat_commands` 的 ACP 握手都通过；还没登录，没跑过真实的对话
 （要用户先登录：`cursor-agent login`、`droid` 里登录或 `FACTORY_API_KEY`、`kiro-cli login` 或 `KIRO_API_KEY`、`auggie auth login`、
-`qodercli login`）。Devin、Autohand、Muse、Mistral Vibe 的终端接不回会话，切换会丢对话，没接聊天模式，要用聊天就从 ACP Registry 加。
+`qodercli login`）。Autohand、Muse、Mistral Vibe 没接聊天模式，要用聊天就从 ACP Registry 加。Devin 3000.14 起接了聊天模式（`devin acp`）。
 
 Cursor 的 ACP 断线后不重试（终端里会重试）：把 `\n\nError: RetriableError: …` 作为单独一块文字发出，然后照样返回 `end_turn`
 （读 2026.12.23 的包核对的，没在真实断线时跑过）。协议里没有别的信号，所以只有这一处看它说的字：`[chat].connection_errors`
@@ -397,7 +397,20 @@ Cursor 的 ACP 断线后不重试（终端里会重试）：把 `\n\nError: Retr
 等的时候换了进程（切到终端）由新进程接着做，退出了就把原因记进对话；新开的会话不带这句话。
 它改了措辞就退回到只显示那行字。等它自己会重试或返回错误，就删掉这一条。
 
-Devin CLI 3000.16.16 在测试机上启动后不输出任何东西（连 `--help` 也是），原因还没查清。
+Devin CLI 3000.16.16 在测试机上启动后不输出任何东西（连 `--help` 也是），原因还没查清；3000.18.13 正常。
+它的终端没有报告出错的钩子，所以额度用完自动换账号只在聊天模式里有：消息被拒的错误里有 `[chat].limit_messages` 写的话才算
+（照 Orca 的代码，没在额度真的用完时跑过）。Muse 靠 `StopFailure` 钩子（照 Orca 的代码，没登录，未实测）。
+
+### ZCode
+
+最后验证：2026-12-28，macOS，zcode-app-cli 4.2.1-57。没有账号：装在隔离的目录里，模型用本地的模拟服务。
+
+- 实测能用：发消息、确认框（`→` 光标的编号列表）、`--mode yolo/build/edit/guarded`、`--continue`（按目录）、`--resume sess_…`。
+- 第一句话用 `--prompt=<文字>`：`-p` 后面的文字以 `-` 开头时会被当成参数。
+- 钩子在 `~/.zcode` 的设置里，默认整个关着：Duolo 并进自己的钩子时会把 `hooks.enabled` 打开。用户自己写了钩子又关着的，不动它，
+  也就没有钩子（打开会让用户关掉的那些跑起来）。
+- 新版的登录信息加密，只有它自己能读：查额度要在设置 → AI 账号里填 API Key（旧版写在 `~/.zcode/cli/config.json` 里的直接用）。
+  额度接口照 Orca，没用真实账号查过。
 
 ### TRAE CLI
 
