@@ -72,6 +72,7 @@ builtin!(
     "minimax" + logo,
     "mistral-vibe" + logo,
     "muse" + logo,
+    "zcode",
     "rovo" + logo,
     "command-code",
     "continue-cli",
@@ -482,6 +483,20 @@ mod tests {
         for (id, _, manifest, ..) in BUILTIN {
             let parsed = Manifest::parse(manifest).unwrap_or_else(|err| panic!("{id}: {err:#}"));
             assert_eq!(parsed.id, *id);
+        }
+    }
+
+    /// Removing an account keeps its folder and deletes the sign-in, which only the declaration tells.
+    #[test]
+    fn every_builtin_with_several_accounts_says_where_their_sign_in_is() {
+        for (id, _, manifest, ..) in BUILTIN {
+            let Some(account) = Manifest::parse(manifest).unwrap().account.filter(|a| a.home_env.is_some()) else {
+                continue;
+            };
+            assert!(!account.sign_in.is_empty() || !account.logout_args.is_empty(), "{id}");
+            if let Some(login) = account.login_file {
+                assert!(account.sign_in.contains(&login.file), "{id}: {} says it is signed in", login.file);
+            }
         }
     }
 

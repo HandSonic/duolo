@@ -321,13 +321,16 @@ pub enum EventKind {
     /// Agent `agent`'s account ran out and it went on with account `to`; `from` == `to` when it waited for that
     /// account's usage to come back. Accounts are named by their token (`account_token` in duolo-engine, empty for
     /// the default account), never their folder or email. `fresh`: it went on in a new session
-    /// ([`EventKind::FreshSession`] follows). `resumed`: false when it couldn't be started again.
+    /// ([`EventKind::FreshSession`] follows). `apart`: it did because the new account can't open the old one's
+    /// conversations, which nothing else says. `resumed`: false when it couldn't be started again.
     AccountSwitched {
         agent: u32,
         from: String,
         to: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        apart: bool,
         #[serde(default = "yes")]
         resumed: bool,
     },

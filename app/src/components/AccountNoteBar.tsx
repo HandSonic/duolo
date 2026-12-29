@@ -3,6 +3,7 @@ import { ArrowRightLeft, Hourglass, RotateCw, TriangleAlert, X } from "lucide-re
 
 import { useI18n } from "../i18n";
 import { api, type AgentAccount, type Task } from "../lib/api";
+import { accountLabel } from "./AccountPicker";
 import { pluginName } from "../lib/plugins";
 import { clock } from "../lib/usage";
 
@@ -52,8 +53,8 @@ export function AccountNoteBar({ task, onError }: { task: Task; onError(err: unk
   const name = (account: string) => {
     const at = accounts.findIndex((a) => a.id === account);
     const a = accounts[at];
-    if (a?.email) return a.email;
-    return account === "" ? t("account.default") : t("account.unnamed", { n: at < 0 ? "?" : at });
+    if (a) return accountLabel(t, a, at);
+    return account === "" ? t("account.default") : t("account.unnamed", { n: "?" });
   };
   const restart = () => {
     setBusy(true);
@@ -71,8 +72,9 @@ export function AccountNoteBar({ task, onError }: { task: Task; onError(err: unk
   let action: { label: string; run(): void } | null = null;
   if (note.kind === "waiting") {
     icon = <Hourglass size={14} strokeWidth={1.75} className="dim" />;
-    text =
-      note.until != null
+    text = note.choose
+      ? t("accountNote.choose", { agent: who })
+      : note.until != null
         ? t("accountNote.waitingUntil", { agent: who, time: clock(note.until / 1000, locale) })
         : t("accountNote.waiting", { agent: who });
     action = { label: t("accountNote.tryNow"), run: restart };
@@ -84,7 +86,7 @@ export function AccountNoteBar({ task, onError }: { task: Task; onError(err: unk
     // Went on with the same account after waiting: usage is back, nothing was switched.
     text = t("accountNote.lineBack");
   } else {
-    text = t("accountNote.switched", { agent: who, from: name(note.from), to: name(note.to) });
+    text = t(note.apart ? "accountNote.switchedApart" : "accountNote.switched", { agent: who, from: name(note.from), to: name(note.to) });
   }
 
   return (

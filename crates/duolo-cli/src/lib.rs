@@ -27,7 +27,7 @@ use duolo_core::text::{format_elapsed, now_secs};
 use duolo_core::{
     i18n, t, tf, AgentKind, AutomationId, Paths, ProjectId, RunOutcome, RunStatus, Settings, TaskId, UserError,
 };
-use duolo_engine::{check_environment, Engine, TaskOptions};
+use duolo_engine::{check_environment, Account, Engine, TaskOptions};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -725,26 +725,29 @@ fn localize_chrome(mut cmd: clap::Command) -> clap::Command {
     cmd
 }
 
-/// The account `--account` names among the writer's (`agent`, the default writer when None): `default`, its number
-/// as Settings → AI accounts shows it ("Account 2" is 2), or its email (each account's sign-in is read: a few seconds).
+/// The account `--account` names among the writer's (`agent`, the default writer when None): `default` (the one new
+/// tasks use), its number as Settings → AI accounts shows it ("Account 2" is 2), the name the user gave it, or its
+/// email (each account's sign-in is read: a few seconds). In that order: a name may be a number too.
 fn account_named(engine: &Engine, agent: Option<&AgentKind>, given: &str) -> Result<String> {
     let kind = agent.cloned().unwrap_or_else(|| engine.default_writer());
-    let accounts = engine.accounts_of(&kind)?;
+    let list = engine.account_reader(&kind)?.read();
+    let accounts = &list.accounts;
     let given = given.trim();
-    let found = if given.eq_ignore_ascii_case("default") {
-        accounts.first().map(duolo_engine::Account::id)
-    } else if let Ok(n) = given.parse::<usize>() {
-        accounts.get(n).map(duolo_engine::Account::id)
-    } else {
-        accounts
-            .iter()
-            .find(|a| {
-                let email = duolo_engine::account_status(engine.agents(), &kind, a).email;
-                email.is_some_and(|e| e.eq_ignore_ascii_case(given))
-            })
-            .map(duolo_engine::Account::id)
+    if given.eq_ignore_ascii_case("default") {
+        return Ok(list.chosen(engine.chosen_account_id(&kind)));
+    }
+    let numbered = |a: &&Account| given.parse() == Ok(list.number(&a.id()));
+    let named = |a: &&Account| {
+        let name = engine.account_note(&kind, &a.id()).name;
+        !name.is_empty() && name.to_lowercase() == given.to_lowercase()
     };
-    Ok(found.ok_or(UserError::AccountNotFound)?)
+    let signed_in = |a: &&Account| {
+        let email = duolo_engine::account_status(engine.agents(), &kind, a, &list.set).email;
+        email.is_some_and(|e| e.eq_ignore_ascii_case(given))
+    };
+    let found = accounts.iter().find(numbered);
+    let found = found.or_else(|| accounts.iter().find(named)).or_else(|| accounts.iter().find(signed_in));
+    Ok(found.ok_or(UserError::AccountNotFound)?.id())
 }
 
 /// The project's repositories named on the command line (`--repo`), by folder name or path, in the order given.
@@ -1758,7 +1761,7 @@ fn doctor(paths: &Paths) -> Result<()> {
     let engine = open_engine(paths.clone())?;
     let (config, agents) = (engine.config(), engine.available_agents());
     let voice = engine.voice_enabled();
-    let checks: Vec<_> = check_environment(config, &agents)
+    let checks: Vec<_> = check_environment(config, &agents, &engine.chosen_accounts().read())
         .into_iter()
         .filter(|c| voice || c.kind != duolo_engine::CheckKind::Voice)
         .collect();
@@ -1893,5 +1896,25 @@ mod tests {
                 assert_eq!(duolo_engine::repo_name(root, &picked[0]), *name);
             }
         }
+    }
+
+    /// `--account`: a number is the account's in Settings; one no account has may still be a name.
+    #[test]
+    fn an_account_may_be_named_with_a_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = duolo_engine::Engine::open(duolo_core::Paths::at(dir.path().join(".duolo"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let kind = duolo_core::AgentKind("claude".into());
+        let ids: Vec<String> = (0..2).map(|_| engine.new_account_dir(&kind).unwrap().display().to_string()).collect();
+        let list = engine.account_reader(&kind).unwrap().read();
+        let (first, second) = (list.number(&ids[0]), list.number(&ids[1]));
+        engine.rename_account(&kind, &ids[0], "2026", &list.accounts).unwrap();
+        engine.rename_account(&kind, &ids[1], &first.to_string(), &list.accounts).unwrap();
+        let named = |given: &str| super::account_named(&engine, Some(&kind), given).ok();
+        assert_eq!(named("2026"), Some(ids[0].clone()));
+        assert_eq!(named(&first.to_string()), Some(ids[0].clone()), "the number goes before a name");
+        assert_eq!(named(&second.to_string()), Some(ids[1].clone()));
+        assert_eq!(named("default"), Some(String::new()));
+        assert_eq!(named("2027"), None);
     }
 }

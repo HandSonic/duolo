@@ -5,10 +5,13 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use duolo_agent::Registry;
+use duolo_agent::{Account, Registry};
 use duolo_core::process::{self, output_within, OneShot, Prompted};
 use duolo_core::text::{is_older, version_in};
-use duolo_core::{t, tf, AgentKind, Config, UserError};
+use duolo_core::{t, tf, AgentKind, Config, UserEnv, UserError};
+
+/// The account new tasks use, by agent ([`crate::Engine::chosen_accounts`]).
+pub type ChosenAccounts = std::collections::HashMap<AgentKind, (Account, UserEnv)>;
 
 /// `--version` 最长等多久。
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -62,7 +65,7 @@ pub struct Check {
 
 /// 检查 git、每一种 Agent（默认的写代码和审阅 Agent 排在前面）、语音。
 /// 会同时调用各个命令的 `--version`，一般一秒内，最长 [`VERSION_TIMEOUT`]，界面里请在后台线程调用。
-pub fn check_environment(config: &Config, agents: &Registry) -> Vec<Check> {
+pub fn check_environment(config: &Config, agents: &Registry, accounts: &ChosenAccounts) -> Vec<Check> {
     let mut kinds: Vec<AgentKind> = vec![config.writer.clone(), config.reviewer.clone()];
     kinds.extend(agents.iter().map(|plugin| plugin.kind()));
     let mut seen = std::collections::HashSet::new();
@@ -71,7 +74,7 @@ pub fn check_environment(config: &Config, agents: &Registry) -> Vec<Check> {
     process::add_search_dirs(agents.iter().flat_map(|plugin| plugin.bin_dirs()));
     let mut checks: Vec<Check> = thread::scope(|scope| {
         let git = scope.spawn(|| command_check(CheckKind::Git, "git", "git"));
-        let found: Vec<_> = kinds.iter().map(|kind| scope.spawn(|| agent_check(agents, kind))).collect();
+        let found: Vec<_> = kinds.iter().map(|kind| scope.spawn(|| agent_check(agents, kind, accounts))).collect();
         std::iter::once(git).chain(found).filter_map(|check| check.join().ok()).collect()
     });
     checks.push(Check {
@@ -113,7 +116,17 @@ pub(crate) fn agent_usable(plugin: &duolo_agent::Plugin) -> bool {
     !is_older(&version, min)
 }
 
-fn agent_check(agents: &Registry, kind: &AgentKind) -> Check {
+/// Whether the account new tasks use is signed in (this computer's own sign-in when none is given). None when the
+/// plugin has no command that says so.
+fn signed_in_as(agents: &Registry, plugin: &duolo_agent::Plugin, account: Option<&(Account, UserEnv)>) -> Option<bool> {
+    let (account, set) = account.cloned().unwrap_or_else(|| (Account::default_account(), UserEnv::default()));
+    if plugin.uses_own_provider(&account, &set) {
+        return Some(true);
+    }
+    signed_in(OneShot { env_remove: agents.env_remove(), ..plugin.account_status_of(&account, &set)? })
+}
+
+fn agent_check(agents: &Registry, kind: &AgentKind, accounts: &ChosenAccounts) -> Check {
     match agents.get(kind) {
         Ok(plugin) => {
             let check = command_check(CheckKind::Agent, plugin.name(), plugin.command());
@@ -140,14 +153,7 @@ fn agent_check(agents: &Registry, kind: &AgentKind) -> Check {
                 minimum: too_old.unwrap_or_default().to_string(),
                 app: plugin.installed_app().unwrap_or_default().to_string(),
                 app_opens: plugin.installed_app_path().is_some(),
-                signed_in: if check.ok && plugin.uses_own_provider(&duolo_agent::Account::default_account()) {
-                    Some(true)
-                } else {
-                    plugin
-                        .account_status()
-                        .filter(|_| check.ok)
-                        .and_then(|status| signed_in(OneShot { env_remove: agents.env_remove(), ..status }))
-                },
+                signed_in: if check.ok { signed_in_as(agents, plugin, accounts.get(kind)) } else { None },
                 can_install: plugin.install_runnable().is_some(),
                 can_update: too_old.is_some() && updatable,
                 updatable,
@@ -342,7 +348,7 @@ mod tests {
             std::fs::write(agent.join("agent.toml"), text).unwrap();
             let (agents, problems) = Registry::load(&Config::default(), dir.path());
             assert!(problems.is_empty(), "{problems:?}");
-            agent_check(&agents, &AgentKind("half".into()))
+            agent_check(&agents, &AgentKind("half".into()), &ChosenAccounts::new())
         };
         let found = check("git");
         assert!(!found.ok && found.part == "git", "{found:?}");
@@ -450,7 +456,7 @@ mod tests {
         }
         let config: Config = toml::from_str(&text).unwrap();
         let (agents, _) = Registry::load(&config, dir.path());
-        let checks = check_environment(&config, &agents);
+        let checks = check_environment(&config, &agents, &ChosenAccounts::new());
         let found: Vec<_> = checks.iter().map(|c| (c.agent.as_str(), c.ok)).collect();
         // Git first, the unknown writer, the reviewer, then every other agent; voice last (it uses Duolo's
         // server by default, so it counts as set up).
