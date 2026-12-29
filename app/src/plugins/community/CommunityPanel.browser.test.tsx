@@ -206,6 +206,29 @@ it("sends a message once and shows it when ReadmeX has it", async () => {
   ]);
 });
 
+it("follows the current reply target and drops it on deletion without losing the draft", async () => {
+  const { ctx, sent, state } = plugin(person("replying"));
+  await show(ctx);
+  await settle();
+  await act(async () => buttons('.community-msg button[aria-label="Reply"]')[0].click());
+  const input = $<HTMLTextAreaElement>("textarea")!;
+  await userEvent.type(input, "Still writing");
+  expect($(".community-replying")!.textContent).toContain("Welcome");
+  state.incoming = [message(2, "", { deleted: true })];
+  await lookNow();
+  expect($(".community-replying")!.textContent).toContain("Welcome");
+  state.incoming = [message(1, "Updated greeting")];
+  await lookNow();
+  expect.soft($(".community-replying")!.textContent).toContain("Updated greeting");
+  state.incoming = [message(1, "", { deleted: true })];
+  await lookNow();
+  expect.soft($(".community-replying")).toBeNull();
+  expect(input.value).toBe("Still writing");
+  await userEvent.type(input, "{Enter}");
+  await settle();
+  expect(sent).toMatchObject([{ body: "Still writing", replyTo: null }]);
+});
+
 it("lists the AI headlines and opens one on ReadmeX", async () => {
   const { ctx, opened } = plugin(null);
   await show(ctx);
