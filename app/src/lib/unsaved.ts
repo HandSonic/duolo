@@ -55,13 +55,9 @@ function load(): [string, Unsaved][] {
 }
 
 function store(key: string, file: Unsaved): boolean {
-  let size = file.content.length;
-  for (const [other, { content }] of files) if (other !== key && !notKept.has(other)) size += content.length;
   try {
-    if (size <= MAX_KEPT) {
-      localStorage.setItem(KEY + key, JSON.stringify(file));
-      return true;
-    }
+    localStorage.setItem(KEY + key, JSON.stringify(file));
+    return true;
   } catch {
     // Storage full or off.
   }
@@ -72,12 +68,21 @@ function store(key: string, file: Unsaved): boolean {
 function flush() {
   clearTimeout(timer);
   timer = undefined;
+  if (!stale.size) return;
+  // Reserve unchanged drafts first. Pending edits use space only once actually stored,
+  // so a later draft that won't fit can't evict an earlier one in the same flush.
+  let remaining = MAX_KEPT;
+  for (const [key, file] of files) {
+    if (!stale.has(key) && !notKept.has(key)) remaining -= file.content.length;
+  }
   let differs = false;
   for (const key of stale) {
     const file = files.get(key);
     const before = notKept.has(key);
-    if (file && store(key, file)) notKept.delete(key);
-    else {
+    if (file && file.content.length <= remaining && store(key, file)) {
+      remaining -= file.content.length;
+      notKept.delete(key);
+    } else {
       // Also what was stored of it earlier: older text must not come back as the user's.
       try {
         localStorage.removeItem(KEY + key);
