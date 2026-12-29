@@ -204,11 +204,15 @@ fn compacting_empties_the_context() {
     let mut c = chat("claude-compact.txt", Spec { protocol: Protocol::Claude, ..Spec::default() });
     until(&mut c, "the session", |c, _| c.status() == Status::Idle);
     c.send("Answer only OK.");
-    until(&mut c, "the first turn", |c, u| !u.is_empty() && c.status() == Status::Idle);
+    // The turn can finish between taking updates and checking the status.
+    until(&mut c, "the first turn", |c, u| u.contains(&agent("OK")) && c.status() == Status::Idle);
     assert_eq!(c.context().unwrap().tokens, 32_618);
     c.send("/compact");
-    let all = until(&mut c, "summing up", |c, u| !u.is_empty() && c.status() == Status::Idle);
-    assert_eq!(shown(&all)[1..], [Update::Entry(Entry::Compacted)]);
+    let compacted = Update::Entry(Entry::Compacted);
+    let mut all = until(&mut c, "summing up", |c, u| u.contains(&compacted) && c.status() == Status::Idle);
+    // Include anything published between the compact boundary and the idle check.
+    all.extend(c.take_updates());
+    assert_eq!(shown(&all), [sent("/compact", None), compacted]);
     let context = c.context().unwrap();
     assert_eq!((context.tokens, context.window), (11_597, 1_000_000));
 }
@@ -1994,7 +1998,8 @@ fn pi_resumes_with_history_and_waits_through_retries() {
             ..Spec::default()
         },
     );
-    let history = until(&mut c, "the session", |c, _| c.status() == Status::Idle);
+    let refused = Update::ModelRefused("provider/missing".into());
+    let history = until(&mut c, "the session", |c, u| u.contains(&refused) && c.status() == Status::Idle);
     assert_eq!(
         history,
         [
@@ -2004,7 +2009,7 @@ fn pi_resumes_with_history_and_waits_through_retries() {
                 Entry::Tool { tool: "read".into(), target: "README.md".into(), detail: None }
             ]),
             Update::Session("session-1".into()),
-            Update::ModelRefused("provider/missing".into())
+            refused
         ]
     );
     c.send(Outgoing { delivery: Some(41), ..Outgoing::from("Choose") });
