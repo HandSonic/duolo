@@ -49,7 +49,10 @@ export function IssueMenu({ ctx, repo, onPick, onReview, onClose }: {
   const [error, setError] = useState<unknown>(null);
   const [creating, setCreating] = useState(false);
   const direct = looksLikeIssue(query);
-  const search = direct ? "" : query.trim();
+  // Attention returns the whole list. Typing filters it without another call to the forge.
+  const search = mode === "todo" || direct ? "" : query.trim();
+  const needle = direct ? "" : query.trim().toLowerCase();
+  const visible = waiting?.filter((a) => !needle || a.title.toLowerCase().includes(needle));
   useEffect(() => {
     let live = true;
     setError(null);
@@ -141,8 +144,8 @@ export function IssueMenu({ ctx, repo, onPick, onReview, onClose }: {
         </>}
         {mode === "todo" && <>
           {waiting === null && error === null && <div className="menu-empty">…</div>}
-          {waiting?.length === 0 && error === null && <div className="menu-empty">{t("issue.noneTodo")}</div>}
-          {waiting?.filter((a) => !search || a.title.toLowerCase().includes(search.toLowerCase())).map((a) => (
+          {visible?.length === 0 && error === null && !direct && <div className="menu-empty">{t(needle ? "issue.none" : "issue.noneTodo")}</div>}
+          {visible?.map((a) => (
             <div key={a.kind + a.number} className="menu-item-row">
               <button className="menu-item grow" title={a.url}
                 onClick={() => (a.kind === "review" ? onReview(a.number) : onPick(a.url || String(a.number)))}>
