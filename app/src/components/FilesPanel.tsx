@@ -436,7 +436,7 @@ export function FilesPanel({
         await api.renameDocument(asked.at, to, task);
         moveUnsaved(task, asked.at, to);
         onRenameFiles?.(asked.at, to);
-        if (selected && isUnder(selected, asked.at)) setSelected(to + selected.slice(asked.at.length));
+        setSelected((path) => (path && isUnder(path, asked.at) ? to + path.slice(asked.at.length) : path));
       } else {
         const path = asked.at ? `${asked.at}/${name}` : name;
         await api.createDocument(path, task, asked.kind === "folder");
