@@ -14,15 +14,79 @@
 
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
-<p align="center"><img src="server/site/shots/desktop.webp" width="900" alt="Duolo 的完整窗口：四个任务并排，Claude Code 在写代码，Codex 等你同意执行命令，Gemini CLI 的改动在审阅，Claude Code 的审阅发现了两个问题"></p>
-
-<p align="center">
-  <img src="server/site/shots/phone-bot.webp" height="420" alt="iPhone 上的 Duolo Bot：你说要做什么，它告诉你哪些在等你">
-  &nbsp;&nbsp;
-  <img src="server/site/shots/phone-tasks.webp" height="420" alt="iPhone 上的 Duolo：所有项目的任务，其中两个在等你">
-</p>
+<p align="center"><img src="docs/images/tasks.webp" width="900" alt="Duolo：左边是两个项目的八个任务，右边两个任务分屏同时进行，Claude Code 用对话，Codex 用终端"></p>
 
 Duolo 是一个并行运行编程 Agent 的桌面应用。每个任务有自己的 git 分支和 worktree，里面跑的是 Agent 原生的 CLI。写完由另一个模型审阅，这些事也可以全交给一个 Bot 去安排。一切都在你自己的电脑或服务器上、用你自己的账号运行。支持 macOS、Windows、Linux，还有 [iPhone](https://apps.apple.com/cn/app/duolo/id6839929556) 和 [Android](https://play.google.com/store/apps/details?id=io.duolo.app) 应用。
+
+<p align="center">
+  <a href="https://github.com/OtterMind/duolo"><img src="docs/images/star.svg" width="220" height="72" alt="Star"></a><br>
+  如果 Duolo 帮你省了时间，点个 star，让更多人看到它。
+</p>
+
+## 安装
+
+| macOS 12+ | Windows 10 / 11 | Linux |
+|---|---|---|
+| **[下载 .dmg](https://duolo.ottermind.cn/download/mac)** | **[下载 .exe](https://duolo.ottermind.cn/download/windows)** | **[下载 .AppImage](https://duolo.ottermind.cn/download/appimage)** |
+| Apple 芯片和 Intel 通用 | x64 · [.msi](https://duolo.ottermind.cn/download/windows-msi) | x86_64 · [.deb](https://duolo.ottermind.cn/download/deb) · [.rpm](https://duolo.ottermind.cn/download/rpm) · [ARM 和全部安装包](https://github.com/OtterMind/duolo/releases/latest) |
+
+习惯用命令行的话，一条命令也能装好。
+
+**macOS 和 Linux**，在终端里运行：
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh
+```
+
+**Homebrew**（macOS）：
+
+```sh
+brew install --cask ottermind/duolo/duolo
+```
+
+**Windows**，在 PowerShell 里运行：
+
+```powershell
+irm https://duolo.ottermind.cn/install.ps1 | iex
+```
+
+脚本按你的系统挑安装包、做校验、装好应用，并把 `duolo` 命令加到 PATH。Duolo 会自己更新。
+
+**手机**：扫电脑上 设置 → 手机 里的下载二维码，或者从 [App Store](https://apps.apple.com/cn/app/duolo/id6839929556)、[Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) 安装（也可以用最新发布里的 `.apk`）。然后扫同一处的配对二维码完成配对。
+
+**装在 Linux 服务器上，用浏览器打开：**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # 一直运行，直到你停掉它
+duolo web link      # 另开一个终端：打印让浏览器登录的链接
+```
+
+它在服务器的 `127.0.0.1:7420` 上监听。怎么从别处访问、怎么用 systemd 和 Docker，见[使用指南](docs/guide.zh-CN.md#在浏览器里用-duolo)。
+
+还需要 git，以及至少一个 Agent CLI。Duolo 可以替你装好 Claude Code 和 Codex，并用你的 Claude 或 ChatGPT 账号登录。安装选项、各个安装包、服务器上只装命令行、从源码构建，见[使用指南](docs/guide.zh-CN.md#安装)。
+
+## 快速上手
+
+1. **添加项目**（`⌘O`）：打开文件夹、从 GitHub 或 GitLab 克隆一个或几个仓库，或选一个 Duolo 在你电脑上找到的仓库。不想建项目的临时活，按 `⌘⌥N` 开快速任务。
+2. **描述任务**（`⌘N`）：打字或说出你要做什么，按回车。Duolo 建好分支和 worktree，启动 Agent。也可以直接告诉 Duolo Bot，它替你把任务派出去。
+3. **审阅**（`⌘⇧R`）：另一个 Agent 审阅改动，你把问题交回去。然后打开「改动」合并分支或提 PR。
+
+命令行：
+
+```sh
+cd ~/code/shop
+duolo                                              # 打开 Duolo，当前仓库自动加入项目
+duolo new "订单导出 CSV，支持按日期筛选"           # 不打开界面直接建任务
+duolo new --issue 123                              # 从 GitHub 或 GitLab issue #123 建任务
+duolo new --repo api --repo web "把 userId 改名"   # 一个任务同时改两个仓库
+duolo new --no-project "把这些 CSV 转成 JSON"      # 快速任务，不要项目也不要 git
+duolo review 3 -r codex                            # 让 Codex 审阅 3 号任务
+duolo handoff 3 --to gemini --fork                 # Gemini 在新任务里试一版，3 号任务照旧
+duolo pr 3                                         # 推送 3 号任务的分支，提 PR
+duolo tui                                          # 在终端里打开（适合 SSH 远程）
+duolo serve --web                                  # 在浏览器里用 Duolo，跑在自己的服务器上
+```
 
 ## 设计理念
 
@@ -47,9 +111,29 @@ Duolo 是一个并行运行编程 Agent 的桌面应用。每个任务有自己�
 
 不用你自己一行行看 diff。任何 Agent 都能审阅另一个的改动，在一份包含没提交改动的临时副本里进行。发现的问题逐条编号，从 P0（合并后会出错）到 P2，一键交回给写代码的 Agent。写的一方逐条回应：改了，或者不改和理由。它说不改的，由你来定。下一轮核对修好没有、看上次以来的改动，已经定下来的不再重提。满意了，就在同一个窗口里合并或者提 PR。
 
+<p align="center"><img src="docs/images/review.webp" width="900" alt="Codex 的审阅就在 Claude Code 的工作旁边：有一处要改，点一下就交回去"></p>
+
 ### 一个 Bot 管所有任务
 
 Duolo Bot 置顶在侧边栏最上面，是你开始干活的地方。告诉它要做什么，可以跨所有项目。它把活拆成任务（前后有依赖的放在同一个任务里），挑好 Agent 派出去，用一句话告诉你谁接了什么。之后它会跟进：给自己设提醒，任务停下来时去看一眼，只有需要你拍板时才来找你。大方案等你批准；合并、推送、提 PR、装插件永远先问你，这条规矩写在代码里，不靠 Bot 自觉。它跑在你挑的任意一个 Agent 上，把你的工作习惯记在一份你能改的 `memory.md` 里，手机上打开第一屏就是它。
+
+<p align="center"><img src="docs/images/bot.webp" width="900" alt="Duolo Bot：一句话分成三个任务，交给三个 Agent，随时告诉你各自的进展"></p>
+
+### 手机端端到端加密
+
+看任务进度、回答 Agent、新建任务、合并或提 PR，还能打开电脑上开发服务器的网页。任何 Agent 的终端都能在手机上照原样看到，也能直接往里打字。Duolo 服务器只转发它看不懂的消息。
+
+<p align="center">
+  <img src="docs/images/phone-bot.webp" width="23%" alt="iPhone 上的 Duolo Bot：问一句进展，它告诉你什么在等你">
+  &nbsp;
+  <img src="docs/images/phone-ask.webp" width="23%" alt="iPhone：Claude Code 想运行测试，你来允许或拒绝">
+  &nbsp;
+  <img src="docs/images/phone-review.webp" width="23%" alt="iPhone：Codex 的审阅，点一下就把问题交给 Claude Code">
+  &nbsp;
+  <img src="docs/images/phone-tokens.webp" width="23%" alt="iPhone：最近 7 天用了多少 token，按天、按模型列出">
+</p>
+
+<p align="center"><sub>问进展 · 批准命令 · 把审阅意见交回去 · 看 token 用量</sub></p>
 
 ### 放在自己的服务器上，用浏览器打开
 
@@ -71,7 +155,6 @@ Duolo 是 Rust 写的内核加 Tauri 外壳，用系统自带的 WebView；手�
 - **额度用完不停工。** 可以登录多个 Claude 或 ChatGPT 账号，一个用完，任务换到下一个，接着原来的对话做。
 - **token 花在哪儿一目了然。** 一个页面列出 Agent 最近一天、一周、最多 90 天用了多少 token，按 Agent 和模型分开，在 Duolo 之外跑的会话也算进去。
 - **什么都不会丢。** 关闭任务前先把没提交的改动提交到它的分支；合并时只要可能丢东西，就不碰你自己那份代码。
-- **手机端端到端加密。** 看任务进度、回答 Agent、新建任务、合并或提 PR，还能打开电脑上开发服务器的网页。任何 Agent 的终端都能在手机上照原样看到，也能直接往里打字。Duolo 服务器只转发它看不懂的消息。
 - **定时任务。** 按时间表做事，也可以直接跟 Agent 说"每个工作日 9 点……"。
 - **14 种语言**：应用、命令行、终端界面和手机端都支持。
 
@@ -115,64 +198,6 @@ Electron 应用自带一份 Chromium 和 Node.js；Duolo 的窗口用的是系�
 
 在 Apple 芯片 Mac 上用 [scripts/measure-resources.py](scripts/measure-resources.py) 测量：Duolo 0.2.34 对 Orca 1.4.301，各开 10 个 Claude Code 任务，统计应用自身的进程和它启动的 git，不含 Agent。安装包是 Duolo 0.2.30 和 Orca 1.4.309；手机是 App Store 显示的大小和通用 APK。Orca 的功能依据它 2026 年 12 月的 README 和官网，"–"表示我们在那里没有找到。
 
-## 安装
-
-**macOS 和 Linux**，在终端里运行：
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh
-```
-
-**Homebrew**（macOS）：
-
-```sh
-brew install --cask ottermind/duolo/duolo
-```
-
-**Windows**，在 PowerShell 里运行：
-
-```powershell
-irm https://duolo.ottermind.cn/install.ps1 | iex
-```
-
-脚本按你的系统挑安装包、做校验、装好应用，并把 `duolo` 命令加到 PATH。也可以从[最新发布](https://github.com/OtterMind/duolo/releases/latest)下载安装包（`.dmg`、`.exe`、`.msi`、`.AppImage`、`.deb`、`.rpm`）。Duolo 会自己更新。
-
-**手机**：扫电脑上 设置 → 手机 里的下载二维码，或者从 [App Store](https://apps.apple.com/cn/app/duolo/id6839929556)、[Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) 安装（也可以用最新发布里的 `.apk`）。然后扫同一处的配对二维码完成配对。
-
-**装在 Linux 服务器上，用浏览器打开：**
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
-duolo serve --web   # 一直运行，直到你停掉它
-duolo web link      # 另开一个终端：打印让浏览器登录的链接
-```
-
-它在服务器的 `127.0.0.1:7420` 上监听。怎么从别处访问、怎么用 systemd 和 Docker，见[使用指南](docs/guide.zh-CN.md#在浏览器里用-duolo)。
-
-还需要 git，以及至少一个 Agent CLI。Duolo 可以替你装好 Claude Code 和 Codex，并用你的 Claude 或 ChatGPT 账号登录。安装选项、各个安装包、服务器上只装命令行、从源码构建，见[使用指南](docs/guide.zh-CN.md#安装)。
-
-## 快速上手
-
-1. **添加项目**（`⌘O`）：打开文件夹、从 GitHub 或 GitLab 克隆一个或几个仓库，或选一个 Duolo 在你电脑上找到的仓库。不想建项目的临时活，按 `⌘⌥N` 开快速任务。
-2. **描述任务**（`⌘N`）：打字或说出你要做什么，按回车。Duolo 建好分支和 worktree，启动 Agent。也可以直接告诉 Duolo Bot，它替你把任务派出去。
-3. **审阅**（`⌘⇧R`）：另一个 Agent 审阅改动，你把问题交回去。然后打开「改动」合并分支或提 PR。
-
-命令行：
-
-```sh
-cd ~/code/shop
-duolo                                              # 打开 Duolo，当前仓库自动加入项目
-duolo new "订单导出 CSV，支持按日期筛选"           # 不打开界面直接建任务
-duolo new --issue 123                              # 从 GitHub 或 GitLab issue #123 建任务
-duolo new --repo api --repo web "把 userId 改名"   # 一个任务同时改两个仓库
-duolo new --no-project "把这些 CSV 转成 JSON"      # 快速任务，不要项目也不要 git
-duolo review 3 -r codex                            # 让 Codex 审阅 3 号任务
-duolo handoff 3 --to gemini --fork                 # Gemini 在新任务里试一版，3 号任务照旧
-duolo pr 3                                         # 推送 3 号任务的分支，提 PR
-duolo tui                                          # 在终端里打开（适合 SSH 远程）
-duolo serve --web                                  # 在浏览器里用 Duolo，跑在自己的服务器上
-```
-
 ## 社区
 
 - **就在 Duolo 里。** 点侧边栏顶部的人像按钮，社区就在任务旁边打开。有 bug、有需求、有问题直接在里面提，修好了也在里面回复你，不用切出去。
@@ -180,6 +205,26 @@ duolo serve --web                                  # 在浏览器里用 Duolo，
 - **GitHub。** [issue](https://github.com/OtterMind/duolo/issues) 我们也都会看。
 
 <p align="center"><img src="docs/images/wechat-group.png" width="280" alt="Duolo 共建群微信二维码"></p>
+
+## 贡献者
+
+感谢每一位提 PR 让 Duolo 变得更好的人：
+
+<p>
+  <a href="https://github.com/openai0229"><img src="https://github.com/openai0229.png?size=96" width="48" height="48" alt="openai0229" title="openai0229"></a>
+  <a href="https://github.com/veyliss"><img src="https://github.com/veyliss.png?size=96" width="48" height="48" alt="veyliss" title="veyliss"></a>
+  <a href="https://github.com/HandSonic"><img src="https://github.com/HandSonic.png?size=96" width="48" height="48" alt="HandSonic" title="HandSonic"></a>
+  <a href="https://github.com/InsaneLighter"><img src="https://github.com/InsaneLighter.png?size=96" width="48" height="48" alt="InsaneLighter" title="InsaneLighter"></a>
+  <a href="https://github.com/shanhexi"><img src="https://github.com/shanhexi.png?size=96" width="48" height="48" alt="shanhexi" title="shanhexi"></a>
+  <a href="https://github.com/psxjoy"><img src="https://github.com/psxjoy.png?size=96" width="48" height="48" alt="psxjoy" title="psxjoy"></a>
+  <a href="https://github.com/wolfboys"><img src="https://github.com/wolfboys.png?size=96" width="48" height="48" alt="wolfboys" title="wolfboys"></a>
+  <a href="https://github.com/krasuschen"><img src="https://github.com/krasuschen.png?size=96" width="48" height="48" alt="krasuschen" title="krasuschen"></a>
+  <a href="https://github.com/liuyaanng"><img src="https://github.com/liuyaanng.png?size=96" width="48" height="48" alt="liuyaanng" title="liuyaanng"></a>
+  <a href="https://github.com/Pika-Yalei"><img src="https://github.com/Pika-Yalei.png?size=96" width="48" height="48" alt="Pika-Yalei" title="Pika-Yalei"></a>
+  <a href="https://github.com/wavexzore"><img src="https://github.com/wavexzore.png?size=96" width="48" height="48" alt="wavexzore" title="wavexzore"></a>
+  <a href="https://github.com/xiangmingAI"><img src="https://github.com/xiangmingAI.png?size=96" width="48" height="48" alt="xiangmingAI" title="xiangmingAI"></a>
+  <a href="https://github.com/Yuzuru0822"><img src="https://github.com/Yuzuru0822.png?size=96" width="48" height="48" alt="Yuzuru0822" title="Yuzuru0822"></a>
+</p>
 
 ## 参与开发
 
