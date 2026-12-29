@@ -1345,6 +1345,7 @@ export function App() {
                 <ErrorBoundary key={task.id} scope="pane">
                   <TaskView
                     project={project.id}
+                    root={project.root}
                     task={task}
                     bot={
                       snap && task.id === snap.bot
