@@ -278,7 +278,11 @@ pub(super) fn import_session_as(
     let row = plugin.history(folder, &home, remove, Some(id))?.pop().ok_or(UserError::SessionUnavailable)?;
     let new_root = belongs::project_root(folder);
     // The repository it changes, for the task to name when that isn't the project itself.
-    let repo = belongs::repo_changed(folder);
+    let own = |repo: &PathBuf| match &chosen {
+        Some(id) => projects.is_root(id, repo),
+        None => same_folder(repo, &new_root),
+    };
+    let repo = belongs::repo_changed(folder).filter(|repo| !own(repo));
 
     let mut engine = lock(engine);
     if let Some(task) = owner(engine.state(), folder, kind, id) {
@@ -294,7 +298,7 @@ pub(super) fn import_session_as(
     let project = engine.state().project(&project).ok_or(UserError::ProjectNotFound)?.clone();
     let opts = TaskOptions { title: Some(duolo_core::text::derive_title(&row.title)), ..Default::default() };
     let mut task = engine.prepare_in_place(folder.to_path_buf(), &project, "", kind.clone(), None, &opts)?.task;
-    task.repo = repo.filter(|repo| !same_folder(repo, &project.root));
+    task.repo = repo;
     task.account = account.map(|account| duolo_core::TaskAccount { agent: kind.clone(), id: account.id() });
     let writer = &mut task.agents[0];
     writer.launched = true;
@@ -494,7 +498,7 @@ mod tests {
         assert_eq!(crate::held::slow_calls(), before);
         let config = dir.path().join(".config/opencode");
         fs::create_dir_all(&config).unwrap();
-        fs::write(config.join("package-lock.json"), "{}").unwrap();
+        fs::write(config.join("package-lock.json"), r#"{"packages":{"node_modules/@opencode-ai/plugin":{}}}"#).unwrap();
         assert!(!first_start_pending(&engine, opencode).unwrap());
     }
 
@@ -781,6 +785,36 @@ session_id_args = []
         fs::write(api.join("keep.txt"), "keep").unwrap();
         engine.close_task(id).unwrap();
         assert!(api.join("keep.txt").exists());
+    }
+
+    /// Git names the repository by its real path, the project may be named by a link to it: the same all the same.
+    #[test]
+    fn a_task_in_a_worktree_of_a_linked_project_names_no_other_repository() {
+        let (dir, mut engine, _) = engine_with_repo();
+        engine.set_agent_home(dir.path().to_owned());
+        let real = dir.path().canonicalize().unwrap();
+        let (shop, link, tree) = (real.join("data/shop"), real.join("work"), real.join("trees/tax"));
+        fs::create_dir_all(&shop).unwrap();
+        duolo_git::init_repo(&shop).unwrap();
+        duolo_git::add_worktree(&shop, &tree, "tax", &duolo_git::current_branch(&shop).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&shop, &link).unwrap();
+        let project = engine.add_project(&link).unwrap();
+        engine
+            .update(|state| {
+                // As one added before links were resolved, or opened by its link.
+                state.project_mut(&project).unwrap().root = link.clone();
+                Ok(())
+            })
+            .unwrap();
+        let day = real.join(".codex/sessions/2021/02/03");
+        fs::create_dir_all(&day).unwrap();
+        let meta = serde_json::json!({"type":"session_meta","payload":{"id":"tax-1","cwd":tree,"source":"cli"}});
+        fs::write(day.join("rollout-2021-tax-1.jsonl"), format!("{meta}\n")).unwrap();
+        let engine = Mutex::new(engine);
+        let task = import_session(&engine, None, &tree, &AgentKind("codex".into()), "tax-1").unwrap();
+        let engine = lock(&engine);
+        let task = engine.state().task(task).unwrap();
+        assert_eq!((&task.project, task.repo.as_ref()), (&project, None));
     }
 
     /// Worktrees another app or the user made, somewhere else, are the project's: no project of their own.

@@ -130,7 +130,7 @@ mod tests {
         let home = crate::Home::At(dir.path().into());
         let install = |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, dir.path()).unwrap();
         assert!(!install("1.18.28"));
-        std::fs::write(dir.path().join(".config/opencode/package-lock.json"), "{}").unwrap();
+        std::fs::write(dir.path().join(".config/opencode/package-lock.json"), OPENCODE_LOCK).unwrap();
         assert!(install("1.19.6"));
         let installed = std::fs::read_to_string(&file).unwrap();
         assert!(installed.contains("export default"));
@@ -162,6 +162,8 @@ mod tests {
         assert_eq!(events, [expected.as_slice(), expected.as_slice()].concat());
     }
 
+    const OPENCODE_LOCK: &str = r#"{"packages": {"node_modules/@opencode-ai/plugin": {"version": "1.19.6"}}}"#;
+
     /// V1 shows nothing until its download is done when any plugin is there: Duolo's is never why it waits.
     #[test]
     fn opencodes_plugin_waits_for_its_download() {
@@ -184,7 +186,10 @@ mod tests {
         assert!(!install("1.19.6"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "// the user's own\n", "left alone");
         std::fs::remove_file(&file).unwrap();
-        std::fs::write(config.join("package-lock.json"), "{}").unwrap();
+        // The user's own packages, without the one it installs.
+        std::fs::write(config.join("package-lock.json"), r#"{"packages":{"node_modules/left-pad":{}}}"#).unwrap();
+        assert!(pending("1.19.6") && !install("1.19.6"));
+        std::fs::write(config.join("package-lock.json"), OPENCODE_LOCK).unwrap();
         assert!(!pending("1.19.6") && install("1.19.6") && file.exists());
     }
 

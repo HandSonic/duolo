@@ -213,7 +213,11 @@ impl Plugin {
         if version.zip(first.until.as_deref()).is_some_and(|(version, until)| !is_older(version, until)) {
             return false;
         }
-        !home.config_file(&first.file, first.env.as_deref(), first.env_file.as_deref(), worktree).exists()
+        let file = home.config_file(&first.file, first.env.as_deref(), first.env_file.as_deref(), worktree);
+        match &first.contains {
+            Some(text) => !std::fs::read_to_string(file).is_ok_and(|found| found.contains(text)),
+            None => !file.exists(),
+        }
     }
 
     /// What Duolo uses from a hook event. An approval asked for a tool of `[ask]` (Qwen Code asks one before its

@@ -247,6 +247,7 @@ matchers = { PreToolUse = "AskUserQuestion", PostToolUse = "AskUserQuestion" }
 file = ".toy/package-lock.json"  # Written last. Until it is there, Duolo leaves its own script (format opencode, pi) out,
                            # which the agent would wait with, and an empty terminal says that it is downloading.
                            # env and env_file as in [hooks].
+# contains = '"node_modules/toy"'  # What it has in it by then, when it may be there before with the user's own packages.
 # until = "2.0.0"          # The first version that no longer does this.
 
 [ask]                      # Read questions from PreToolUse and send terminal keys in steps (see ask.rs).

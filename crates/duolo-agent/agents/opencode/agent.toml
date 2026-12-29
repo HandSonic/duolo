@@ -121,6 +121,7 @@ matchers = { PreToolUse = "^question$", PostToolUse = "^question$" }
 file = ".config/opencode/package-lock.json"
 env = "XDG_CONFIG_HOME"
 env_file = "opencode/package-lock.json"
+contains = '"node_modules/@opencode-ai/plugin"'
 until = "2.0.0"
 
 # Its question tool's form, answered a step at a time (checked live on 1.19.6). A number picks an option (the only

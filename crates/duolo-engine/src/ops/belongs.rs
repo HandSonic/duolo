@@ -19,9 +19,12 @@ use duolo_core::{
 
 use crate::engine::{repos_in, repos_with};
 
-/// How long a listing waits for a project's folder to be looked through. One that takes longer (a network drive that is
-/// away) is left out, not waited for: its sessions are listed all the same, only not as those of its worktrees.
-const WALK_WITHIN: Duration = Duration::from_secs(2);
+/// How long a listing waits for a project's folder to open. One that doesn't by then (on a network drive that is away)
+/// is left out: its sessions are listed all the same by agents that record their folder, only not as its worktrees'.
+const OPEN_WITHIN: Duration = Duration::from_secs(2);
+/// How long it waits for one that opened to be looked through (many repositories on a slow disk). After that only the
+/// folder itself and the repositories added to it are known.
+const WALK_WITHIN: Duration = Duration::from_secs(20);
 /// The agents' listings are asked for together: they share one look at each project.
 const WALK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -94,49 +97,75 @@ pub(super) struct Walked {
 }
 
 #[derive(Default)]
+struct Look {
+    /// What is known so far; None until the folder opened.
+    found: Option<Walked>,
+    /// When it was all looked through; None while it still is.
+    finished: Option<Instant>,
+}
+
+#[derive(Default)]
 struct Walk {
-    /// What was found and when; None while it is being looked for.
-    found: Mutex<Option<(Walked, Instant)>>,
-    done: Condvar,
+    look: Mutex<Look>,
+    changed: Condvar,
+}
+
+impl Walk {
+    fn note(&self, found: Option<Walked>, finished: Option<Instant>) {
+        let mut look = self.look.lock().unwrap_or_else(|p| p.into_inner());
+        look.found = found.or(look.found.take());
+        look.finished = finished;
+        self.changed.notify_all();
+    }
+
+    /// What was found by `opened` when the folder hasn't opened by then, otherwise by `through`.
+    fn wait(&self, opened: Instant, through: Instant) -> Walked {
+        let mut look = self.look.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            let until = if look.found.is_some() { through } else { opened };
+            let left = until.saturating_duration_since(Instant::now());
+            if look.finished.is_some() || left.is_zero() {
+                return look.found.clone().unwrap_or_default();
+            }
+            look = self.changed.wait_timeout(look, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
 }
 
 /// A project's folder and the repositories added to it from elsewhere.
 type Ground = (PathBuf, Vec<PathBuf>);
+/// Looks through one, saying as soon as it opened what is known by then.
+type Looking = fn(&Ground, &dyn Fn(Walked)) -> Walked;
 
 /// The looks at projects going on or just done, each on its own thread.
 #[derive(Default)]
 pub(super) struct Walks(Mutex<HashMap<Ground, Arc<Walk>>>);
 
 impl Walks {
-    /// What is in each of `grounds`, in their order; nothing for one that doesn't answer in time. All are looked
+    /// What is in each of `grounds`, in their order; nothing for one that doesn't open in time. All are looked
     /// through at once, and one still being looked through isn't started again.
     pub fn look(&self, grounds: &[Ground]) -> Vec<Walked> {
-        self.look_with(grounds, |(root, extra)| {
+        self.look_with(grounds, |(root, extra), opened| {
+            // Its own folder may be gone while the repositories added to it are there.
+            let root_there = std::fs::read_dir(root).is_ok().then(|| root.clone());
+            let folders = |repos: &[PathBuf]| root_there.iter().chain(repos).cloned().collect();
+            opened(Walked { folders: folders(extra), trees: Vec::new() });
             let repos = repos_with(root, extra);
-            let trees = trees(&repos);
-            let root = std::fs::read_dir(root).is_ok().then(|| root.clone());
-            Walked { folders: root.into_iter().chain(repos).collect(), trees }
+            Walked { folders: folders(&repos), trees: trees(&repos) }
         })
     }
 
-    fn look_with(&self, grounds: &[Ground], walk: fn(&Ground) -> Walked) -> Vec<Walked> {
-        let until = Instant::now() + WALK_WITHIN;
+    fn look_with(&self, grounds: &[Ground], walk: Looking) -> Vec<Walked> {
+        let now = Instant::now();
         let started: Vec<Arc<Walk>> = grounds.iter().map(|ground| self.start(ground, walk)).collect();
-        let wait = |of: Arc<Walk>| {
-            let left = until.saturating_duration_since(Instant::now());
-            let found = of.found.lock().unwrap_or_else(|p| p.into_inner());
-            let waited = of.done.wait_timeout_while(found, left, |found| found.is_none());
-            let (found, _) = waited.unwrap_or_else(|p| p.into_inner());
-            found.as_ref().map(|(walked, _)| walked.clone()).unwrap_or_default()
-        };
-        started.into_iter().map(wait).collect()
+        started.into_iter().map(|of| of.wait(now + OPEN_WITHIN, now + WALK_WITHIN)).collect()
     }
 
-    fn start(&self, ground: &Ground, walk: fn(&Ground) -> Walked) -> Arc<Walk> {
+    fn start(&self, ground: &Ground, walk: Looking) -> Arc<Walk> {
         let mut walks = self.0.lock().unwrap_or_else(|p| p.into_inner());
         walks.retain(|_, of| {
-            let found = of.found.lock().unwrap_or_else(|p| p.into_inner());
-            found.as_ref().is_none_or(|(_, at)| at.elapsed() < WALK_AGAIN)
+            let look = of.look.lock().unwrap_or_else(|p| p.into_inner());
+            look.finished.is_none_or(|at| at.elapsed() < WALK_AGAIN)
         });
         if let Some(known) = walks.get(ground) {
             return known.clone();
@@ -146,9 +175,9 @@ impl Walks {
         let (of, ground) = (new.clone(), ground.clone());
         std::thread::spawn(move || {
             // Also when it panics: whoever waits goes on, and it is looked through again later.
-            let walked = std::panic::catch_unwind(|| walk(&ground)).unwrap_or_default();
-            *of.found.lock().unwrap_or_else(|p| p.into_inner()) = Some((walked, Instant::now()));
-            of.done.notify_all();
+            let look = || walk(&ground, &|found| of.note(Some(found), None));
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(look)).ok();
+            of.note(found, Some(Instant::now()));
         });
         new
     }
@@ -192,6 +221,11 @@ impl<Id: PartialEq> Projects<Id> {
         let root = both(root);
         let found = self.0.iter().find(|p| p.paths.iter().any(|a| root.iter().any(|b| same_folder(a, b))));
         found.map(|p| &p.id)
+    }
+
+    /// Whether `folder` is the folder of project `id`, by its real path too.
+    pub fn is_root(&self, id: &Id, folder: &Path) -> bool {
+        self.at(folder).is_some_and(|at| at == id)
     }
 
     /// The deepest project one of `places` is in, and its folder as it matched (the real one of a linked folder).
@@ -324,32 +358,43 @@ mod tests {
         assert!(trees(&repos_in(&root.join("proj"))).is_empty());
     }
 
-    /// A project on a network drive that is away doesn't hold up the list, and isn't looked at again meanwhile.
+    /// A project on a network drive that is away doesn't hold up the list and isn't looked at again meanwhile; a slow
+    /// one that opened is waited for.
     #[test]
-    fn a_project_that_does_not_answer_is_left_out() {
+    fn a_project_that_does_not_open_is_left_out() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static LOOKS: AtomicUsize = AtomicUsize::new(0);
-        let walk = |(root, _): &Ground| {
+        let walk: Looking = |(root, _), opened| {
             LOOKS.fetch_add(1, Ordering::SeqCst);
+            let found = |folders: usize| Walked { folders: vec![root.clone(); folders], trees: vec![] };
             if root.ends_with("away") {
-                std::thread::sleep(WALK_WITHIN * 3);
+                std::thread::sleep(OPEN_WITHIN * 4);
             }
-            Walked { folders: vec![root.clone()], trees: vec![] }
+            opened(found(1));
+            if root.ends_with("slow") {
+                std::thread::sleep(OPEN_WITHIN + Duration::from_millis(500));
+            }
+            found(2)
         };
         let walks = Walks::default();
-        let grounds = [(PathBuf::from("/away"), vec![]), (PathBuf::from("/here"), vec![])];
+        let grounds = ["/away", "/here", "/slow"].map(|root| (PathBuf::from(root), vec![]));
         let started = Instant::now();
         // As when each agent's sessions are asked for at once.
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
                     let found = walks.look_with(&grounds, walk);
-                    assert!(found[0].folders.is_empty() && found[1].folders.len() == 1);
+                    assert_eq!(found.iter().map(|f| f.folders.len()).collect::<Vec<_>>(), [0, 2, 2]);
                 });
             }
         });
-        assert!(started.elapsed() < WALK_WITHIN * 2, "{:?}", started.elapsed());
-        assert_eq!(LOOKS.load(Ordering::SeqCst), 2);
+        assert!(started.elapsed() < OPEN_WITHIN * 3, "{:?}", started.elapsed());
+        assert_eq!(LOOKS.load(Ordering::SeqCst), 3);
+
+        // Cut short, what was known when it opened stays.
+        let half = Walk::default();
+        half.note(Some(Walked { folders: vec!["/slow".into()], trees: vec![] }), None);
+        assert_eq!(half.wait(Instant::now(), Instant::now() + Duration::from_millis(50)).folders.len(), 1);
     }
 
     #[test]

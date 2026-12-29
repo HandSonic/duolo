@@ -712,6 +712,9 @@ pub struct FirstStart {
     pub env: Option<String>,
     #[serde(default)]
     pub env_file: Option<String>,
+    /// What the file has in it once that is done: it may be there before with something of the user's own.
+    #[serde(default)]
+    pub contains: Option<String>,
     /// The first version that no longer does this.
     #[serde(default)]
     pub until: Option<String>,
