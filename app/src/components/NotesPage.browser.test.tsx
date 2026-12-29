@@ -200,18 +200,32 @@ it("shows a note again that is opened while it is still being saved", async () =
   expect(host.querySelector(".files-conflict")).toBeNull();
 });
 
-it("keeps what was typed when a note can't be deleted", async () => {
+it.each(["before", "after"])("keeps the text when deletion fails %s autosave", async (when) => {
   await act(async () => root.render(<Page />));
   await act(async () => host.querySelector<HTMLButtonElement>(".notes-row-open")!.click());
   await shows("# Ideas\nfirst\n");
-  await type("second");
-  vi.mocked(api.trashDocument).mockRejectedValue(new Error("no trash"));
-  await act(async () => button("More").click());
-  await act(async () => byText("Delete").click());
-  await act(async () => document.querySelector<HTMLButtonElement>(".btn.primary.danger")!.click());
-  expect(errors).toHaveLength(1);
-  expect(editor().state.doc.toString()).toBe("# Ideas\nfirst\nsecond");
-  expect(unsavedOf({ worktree: DIR }, "ideas.md")?.content).toBe("# Ideas\nfirst\nsecond");
+  // Opening the menu and confirming can take longer than the autosave delay on a busy runner.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await type("second");
+    const text = "# Ideas\nfirst\nsecond";
+    const draft = () => unsavedOf({ worktree: DIR }, "ideas.md")?.content;
+    const autosave = () => act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    if (when === "after") await autosave();
+    expect(draft()).toBe(when === "before" ? text : undefined);
+    vi.mocked(api.trashDocument).mockRejectedValue(new Error("no trash"));
+    await act(async () => button("More").click());
+    await act(async () => byText("Delete").click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".btn.primary.danger")!.click());
+    expect(errors).toHaveLength(1);
+    expect(editor().state.doc.toString()).toBe(text);
+    expect(draft()).toBe(when === "before" ? text : undefined);
+    if (when === "before") await autosave();
+    expect(disk[`${DIR}/ideas.md`]).toBe(text);
+    expect(draft()).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("marks a note whose changes were refused when it was left", async () => {
