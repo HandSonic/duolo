@@ -518,6 +518,7 @@ fn main() {
             commands::set_surface,
             commands::set_task_permission,
             commands::set_task_model,
+            commands::open_model_menu,
             commands::launch_settings,
             commands::set_launch_settings,
             commands::set_reviewer,

@@ -662,6 +662,11 @@ impl Watch {
         self.in_use.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+    /// The model was just changed: what the last reply says no longer holds, the next one tells.
+    pub fn forget_in_use(&self) {
+        *self.in_use.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
     /// Raise `changes` whenever new entries come in or the session changes, so whoever takes them needn't keep asking.
     pub fn raise_on_entries(&self, changes: Arc<duolo_core::wake::Signal>) {
         let _ = self.pace.changes.set(changes);

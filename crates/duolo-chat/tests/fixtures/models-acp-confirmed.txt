@@ -1,0 +1,13 @@
+>> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+<< {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}
+>> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{}}
+<< {"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"one","options":[{"value":"one","name":"one"},{"value":"two","name":"two"}]},{"id":"effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"low"},{"value":"high","name":"high"}]}]}}
+>> {"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{}}
+<< {"jsonrpc":"2.0","id":3,"result":{}}
+>> {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{}}
+<< {"jsonrpc":"2.0","id":4,"result":{}}
+>> {"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{}}
+<< {"jsonrpc":"2.0","id":5,"result":{}}
+>> {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{}}
+<< {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m-1","content":{"type":"text","text":"Set: {set}."}}}}
+<< {"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}

@@ -17,7 +17,7 @@ use duolo_pty::{AgentState, Reported, Session};
 use crate::diffs::Need;
 use crate::engine::Engine;
 use crate::events::EventLog;
-use crate::prompt::{is_choosing, parse_prompt, shows_choosing_words, shows_declared_choice, Prompt};
+use crate::prompt::{is_choosing, last_rows, parse_prompt, shows_choosing_words, shows_declared_choice, Prompt};
 use crate::status::AgentStatus;
 
 /// 状态要稳定这么久才记成事件。
@@ -29,6 +29,47 @@ const DIALOG_ROWS: usize = 14;
 /// How long queued messages wait after a terminal Enter submission for the agent to report working on it, so a message
 /// is not typed into the box while that turn starts. (Each report goes to its own Enter anyway, see [`Turns`].)
 const AWAITING_WORKING_WINDOW: Duration = Duration::from_secs(5);
+
+/// How long after a command changing the model was typed (or its question answered) nothing else is: it may first ask
+/// whether to switch, a moment later, and the next Enter would answer that.
+const SWITCH_SETTLES: Duration = Duration::from_secs(2);
+/// How long after the command that question is answered for the user (as long as Orca looks for it).
+const SWITCH_ASKS: Duration = Duration::from_secs(5);
+
+/// Between a command that opens a menu and its Enter ([`Engine::type_menu`]): Codex takes one right behind quick keys
+/// for a line break of a paste.
+const MENU_ENTER_AFTER: Duration = Duration::from_millis(150);
+/// How long after the last key in it a menu Duolo opened counts as open, when nothing says the user left it: the
+/// command may have opened none, and messages don't wait forever.
+pub(crate) const MENU_STAYS: Duration = Duration::from_secs(5 * 60);
+/// How long the commands after it wait for the agent to take them.
+pub(crate) const SWITCH_WAITS: Duration = Duration::from_secs(60);
+
+/// Duolo opened one of the agent's own menus ([`Engine::type_menu`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InMenu {
+    process: u64,
+    /// The last key the user pressed there, or when it was opened.
+    pub(crate) used: Instant,
+    /// When the user pressed Enter or Esc there, clicked, or chose by a number. Another list may follow (Codex asks
+    /// for the level after the model), so nothing is typed for [`SWITCH_SETTLES`]; from then on the screen tells, by
+    /// the agent's `choosing` or `[models.switch].menus`.
+    left: Option<Instant>,
+    /// The user clicked there: with which menu on the screen, if any declared one (see [`Engine::poll_menus`]).
+    clicked: Option<Option<usize>>,
+}
+
+/// A command changing the model was typed into a terminal ([`Engine::poll_switches`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Switching {
+    process: Option<u64>,
+    /// When, or when its question was answered.
+    pub(crate) at: Instant,
+    /// Its question may still come, and is Duolo's to answer: the user has pressed no key since.
+    asks: bool,
+    /// Commands to type once it settled, one at a time.
+    then: Vec<String>,
+}
 
 /// How long after the user's last keystroke in an input box a message waits before going after what they typed:
 /// a draft left there doesn't hold messages back (as in Orca), but a sentence being typed isn't cut off.
@@ -126,6 +167,10 @@ pub(crate) struct LiveState {
     pub(crate) submitting: HashMap<AgentKey, Submitting>,
     /// Agents whose input box has something Duolo didn't send (see [`Held`]).
     pub(crate) held: HashMap<AgentKey, Held>,
+    /// The model of each terminal's agent that was just changed (see [`Switching`]).
+    pub(crate) switched: HashMap<AgentKey, Switching>,
+    /// The agents whose own menu Duolo opened ([`Engine::type_menu`]).
+    pub(crate) in_menu: HashMap<AgentKey, InMenu>,
     /// The form each terminal agent asks, from its hooks (see [`HookForm`]).
     pub(crate) forms: HashMap<AgentKey, HookForm>,
     /// A form's answers Duolo is pressing in an agent's terminal (see [`Typing`]).
@@ -153,8 +198,9 @@ pub(crate) struct HookForm {
     manual: bool,
 }
 
-/// A form's answers being pressed in an agent's terminal, a step at a time (its `ask.step_ms` apart), as its own
-/// selector takes them. Dropped when its process changes.
+/// Keys being pressed in an agent's terminal, a step at a time: a form's answers (its `ask.step_ms` apart), as its own
+/// selector takes them, or a command opening a menu ([`Engine::type_menu`]). Dropped when its process changes or the
+/// user presses a key.
 #[derive(Debug)]
 pub(crate) struct Typing {
     steps: VecDeque<duolo_agent::ask::Step>,
@@ -596,6 +642,8 @@ impl LiveState {
             run_stops: Vec::new(),
             submitting: HashMap::new(),
             held: HashMap::new(),
+            switched: HashMap::new(),
+            in_menu: HashMap::new(),
             forms: HashMap::new(),
             typing: HashMap::new(),
             waiting: None,
@@ -616,6 +664,8 @@ impl Engine {
         self.poll_agent_states();
         self.poll_held();
         self.poll_submits();
+        self.poll_switches();
+        self.poll_menus();
         self.sweep_findings();
         self.retry_unsaved_findings();
         self.sync_queued_marks();
@@ -643,6 +693,12 @@ impl Engine {
             })
             // Messages waiting for the user to stop typing (`accepts_message`): looked at again once they have.
             || self.live.held.iter().any(|(key, held)| self.live.pending.contains_key(key) && Self::still_typing(held))
+            // A change of the model that may still ask something, and messages waiting it out.
+            || !self.live.switched.is_empty()
+            || self.live.in_menu.iter().any(|(key, menu)| {
+                let awaited = menu.clicked.is_some() || self.live.pending.contains_key(key);
+                awaited && menu.left.is_some_and(|at| at.elapsed() < SWITCH_SETTLES)
+            })
             || !self.live.typing.is_empty()
             || self.reviews_running()
             || self.diffs.waiting()
@@ -1690,12 +1746,21 @@ impl Engine {
         let newline = self.plugin_of(key).map(|p| p.keys().newline.clone()).unwrap_or_default();
         let arrows_scroll = from_scroll && self.sessions.get(&key).is_some_and(Session::scrolls_with_arrows);
         let keys = keystrokes(bytes, newline.as_bytes(), arrows_scroll);
+        let in_menu = self.key_in_menu(key, bytes);
+        let moves = matches!(bytes, b"\x1b" | b"\x1b[A" | b"\x1b[B" | b"\x1bOA" | b"\x1bOB");
+        if let Some(switch) = self.live.switched.get_mut(&key).filter(|_| keys != Keystrokes::Other || moves) {
+            switch.asks = false;
+        }
         if keys != Keystrokes::Other || matches!(bytes, b"\x1b" | b"\x1b[C" | b"\x1b[D" | b"\x1bOC" | b"\x1bOD") {
             self.leave_form_to_user(key);
         }
         // Typed into its terminal: the user took it over, it no longer goes on by itself after a usage limit.
         if keys != Keystrokes::Other {
             self.user_took_over(key);
+        }
+        // Its keys don't go to the input box.
+        if in_menu {
+            return;
         }
         if keys == Keystrokes::Other || self.agent_status(key) == AgentStatus::NeedsInput {
             return;
@@ -2106,12 +2171,15 @@ impl Engine {
         self.sessions.get(&key).is_some_and(|s| s.with_screen(|screen| plugin.form_ready(&screen.contents())))
     }
 
-    /// Stop sending keys and let the phone use the current screen if the tool still needs input.
+    /// Stop sending keys, and let the phone use the current screen if the tool still needs input.
     fn leave_form_to_user(&mut self, key: AgentKey) {
         if let Some(form) = self.live.forms.get_mut(&key) {
             form.manual = true;
-            self.live.typing.remove(&key);
             self.live.prompt.remove(&key);
+        }
+        // A menu's command that wasn't typed in full opens nothing.
+        if self.live.typing.remove(&key).is_some_and(|t| !t.steps.is_empty()) {
+            self.live.in_menu.remove(&key);
         }
     }
 
@@ -2220,6 +2288,10 @@ impl Engine {
             "a form is on screen"
         } else if self.awaits_working(key, AWAITING_WORKING_WINDOW) {
             "an Enter just went in"
+        } else if self.is_switching(key) {
+            "the model was just changed"
+        } else if self.is_in_menu(key) {
+            "the user is choosing in the agent's own menu"
         } else if self.sessions.get(&key).is_some_and(|s| s.reported() == Some(Reported::Working) && s.shows_dialog()) {
             "a dialog is on screen"
         } else if self.live.settled.contains(&key) {
@@ -2252,7 +2324,7 @@ impl Engine {
         }
         // An Enter just went in and the agent has not said it works on it: a message typed now would have that
         // report taken for its own (its delayed Enter dropped, its findings marked sent).
-        if self.awaits_working(key, AWAITING_WORKING_WINDOW) {
+        if self.awaits_working(key, AWAITING_WORKING_WINDOW) || self.is_switching(key) || self.is_in_menu(key) {
             return false;
         }
         // 说在工作、画面上却停着确认框（Claude Code 的 auto 模式弹框问用户时这样）：回车会替用户选，先排着。
@@ -2263,6 +2335,190 @@ impl Engine {
             return !self.waits_for_user(key);
         }
         self.can_take_message(key)
+    }
+
+    /// The user pressed `bytes` in the agent's terminal, or a phone did: whether they go to the menu Duolo opened. Notes
+    /// when they leave it, and that the task's choice of model is over once they chose there.
+    fn key_in_menu(&mut self, key: AgentKey, bytes: &[u8]) -> bool {
+        // Before its command is typed in full there is no menu: the keys go to the input box and stop it.
+        if !self.is_in_menu(key) || self.live.typing.get(&key).is_some_and(|t| !t.steps.is_empty()) {
+            return false;
+        }
+        let dismissed = matches!(bytes, b"\x1b" | [0x03]);
+        let chosen = bytes.ends_with(b"\r")
+            || is_kitty_enter(bytes)
+            // A number chooses in a numbered list; elsewhere it is typed into a search field.
+            || (matches!(bytes, [b'1'..=b'9']) && self.prompt_on_screen(key).is_some());
+        // Where it lands isn't known: it chose if the menu is gone after it (see `poll_menus`).
+        let clicked = bytes.starts_with(b"\x1b[<0;");
+        let shown = self.own_menu(key);
+        let Some(menu) = self.live.in_menu.get_mut(&key) else { return false };
+        let open = menu.left.is_none() || shown.is_some();
+        menu.used = Instant::now();
+        if clicked && open {
+            menu.left = Some(Instant::now());
+            // Its release comes after it.
+            menu.clicked.get_or_insert(shown);
+            self.changes.raise();
+        }
+        if dismissed || chosen {
+            menu.left = Some(Instant::now());
+            self.changes.raise();
+        }
+        if open && chosen {
+            self.drop_model_choice(key);
+        }
+        open
+    }
+
+    /// A click in the menu Duolo opened, once it had the time to act: with that menu still there it chose nothing.
+    fn poll_menus(&mut self) {
+        let settled =
+            |menu: &InMenu| menu.clicked.is_some() && menu.left.is_some_and(|at| at.elapsed() >= SWITCH_SETTLES);
+        let clicked: Vec<AgentKey> =
+            self.live.in_menu.iter().filter(|(_, menu)| settled(menu)).map(|(key, _)| *key).collect();
+        for key in clicked {
+            let shown = self.own_menu(key);
+            let Some(menu) = self.live.in_menu.get_mut(&key) else { continue };
+            let before = menu.clicked.take().flatten();
+            if shown.is_some() {
+                menu.left = None;
+            }
+            if shown.is_none() || shown != before {
+                self.drop_model_choice(key);
+            }
+        }
+    }
+
+    /// The menu Duolo opened may still be there, or another that followed it: an Enter would choose in it. Known by the
+    /// user's keys; the screen is only asked about one that followed.
+    fn is_in_menu(&self, key: AgentKey) -> bool {
+        self.live.in_menu.get(&key).is_some_and(|menu| {
+            let open = menu.left.is_none_or(|at| at.elapsed() < SWITCH_SETTLES || self.own_menu(key).is_some());
+            menu.used.elapsed() < MENU_STAYS && Some(menu.process) == self.session_id(key) && open
+        })
+    }
+
+    /// Which of the agent's own menus is on the screen, by a line declared for it.
+    fn own_menu(&self, key: AgentKey) -> Option<usize> {
+        let (session, plugin) = (self.sessions.get(&key)?, self.plugin_of(key).ok()?);
+        session.with_screen(|screen| plugin.menu_on(&screen.contents()))
+    }
+
+    /// A command changing the model was typed a moment ago (see [`SWITCH_SETTLES`]), or another is about to be.
+    fn is_switching(&self, key: AgentKey) -> bool {
+        self.live.switched.get(&key).is_some_and(|s| s.at.elapsed() < SWITCH_SETTLES || !s.then.is_empty())
+    }
+
+    /// Whether [`Engine::type_switch`] can change the model now: like [`Engine::takes_command`], or right after another
+    /// change.
+    pub(crate) fn takes_switch(&mut self, key: AgentKey) -> bool {
+        let after_another = !self.live.held.contains_key(&key)
+            && self.live.switched.get(&key).is_some_and(|s| s.process == self.session_id(key));
+        after_another || self.takes_command(key)
+    }
+
+    /// Types `commands`, which change the model, into the terminal: one at a time, each once the one before it has
+    /// settled, as Orca does. One still waiting makes way for a newer one of its kind.
+    pub(crate) fn type_switch(&mut self, key: AgentKey, commands: Vec<String>) -> Result<()> {
+        let mut commands = commands.into_iter();
+        if !self.live.switched.contains_key(&key) {
+            let Some(first) = commands.next() else { return Ok(()) };
+            self.type_command(key, &first)?;
+            let (process, at) = (self.session_id(key), Instant::now());
+            self.live.switched.insert(key, Switching { process, at, asks: true, then: Vec::new() });
+        }
+        let word = |command: &str| command.split(' ').next().unwrap_or_default().to_string();
+        if let Some(switch) = self.live.switched.get_mut(&key) {
+            for command in commands {
+                switch.then.retain(|c| word(c) != word(&command));
+                switch.then.push(command);
+            }
+        }
+        self.changes.raise();
+        Ok(())
+    }
+
+    /// Answers the agent's question whether to switch the model, as Orca does: the user already chose it in Duolo's
+    /// menu, and that very dialog (`[models.switch].confirm`) has "Yes" chosen. Enter is pressed once, only right
+    /// after the command, and not once the user pressed a key there. Then types what is left to type.
+    fn poll_switches(&mut self) {
+        let keys: Vec<AgentKey> = self.live.switched.keys().copied().collect();
+        for key in keys {
+            let Some(switch) = self.live.switched.get(&key) else { continue };
+            let current = switch.process.is_some() && switch.process == self.session_id(key);
+            let (waited, asks, more) = (switch.at.elapsed(), switch.asks, !switch.then.is_empty());
+            let given_up = more && waited >= SWITCH_WAITS;
+            if !current || given_up || (!more && waited >= SWITCH_ASKS) {
+                if let Some(left) = self.live.switched.remove(&key).filter(|s| !s.then.is_empty()) {
+                    eprintln!("task {} agent {}: not typed: {}", key.task, key.agent, left.then.join(", "));
+                    // It never got there: the menu goes by what the agent says, and the same choice is typed again.
+                    if current {
+                        self.drop_model_choice(key);
+                    }
+                }
+                continue;
+            }
+            let asked = asks
+                && waited < SWITCH_ASKS
+                && self.sessions.get(&key).zip(self.plugin_of(key).ok()).is_some_and(|(session, plugin)| {
+                    plugin.asks_to_switch(&session.with_screen(|s| last_rows(&s.contents(), DIALOG_ROWS)))
+                });
+            if asked {
+                if self.sessions.get_mut(&key).is_some_and(|s| s.write(b"\r").is_ok()) {
+                    eprintln!("task {} agent {}: confirmed the model change", key.task, key.agent);
+                    if let Some(switch) = self.live.switched.get_mut(&key) {
+                        (switch.at, switch.asks) = (Instant::now(), false);
+                    }
+                }
+            } else if more
+                && waited >= SWITCH_SETTLES
+                // What is in the input box, the user's or a message whose Enter is still due, would be sent with it.
+                && !self.live.held.contains_key(&key)
+                && !self.live.submitting.contains_key(&key)
+                && !self.drops_input_now(key)
+                && !self.waits_for_user(key)
+            {
+                let Some(next) = self.live.switched.get_mut(&key).map(|s| s.then.remove(0)) else { continue };
+                if let Err(err) = self.type_command(key, &next) {
+                    eprintln!("task {} agent {}: {next} not typed: {err:#}", key.task, key.agent);
+                    self.live.switched.remove(&key);
+                    self.drop_model_choice(key);
+                }
+                if let Some(switch) = self.live.switched.get_mut(&key) {
+                    (switch.at, switch.asks) = (Instant::now(), true);
+                }
+            }
+        }
+    }
+
+    /// Whether one of the agent's own commands can be typed into its terminal now. Unlike a message it neither waits
+    /// in the queue (a menu would open long after the click) nor goes after what the user left in the input box: it
+    /// would be sent as a part of that.
+    pub(crate) fn takes_command(&mut self, key: AgentKey) -> bool {
+        !self.has_pending(key) && !self.live.held.contains_key(&key) && self.accepts_message(key)
+    }
+
+    /// Types one of the agent's own commands (`/model …`) and enters it, for a choice the user made in Duolo's menu;
+    /// see [`Engine::takes_command`]. Not a message: the conversation doesn't get it.
+    pub(crate) fn type_command(&mut self, key: AgentKey, command: &str) -> Result<()> {
+        eprintln!("task {} agent {}: typed {command}", key.task, key.agent);
+        self.paste_into_terminal(key, command, Some(&command.into()))
+    }
+
+    /// Types the command opening one of the agent's own menus as keys, into an emptied line, as Orca does: a paste with
+    /// its Enter right behind can stay in the input box (opencode still completes the command then). All of it at once,
+    /// not a key at a time: the poller comes by four times a second, and a key of the user's meanwhile stops it.
+    pub(crate) fn type_menu(&mut self, key: AgentKey, command: &str) -> Result<()> {
+        let process = self.session_id(key).ok_or(UserError::AgentNotRunning)?;
+        eprintln!("task {} agent {}: typing {command}", key.task, key.agent);
+        self.live.in_menu.insert(key, InMenu { process, used: Instant::now(), left: None, clicked: None });
+        let process = Some(process);
+        let steps = [format!("\u{15}{command}"), "\r".into()].map(duolo_agent::ask::Step::Keys).into();
+        self.live.typing.insert(key, Typing { steps, gap: MENU_ENTER_AFTER, next: Instant::now(), process });
+        self.note_turn(key);
+        self.changes.raise();
+        Ok(())
     }
 
     /// The agent waits for the user, where an Enter would answer for them: it says so (or an approval is on the
@@ -2867,6 +3123,10 @@ impl Engine {
     /// Keys that answer the agent or stop it, not a draft of the user's: a pending Enter is dropped, queued
     /// messages are not held back.
     fn press(&mut self, key: AgentKey, bytes: &[u8]) -> Result<()> {
+        self.key_in_menu(key, bytes);
+        if let Some(switch) = self.live.switched.get_mut(&key) {
+            switch.asks = false;
+        }
         self.leave_form_to_user(key);
         self.hold_mine(key);
         self.sessions.get_mut(&key).ok_or(UserError::AgentNotRunning)?.write(bytes)
@@ -3006,6 +3266,7 @@ impl Engine {
         self.live.prompt.retain(|k, _| k.task != task);
         self.live.forms.retain(|k, _| k.task != task);
         self.live.typing.retain(|k, _| k.task != task);
+        self.live.in_menu.retain(|k, _| k.task != task);
         self.live.pending.retain(|k, _| k.task != task);
         self.live.last_sent.retain(|k, _| k.task != task);
         self.live.pending_findings.retain(|k, _| k.task != task);

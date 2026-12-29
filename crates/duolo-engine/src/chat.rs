@@ -1462,6 +1462,47 @@ submit_delay_ms = 400
         engine.shutdown();
     }
 
+    /// A session picked up again tells no default: the one going back to is named from the list.
+    #[test]
+    fn a_chat_picked_up_again_goes_back_to_the_default_model() {
+        let (_dir, mut engine, project) = engine_with_protocol("models-acp-effort.txt", "acp", "only = true\n");
+        let kind = AgentKind("fake".into());
+        let opts = crate::TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine
+            .update(|state| {
+                let task = state.task_mut(task).unwrap();
+                task.model =
+                    Some(duolo_core::TaskModel { agent: kind.clone(), id: "think".into(), effort: None, since: 0 });
+                let agent = task.agent_mut(key.agent).unwrap();
+                (agent.launched, agent.session) = (true, Some("s-1".into()));
+                Ok(())
+            })
+            .unwrap();
+        engine.start_agent(key).unwrap();
+        let wait = |engine: &mut Engine, model: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while engine.model_in_use(key).map(|(id, _)| id).as_deref() != Some(model) {
+                assert!(Instant::now() < deadline, "{:?}", engine.model_in_use(key));
+                engine.poll_events();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait(&mut engine, "think");
+        let err = engine.set_task_model(key, None, None, false).unwrap_err();
+        assert_eq!(err.downcast_ref(), Some(&UserError::ModelDefaultUnknown), "it would stay on its model");
+        assert_eq!(engine.chosen_model(key).as_deref(), Some("think"));
+
+        let mut plain = duolo_core::models::ModelInfo::new("plain");
+        plain.default = true;
+        engine.chat_models(key, vec![plain, duolo_core::models::ModelInfo::new("think")]);
+        engine.set_task_model(key, None, None, false).unwrap();
+        wait(&mut engine, "plain");
+        assert_eq!(engine.chosen_model(key), None);
+        engine.shutdown();
+    }
+
     /// An agent that runs only in chat and cannot pick its earlier session up (after a restart): it says so without
     /// pointing to a terminal it doesn't have, and a new conversation is the user's to start, told the task and the
     /// conversation so far instead of being sent the task as new.

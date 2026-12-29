@@ -32,6 +32,7 @@ pub const COMMANDS: &[&str] = &[
     "set_surface",
     "set_task_permission",
     "set_task_model",
+    "open_model_menu",
     "switch_writer",
 ];
 
@@ -123,6 +124,7 @@ mod tests {
             "set_surface",
             "set_task_permission",
             "set_task_model",
+            "open_model_menu",
             "switch_writer",
         ] {
             assert!(is_input(method), "{method} must keep its place among the typed keys");

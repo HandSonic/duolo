@@ -289,6 +289,15 @@ pub struct ModelControlsView {
     /// A change in place uses the running account. Otherwise the menu follows the next launch.
     pub account: Option<String>,
     pub live: bool,
+    /// Changing it here also makes it the agent's default for new sessions: its own command does that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub saves_default: bool,
+    /// The running terminal's model, and its reasoning level, are chosen in the agent's own menus, which
+    /// `open_model_menu` opens.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub model_menu: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub effort_menu: bool,
     pub supports_effort: bool,
     pub effort: Option<String>,
     pub default_model: Option<String>,
@@ -1503,13 +1512,17 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
         let key = task.key(a.id);
         let (model_in_use, effort_in_use) = engine.model_in_use(key).map_or((None, None), |(m, e)| (Some(m), e));
         let chat = engine.surface_of(key) == Surface::Chat;
+        let live = engine.can_set_model_live(key);
+        let (model_menu, effort_menu) = (engine.has_model_menu(key, false), engine.has_model_menu(key, true));
         let plugin = engine.agents().get(&a.kind).ok()?;
         if !chat && !plugin.picks_model() {
             return None;
         }
-        let live = engine.can_set_model_live(key);
         let (default_model, default_effort) = engine.model_defaults(key);
         Some(ModelControlsView {
+            saves_default: live && !chat && plugin.switch_saves_default(),
+            model_menu,
+            effort_menu,
             default_model,
             default_effort,
             model_in_use,

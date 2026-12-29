@@ -100,6 +100,21 @@ args = ["--model", "{model}"]
 until = "2.0.0"
 flags = ["-m"]
 list = ["models"]
+# Each id followed by the model's details, its reasoning levels (`variants`) among them. Only 1.x takes it.
+list_efforts = ["models", "--verbose"]
+format = "opencode"
+# Over ACP the level is a config option (`effort`), there while the model has levels (checked on 1.19.6). Its TUI has
+# no option for it.
+chat_effort = "protocol"
+
+# Its TUI takes no model with a command, only its own menus (checked on 1.19.6). Restarting it on another `--model`
+# doesn't change the model of a session picked up again either: it goes back to the one of the last message.
+[models.switch]
+since = "1.19.6"
+model_menu = "/models"
+effort_menu = "/variants"
+# Their headings, in the middle of the screen. After a model with levels the menu of levels follows by itself.
+menus = ["select model esc", "select variant esc"]
 
 # The same plugin handles V2 (setup) and V1 (server). The shared V2 service cannot inherit each task's
 # DUOLO_HOOK_DIR, so start a private server for terminal hooks unless the user chose a server.

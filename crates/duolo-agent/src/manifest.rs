@@ -321,6 +321,9 @@ pub struct ModelsSpec {
     pub chat_effort: Option<ChatEffort>,
     /// The command listing the models, run with the account's environment in an empty folder; empty: none.
     pub list: Vec<String>,
+    /// The same with more arguments, telling each model's reasoning levels too. An agent that refuses it (another
+    /// version) is asked with `list`.
+    pub list_efforts: Vec<String>,
     /// Optional requests sent on stdin, one a line, followed by a newline and EOF.
     pub list_stdin: Option<String>,
     /// Session-free ACP extension to query when initialization has no model state.
@@ -343,6 +346,40 @@ pub struct ModelsSpec {
     /// The ids the chat protocol reports can go in `args`. False when they are the protocol's own (Qwen Code's
     /// `$runtime|…`): that list is then for chat mode only.
     pub chat_ids: Option<bool>,
+    /// Its own commands changing the model in a running terminal; None: the terminal restarts to change it.
+    pub switch: Option<SwitchSpec>,
+}
+
+/// An agent's own commands, typed into its running terminal to change the model or reasoning level without a restart
+/// (as Orca does). One that takes the choice with the command (`model`, `effort`) is changed by Duolo; one
+/// that only has a menu for it (`model_menu`) has that opened, for the user to choose there.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwitchSpec {
+    /// The first version known to take them, when they are newer than the agent: an older one, or one whose version
+    /// isn't known yet, would send the command to the model as a message.
+    pub since: Option<String>,
+    /// `/model {model}`.
+    pub model: String,
+    /// `/effort {effort}`.
+    pub effort: String,
+    /// Words of the dialog `model` may open, asking whether to switch: with all of them on the screen right after the
+    /// command, Duolo presses Enter once, as the user already chose in its menu (as Orca does). Its default has to be
+    /// to switch, and the words only this dialog's.
+    pub confirm: Vec<String>,
+    /// What `model` takes for the agent's own default. Without it the default of the model list is named.
+    pub default_model: Option<String>,
+    /// What `effort` takes for the model's own level.
+    pub default_effort: Option<String>,
+    /// These commands also make the choice the agent's default for new sessions, which the menu tells.
+    pub saves_default: bool,
+    /// Opens the agent's own model menu.
+    pub model_menu: String,
+    /// Opens the agent's own menu of reasoning levels.
+    pub effort_menu: String,
+    /// What a line of those menus says while one is open, such as its heading; blanks count as one. One menu may follow
+    /// another: with these on the screen the user's keys still go there, not to the input box, and messages wait.
+    pub menus: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -350,7 +387,7 @@ pub struct ModelsSpec {
 pub enum ChatEffort {
     /// Start the chat process with the same arguments as the terminal.
     Args,
-    /// The chat driver sends it with the turn.
+    /// The chat driver sets it through the protocol, also between turns.
     Protocol,
 }
 
@@ -363,6 +400,8 @@ pub enum ListFormat {
     Tsv,
     Kiro,
     Pi,
+    /// `provider/model` ids, each followed by its details in JSON where `list_efforts` asks for them.
+    Opencode,
 }
 
 /// The models in a list command's output. Lines that can't be an id (blank, a heading ending in `:`, with spaces
@@ -394,11 +433,37 @@ pub(crate) fn parse_models(format: ListFormat, output: &str) -> Vec<duolo_core::
         }
         return models;
     }
+    if format == ListFormat::Opencode {
+        let mut rest = output;
+        let mut listed: Option<ModelInfo> = None;
+        while !rest.is_empty() {
+            if rest.starts_with('{') {
+                let mut details = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+                if let Some(Ok(details)) = details.next() {
+                    if let (Some(model), Some(variants)) = (&mut listed, details["variants"].as_object()) {
+                        // One called "default" leaves the level to the model: not a level of its own.
+                        model.efforts = variants.keys().filter(|v| *v != "default").cloned().collect();
+                    }
+                }
+                rest = &rest[details.byte_offset().max(1)..];
+                continue;
+            }
+            let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+            rest = after;
+            // Details that can't be read are skipped line by line: those have quotes or no slash.
+            let id = line.trim_end();
+            if id.contains('/') && !id.contains('"') {
+                listed.replace(ModelInfo::new(id)).into_iter().for_each(&mut add);
+            }
+        }
+        listed.into_iter().for_each(add);
+        return models;
+    }
     // Pi's: the model it starts on, and its level.
     let mut current = None;
     for line in output.lines().map(str::trim_end) {
         let (id, name) = match format {
-            ListFormat::Kiro => unreachable!(),
+            ListFormat::Kiro | ListFormat::Opencode => unreachable!(),
             ListFormat::Pi => {
                 let Ok(reply) = serde_json::from_str::<Value>(line) else { continue };
                 if reply["success"] != true {
@@ -1083,6 +1148,7 @@ impl Manifest {
                 "models.project_settings requires settings_key"
             );
             ensure!(models.list_stdin.is_none() || !models.list.is_empty(), "models.list_stdin requires list");
+            ensure!(models.list_efforts.is_empty() || !models.list.is_empty(), "models.list_efforts requires list");
             if let Some(method) = &models.acp_list {
                 ensure!(
                     self.chat.as_ref().is_some_and(|c| c.protocol == "acp")
@@ -1104,6 +1170,29 @@ impl Manifest {
                 models.chat_effort != Some(ChatEffort::Args) || !models.effort_args.is_empty(),
                 "models.chat_effort = args requires models.effort_args"
             );
+            if let Some(switch) = &models.switch {
+                ensure!(
+                    switch.since.as_ref().is_none_or(|v| duolo_core::text::parse_version(v).is_some()),
+                    "models.switch.since must look like 1.2.3"
+                );
+                ensure!(
+                    switch.model.is_empty() != switch.model_menu.is_empty(),
+                    "models.switch needs either model or model_menu"
+                );
+                ensure!(
+                    switch.model.is_empty() || switch.model.contains(MODEL),
+                    "models.switch.model must contain {MODEL}"
+                );
+                ensure!(
+                    switch.effort.is_empty() || (!switch.model.is_empty() && switch.effort.contains(EFFORT)),
+                    "models.switch.effort needs model and must contain {EFFORT}"
+                );
+                ensure!(switch.confirm.is_empty() || !switch.model.is_empty(), "models.switch.confirm needs model");
+                ensure!(
+                    switch.menus.is_empty() || !switch.model_menu.is_empty(),
+                    "models.switch.menus needs model_menu"
+                );
+            }
         }
         if let Some(chat) = &self.chat {
             if let Some(minimum) = &chat.minimum_version {

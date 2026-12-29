@@ -77,6 +77,11 @@ connection_errors = [
 args = ["--model", "{model}"]
 acp_list = "cursor/list_available_models"
 
+# Changing it in the running terminal, as Orca does; not yet seen live (the CLI here was signed out).
+[models.switch]
+model = "/model {model}"
+default_model = "auto"
+
 # Hooks, as Orca installs them: merged into its own ~/.cursor/hooks.json, the only user file it reads (no option or
 # variable moves it; its desktop app reads the same file, where Duolo's hook does nothing). sessionStart runs only
 # for a new chat and gives its conversation_id, the id `--resume` takes: read from its bundle (2026.12.04), not yet

@@ -242,6 +242,11 @@ export interface Task {
   modelControls?: {
     account: string | null;
     live: boolean;
+    /** Changing it also makes it the agent's default for new sessions. */
+    savesDefault?: boolean;
+    /** The running terminal's model, and its reasoning level, are chosen in the agent's own menus (`openModelMenu`). */
+    modelMenu?: boolean;
+    effortMenu?: boolean;
     supportsEffort: boolean;
     effort: string | null;
     defaultModel?: string | null;
@@ -2013,6 +2018,9 @@ export const api = {
     invoke<void>("set_task_permission", { task, permission, restart }),
   setTaskModel: (task: number, agent: number, model: string | null, effort: string | null, restart: boolean) =>
     invoke<void>("set_task_model", { task, agent, model, effort, restart }),
+  /** Opens the terminal agent's own menu of models, or of reasoning levels. */
+  openModelMenu: (task: number, agent: number, effort: boolean) =>
+    invoke<void>("open_model_menu", { task, agent, effort }),
   launchSettings: () => invoke<LaunchSettings>("launch_settings"),
   setLaunchSettings: (settings: LaunchSettings) => invoke<void>("set_launch_settings", { settings }),
   setReviewer: (task: number, kind: string) => invoke<void>("set_reviewer", { task, kind }),

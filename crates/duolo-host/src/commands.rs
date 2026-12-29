@@ -657,6 +657,11 @@ host_commands! {
         host.engine().set_task_model(key(task, agent), model, effort, restart)
     }
 
+    /// Opens the terminal agent's own menu of models, or of reasoning levels.
+    fn open_model_menu(host, task: u64, agent: u32, effort: bool) -> () {
+        host.engine().open_model_menu(key(task, agent), effort)
+    }
+
     fn start_reviewer(host, task: u64) -> u32 {
         launches();
         Ok(host.engine().start_reviewer(TaskId(task))?.agent)

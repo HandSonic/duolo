@@ -117,6 +117,8 @@ fn serve(fixture: &str, input: impl BufRead, output: &mut impl Write) {
         let _ = output.flush();
     };
     let mut last_message = String::new();
+    // The session options set so far, for a turn to tell.
+    let mut set = Vec::new();
     while let Some(line) = lines.next() {
         let Ok(received) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(kind) = kind(&received) else { continue };
@@ -130,6 +132,10 @@ fn serve(fixture: &str, input: impl BufRead, output: &mut impl Write) {
         if let Some(id) = message_id(&received) {
             last_message = id.to_string();
         }
+        if kind == "session/set_config_option" {
+            let field = |name: &str| received["params"][name].as_str().unwrap_or_default().to_string();
+            set.push(format!("{}={}", field("configId"), field("value")));
+        }
         let mut answer = String::new();
         for mut message in script {
             if let (Some(recorded), Some(id)) = (&recorded, &id) {
@@ -141,6 +147,7 @@ fn serve(fixture: &str, input: impl BufRead, output: &mut impl Write) {
             let mut text = message.to_string().replace("{answer}", &encoded[1..encoded.len() - 1]);
             // Receipts name a message by the id it was sent with: the latest one's.
             text = text.replace("{id}", &last_message);
+            text = text.replace("{set}", &set.join(" "));
             // Let a recorded response echo the model and effort sent with this turn.
             if kind == "turn/start" {
                 for field in ["model", "effort"] {

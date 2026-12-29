@@ -3012,6 +3012,8 @@ impl Engine {
         self.unsettle(key);
         self.live.forms.remove(&key);
         self.live.typing.remove(&key);
+        self.live.switched.remove(&key);
+        self.live.in_menu.remove(&key);
         self.live.prompt.remove(&key);
         self.new_session_id(key);
         if resumed {

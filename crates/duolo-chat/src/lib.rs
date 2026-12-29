@@ -89,7 +89,13 @@ impl Protocol {
 
     /// The protocol can change model and reasoning effort without replacing the session.
     pub fn can_set_model(self) -> bool {
-        self == Self::Codex
+        matches!(self, Self::Acp | Self::Codex)
+    }
+
+    /// The models it lists come with all their reasoning levels. An ACP session tells only those of the model it is
+    /// on.
+    pub fn lists_efforts(self) -> bool {
+        self != Self::Acp
     }
 
     fn driver(self) -> Arc<dyn Driver> {

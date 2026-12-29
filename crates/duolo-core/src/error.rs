@@ -124,6 +124,10 @@ pub enum UserError {
     ModelInvalid,
     #[error("cannot safely resume this session after changing model settings")]
     ModelRestartUnsafe,
+    #[error("the agent's terminal can't take a command now")]
+    ModelSwitchWait,
+    #[error("the agent's default model isn't known")]
+    ModelDefaultUnknown,
     #[error("this agent's provider has no usage-limit resets")]
     UsageResetNotOffered,
     #[error("the account isn't signed in, so its usage limit can't be reset")]
@@ -528,6 +532,8 @@ impl UserError {
             Self::UnsupportedEffort => "unsupportedEffort",
             Self::ModelInvalid => "modelInvalid",
             Self::ModelRestartUnsafe => "modelRestartUnsafe",
+            Self::ModelSwitchWait => "modelSwitchWait",
+            Self::ModelDefaultUnknown => "modelDefaultUnknown",
             Self::UsageResetNotOffered => "usageResetNotOffered",
             Self::UsageResetSignedOut => "usageResetSignedOut",
             Self::UsageResetFailed => "usageResetFailed",
@@ -1044,6 +1050,8 @@ mod tests {
             UserError::UnsupportedEffort,
             UserError::ModelInvalid,
             UserError::ModelRestartUnsafe,
+            UserError::ModelSwitchWait,
+            UserError::ModelDefaultUnknown,
             UserError::UsageResetNotOffered,
             UserError::UsageResetSignedOut,
             UserError::UsageResetFailed,

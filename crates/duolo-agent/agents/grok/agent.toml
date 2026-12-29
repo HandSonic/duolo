@@ -110,3 +110,9 @@ acp_list = "x.ai/models/list"
 # `[models].default`, which its list goes by.
 settings = "config.toml"
 resume_keeps_model = true
+
+# Changing it in the running terminal (checked on 1.0.121): saved as `[models].default` too.
+[models.switch]
+since = "1.0.121"
+model = "/model {model}"
+saves_default = true

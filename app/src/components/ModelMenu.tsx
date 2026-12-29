@@ -65,11 +65,14 @@ export function useModels(
       asked.current++;
     };
   }, [agent, account, listed, task]);
+  const recheck = () => {
+    if (!loading) void load("never");
+  };
   // Session-only catalogs may arrive after the footer was mounted. Recheck the cache on demand.
   const onOpen = () => {
-    if (!loading && (!models || !models.canList)) void load("never");
+    if (!models || !models.canList) recheck();
   };
-  return { models, loading, onOpen, refresh: () => void load("now") };
+  return { models, loading, onOpen, recheck, refresh: () => void load("now") };
 }
 
 /**

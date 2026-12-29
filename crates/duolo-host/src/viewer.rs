@@ -94,6 +94,7 @@ pub const ALLOWED: &[&str] = &[
     "set_surface",
     "set_task_permission",
     "set_task_model",
+    "open_model_menu",
     "start_reviewer",
     "switch_writer",
     "resume_earlier_session",

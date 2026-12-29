@@ -141,7 +141,8 @@ approval = [
   "enter to confirm", "enter continue", "enter to continue",
 ]
 busy = ["esc to interrupt", "esc to cancel"]
-choosing = ["enter to confirm", "enter continue", "enter to continue"]
+# "enter select", "enter default": the two lists of `/model`, the models and then the levels.
+choosing = ["enter to confirm", "enter continue", "enter to continue", "enter select", "enter default"]
 
 [keys]
 interrupt = "\u001B"
@@ -207,3 +208,10 @@ settings_key = "model"
 project_settings = [".codex/config.toml"]
 resume_keeps_model = true
 strict = true
+
+# Changing them in the running terminal: its own menu, which has the models the account can use and asks for the level
+# next, as Orca does (checked on 0.177.3). There Enter saves the choice as the default, `s` keeps it to the session.
+[models.switch]
+model_menu = "/model"
+# The last line of its lists: the models, the levels, and "More reasoning…" of those.
+menus = ["enter select · esc back", "enter default · s session"]

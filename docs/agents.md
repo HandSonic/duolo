@@ -271,15 +271,28 @@ args = ["--model", "{model}"]  # 在终端里启动写代码的 Agent 时加上�
 # until = "2.0.0"          # From this version on the terminal takes no args (OpenCode 2's TUI); it starts on its own default
 flags = ["-m"]             # 也是选模型的参数（别名）：用户在设置里多带的参数里有了 args 或 flags 里的，Duolo 就不加
 effort_args = ["--effort", "{effort}"]  # Optional. Use a level from the model catalog.
-chat_effort = "args"       # Optional. Reuse effort_args in chat, or use "protocol" for per-turn support.
+chat_effort = "args"       # Optional. Reuse effort_args in chat, or use "protocol" where the chat protocol sets it (Codex, ACP's thought_level option)
 list = ["models"]          # 列出模型的命令，在一个空的临时目录里带着账号的环境变量运行；没有就不写
-format = "lines"           # lines, tsv, kiro (JSON), or pi (RPC response)
+# list_efforts = ["models", "--verbose"]  # Optional. The same listing with each model's reasoning levels; a version that refuses it is asked with list
+format = "lines"           # lines, tsv, kiro (JSON), pi (RPC response), or opencode (ids, each with its details in JSON)
 settings = "settings.json" # Optional. The settings file in its data folder that sets the default model: the list is looked up again once it changes
 settings_key = "model"     # Optional. The field of that file (JSON or TOML) with the default model, by id or name: for a list that does not mark it
 project_settings = [".toy/settings.json"]  # Optional. Files in the task's folder where a project sets a default of its own, in the same field
 resume_keeps_model = false # Optional. A session picked up again stays on its last model unless args name one: going back to the default names it
 strict = false             # Only a complete list can rule out a model.
 chat_ids = false           # 聊天协议给的编号不能用在 args 里（Qwen 的 `$runtime|…`）：那份列表只在聊天模式下用；默认 true
+
+[models.switch]            # Optional. Its own commands changing the model in a running terminal; without them the terminal restarts
+# since = "2.0.0"          # The first version that takes them; an older one would send them to the model as a message
+model = "/model {model}"   # Either this or model_menu
+effort = "/effort {effort}"  # Optional, with model
+default_model = "default"  # Optional. What model takes for the agent's own default; without it the list's default is named
+default_effort = "auto"    # Optional. The same for effort
+saves_default = false      # The commands also change the agent's default for new sessions: the menu says so
+# confirm = ["switch model?"]  # Optional. Words of the dialog asking whether to switch, where Duolo presses Enter once (see below)
+# model_menu = "/model"    # Opens its own menu of models, for the user to choose there
+# effort_menu = "/variants"  # Optional. Its own menu of reasoning levels, when it is another one
+# menus = ["select model esc"]  # Optional. A line of those menus (lower case), such as the heading: one may open another
 
 [chat]                     # 聊天模式：不开终端，Duolo 通过协议和它对话、自己画界面；没有就只能在终端里用
 protocol = "acp"           # acp (Agent Client Protocol), claude (stream-json), codex (app-server), pi (native JSONL RPC)
@@ -346,6 +359,27 @@ Claude 可以逐段返回文本，Codex 普通审阅按消息返回。原生自�
 - 思考强度的选项来自当前模型的列表。终端模式按 `effort_args` 添加参数。用户已用额外参数设置强度时沿用用户的值，
   例如 `-c model_reasoning_effort=low` 会覆盖任务选择，其他 `-c` 配置不受影响。聊天模式下，Claude 使用相同的启动参数，
   Codex 通过 `turn/start` 传入模型和强度，改动从下一轮生效。
+- 终端里换模型：插件有 `[models.switch]` 的，Duolo 在正在运行的终端里输入 Agent 自己的命令，不重启（做法同 Orca）；
+  没有的，请用户确认后重启并接回会话。
+  - 命令能带上选择的写 `model`、`effort`，Duolo 一条一条输入，前一条稳定了再输下一条；恢复默认时项目自己的默认模型（`project_settings`）优先于 `default_model`；只有菜单的写 `model_menu`、
+    `effort_menu`，Duolo 像按键一样输入命令（不是粘贴）把菜单打开，由用户在里面选。
+  - 输入框里有用户没发的内容、Agent 在等用户、有消息在排队时不输入，报 `modelSwitchWait`。
+  - 切换之后、菜单开着时，排队的消息先等着，免得它的回车替用户选。菜单离没离开看用户按的键（桌面、手机、
+    停止按钮都算）：回车、在编号列表里按数字是选了，Esc、Ctrl+C 是没选；点击要看 2 秒后同一个菜单还在不在，不在了才算选了
+    （点到菜单外面把它关掉也会算）；5 分钟没人按键也算离开。选了才清掉任务里存的模型，
+    以 Agent 自己报告的为准。之后还会再弹一个列表的（Codex 选完模型选强度），把每个列表固定的一行
+    （标题或底部提示）写进 `menus`：看得到它时，用户按的键不算进输入框，消息继续等。
+  - 模型和强度一起换时，强度那条等输入框空了再输入，最多等 60 秒；还是没输进去，就清掉任务里存的选择，不显示没生效的设置。
+  - `confirm` 是命令之后可能弹出的“要不要切换”对话框里的字。刚输入完命令、画面上这些字都在、用户没按过键时，Duolo 按一次回车。
+    只能写这个对话框独有的字，而且它默认选中的必须是“切换”。
+- ACP 会话里换模型不用重新启动，下一轮生效。强度是 `category` 为 `thought_level` 的配置项（OpenCode 的 `effort`），
+  用 `session/set_config_option` 设置，只设当前模型列出的值；选项里有 `default` 时，恢复默认强度就设成它。
+  插件要声明 `chat_effort = "protocol"` 界面才显示强度，目前只有 OpenCode 声明了。
+  - 模型列表里一个强度一项、配置项里又把两者拆开的（Antigravity：`gemini-4-neon-high` 对 `gemini-4-neon` + `high`），
+    以列表里的编号为准，不另外显示强度；它按配置项报告变化时，换算回列表里的编号。
+  - 会话只说当前模型有哪些强度，其他模型的沿用已知的（`ModelList::with_efforts_of`）。OpenCode 1.x 用 `models --verbose`
+    一次列出所有模型的；2.x 不认这个参数，退回 `models`，每个模型的强度要等会话切换到它才知道。
+  - 没选强度时不设，用 Agent 自己的：OpenCode 1.x 的 ACP 会用模型的第一档（通常是 `low`），和它终端里的默认（不带 variant）不同。
 
 只有 `schema`、`id`、`name`、`command` 必填。写了不认识的字段会报错，免得拼错了没发现。
 图标是单色 SVG（16×16），当作遮罩用，颜色取 `icon_color`；没有图标时显示首字母。

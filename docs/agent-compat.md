@@ -77,6 +77,9 @@ Codex、Grok、Antigravity、DeepSeek Harness 还没测到。Windows 收不到 O
   目录还在（直接在项目文件夹里运行的任务）就不动。换过账号的，只清最后用的那个账号的配置，别的账号里留下的是没用的旧记录，不影响什么。
 - 升级提示：`always_args`、`env`（config.toml 的 `args` 换不掉它们，用户改了参数也不会把它丢掉）。
 - 实在避免不了的对话框：`[screen]` 的 `approval`、`choosing` 写全，Duolo 在这时不发消息（`Engine::submit` 排队）。
+- 唯一一个 Duolo 替用户按回车的对话框：用户在 Duolo 里选了模型，Duolo 输入 `/model …` 之后 Claude Code 再问一次“Switch model?”。
+  用户已经选过了，它默认选中的就是切换，所以同 Orca 一样按一次回车。只认 `[models.switch].confirm` 里写的字，只在命令之后 5 秒内，
+  用户按过键就不按。字改了的话认不出来，对话框留给用户，不会误选。
 - 发出去的回车被吞掉：有的 Agent 刚启动时会话还没准备好，输入框收下文字却不理回车（DeepSeek Harness 最多 24 秒）。
   插件写 `[keys].submit_retry` 的，Duolo 数它报告 working（OSC 7501）的次数：粘贴之后多了一次就算收下了；没有，就隔一会儿再按一次回车，
   还没开始报告时等它的第一份报告（`LiveState::submitting`，`live.rs` 的 `poll_submits`）。不报告状态的 Agent 不重按。

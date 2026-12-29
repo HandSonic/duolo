@@ -11,12 +11,24 @@ use duolo_core::text::{is_older, version_in};
 use crate::accounts::{self, Account};
 use crate::hooks::{self, HookEvent};
 use crate::manifest::{
-    AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, PromptVia, Screen, TrustScope, TrustSpec, EFFORT, INSTRUCTIONS,
-    INSTRUCTIONS_JSON, SESSION, SETTINGS,
+    AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, PromptVia, Screen, SwitchSpec, TrustScope, TrustSpec, EFFORT,
+    INSTRUCTIONS, INSTRUCTIONS_JSON, MODEL, SESSION, SETTINGS,
 };
 use crate::transcript::{self, Home, Sessions, Watch};
 use crate::trust;
 use crate::usage::UsageLocation;
+
+/// A change of model settings in a running terminal ([`Plugin::switch_commands`]). None: the agent's own default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModelSwitch<'a> {
+    pub model: Option<&'a str>,
+    pub model_changes: bool,
+    pub effort: Option<&'a str>,
+    pub effort_changes: bool,
+    /// The default model as the agent's list has it, and the default level of the model changed to.
+    pub listed_model: Option<&'a str>,
+    pub listed_effort: Option<&'a str>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Plugin {
@@ -785,7 +797,7 @@ impl Plugin {
         }
     }
 
-    /// Its chat driver sends the level with each turn and checks it against the session's model itself.
+    /// Its chat driver sets the level through the protocol and checks it against the session's model itself.
     pub fn chat_checks_effort(&self) -> bool {
         self.manifest.models.as_ref().is_some_and(|spec| spec.chat_effort == Some(ChatEffort::Protocol))
     }
@@ -814,14 +826,91 @@ impl Plugin {
         if (chat && spec.chat_effort != Some(ChatEffort::Args)) || self.sets_effort(extra_args) {
             return Vec::new();
         }
-        // A catalog token must never become an extra option or a structured configuration value.
-        if effort.is_empty()
-            || effort.starts_with('-')
-            || !effort.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-        {
+        if !is_effort_name(effort) {
             return Vec::new();
         }
         spec.effort_args.iter().map(|arg| arg.replace(EFFORT, effort)).collect()
+    }
+
+    /// Its own commands for changing the model in a running terminal (`[models.switch]`), when the installed version
+    /// is known to take them.
+    fn switch(&self) -> Option<&SwitchSpec> {
+        let spec = self.manifest.models.as_ref()?.switch.as_ref()?;
+        let known = match &spec.since {
+            Some(since) => self.version().is_some_and(|v| !is_older(&v, since)),
+            None => true,
+        };
+        (self.picks_model() && known).then_some(spec)
+    }
+
+    /// Its running terminal takes another model by a command ([`Self::switch_commands`]).
+    pub fn switches_model(&self) -> bool {
+        self.switch().is_some_and(|s| !s.model.is_empty())
+    }
+
+    /// Those commands make the choice its default for new sessions too.
+    pub fn switch_saves_default(&self) -> bool {
+        self.switch().is_some_and(|s| s.saves_default)
+    }
+
+    /// `screen` (its bottom rows) asks whether to switch the model as its command just said (`[models.switch].confirm`).
+    pub fn asks_to_switch(&self, screen: &str) -> bool {
+        // Without blanks: a dialog wraps where the terminal is narrow.
+        let bare = |text: &str| text.split_whitespace().collect::<String>().to_lowercase();
+        let screen = bare(screen);
+        self.switch().is_some_and(|s| !s.confirm.is_empty() && s.confirm.iter().all(|w| screen.contains(&bare(w))))
+    }
+
+    /// Which of its own menus is on `screen`, by its place in `[models.switch].menus`.
+    pub fn menu_on(&self, screen: &str) -> Option<usize> {
+        let words = self.switch().map(|s| s.menus.as_slice()).filter(|words| !words.is_empty())?;
+        screen.lines().find_map(|line| {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            words.iter().position(|w| !w.is_empty() && line.contains(w.as_str()))
+        })
+    }
+
+    /// The command opening its own menu of models, or of reasoning levels, in a running terminal: for one that takes
+    /// no choice with a command.
+    pub fn switch_menu(&self, effort: bool) -> Option<&str> {
+        let spec = self.switch()?;
+        let command = if effort { &spec.effort_menu } else { &spec.model_menu };
+        (!command.is_empty()).then_some(command.as_str())
+    }
+
+    /// Its running terminal has a command for the reasoning level.
+    pub fn switch_sets_effort(&self) -> bool {
+        self.switch().is_some_and(|s| !s.effort.is_empty())
+    }
+
+    /// That command has a word for the model's own level.
+    pub fn switch_names_default_effort(&self) -> bool {
+        self.switch_sets_effort() && self.switch().is_some_and(|s| s.default_effort.is_some())
+    }
+
+    /// What to type into its running terminal for `change`, in order; empty when nothing changes. None when it can't
+    /// be said: it has no such command, or its default has to be named and isn't known.
+    pub fn switch_commands(&self, change: &ModelSwitch<'_>) -> Option<Vec<String>> {
+        let spec = self.switch().filter(|s| !s.model.is_empty())?;
+        let named = |chosen: Option<&str>, word: &Option<String>, listed: Option<&str>| {
+            chosen.or(word.as_deref()).or(listed).map(str::to_string)
+        };
+        let model = || {
+            let id = named(change.model, &spec.default_model, change.listed_model)?;
+            is_model_name(&id).then_some(id)
+        };
+        let mut commands = Vec::new();
+        if change.model_changes {
+            commands.push(spec.model.replace(MODEL, &model()?));
+        }
+        if change.effort_changes {
+            if spec.effort.is_empty() {
+                return None;
+            }
+            let level = named(change.effort, &spec.default_effort, change.listed_effort)?;
+            commands.push(spec.effort.replace(EFFORT, Some(level.as_str()).filter(|e| is_effort_name(e))?));
+        }
+        Some(commands)
     }
 
     /// The ids its chat protocol reports can be passed in the terminal too (`[models].chat_ids`). An agent without
@@ -832,7 +921,15 @@ impl Plugin {
 
     /// The command listing its models (`[models].list`), with its start environment; None when it has none.
     pub fn model_list(&self) -> Option<OneShot> {
-        let args = &self.manifest.models.as_ref()?.list;
+        self.model_command(&self.manifest.models.as_ref()?.list)
+    }
+
+    /// The same telling the models' reasoning levels too (`[models].list_efforts`), which some versions refuse.
+    pub fn model_list_efforts(&self) -> Option<OneShot> {
+        self.model_command(&self.manifest.models.as_ref()?.list_efforts)
+    }
+
+    fn model_command(&self, args: &[String]) -> Option<OneShot> {
         (!args.is_empty()).then(|| OneShot {
             argv: std::iter::once(self.command().to_string()).chain(args.iter().cloned()).collect(),
             env: self.start_env(),
@@ -1354,6 +1451,13 @@ pub fn is_model_name(model: &str) -> bool {
     !model.is_empty() && !model.starts_with('-') && !model.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// A reasoning level as a catalog names it: never an extra option, a structured configuration value or more words.
+fn is_effort_name(effort: &str) -> bool {
+    !effort.is_empty()
+        && !effort.starts_with('-')
+        && effort.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
 /// The flag or configuration key carrying a placeholder in a launch template.
 fn option_name<'a>(args: &'a [String], placeholder: &str) -> Option<&'a str> {
     let at = args.iter().position(|a| a.contains(placeholder))?;
@@ -1526,6 +1630,64 @@ fn list_in_folders(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_terminal_is_told_the_model_in_its_agents_own_words() {
+        let registry = crate::Registry::builtin();
+        let plugin = |id: &str, version: &str| {
+            let mut plugin = registry.get(&AgentKind(id.into())).unwrap().clone();
+            plugin.manifest.command = format!("switch-test-{id}-{version}");
+            process::remember(plugin.command(), &["--version".into()], version);
+            plugin
+        };
+        let both = ModelSwitch { model_changes: true, effort_changes: true, ..Default::default() };
+        let to = ModelSwitch { model: Some("m"), effort: Some("high"), ..both };
+        let says = |plugin: &Plugin, change: ModelSwitch<'_>| plugin.switch_commands(&change);
+        let commands = |all: &[&str]| Some(all.iter().map(|c| c.to_string()).collect::<Vec<_>>());
+
+        let claude = plugin("claude", "2.1.345");
+        assert_eq!(says(&claude, to), commands(&["/model m", "/effort high"]));
+        assert_eq!(says(&claude, both), commands(&["/model default", "/effort auto"]));
+        assert_eq!(says(&claude, ModelSwitch { effort_changes: false, ..to }), commands(&["/model m"]));
+        assert_eq!(says(&claude, ModelSwitch::default()), commands(&[]));
+        assert!(claude.switch_saves_default());
+
+        let dialog = "Switch model?\n This conversation is cached for the\n  current model. Switching to Sonnet";
+        assert!(claude.asks_to_switch(dialog));
+        assert!(!claude.asks_to_switch("Switch model?\n1. Yes"), "only that dialog");
+        assert!(!plugin("claude", "2.1.0").switches_model(), "it would get the command as a message");
+
+        let grok = plugin("grok", "1.0.121");
+        assert_eq!(says(&grok, ModelSwitch { effort_changes: false, ..to }), commands(&["/model m"]));
+        assert_eq!(says(&grok, to), None, "no command for the level");
+        assert_eq!(says(&grok, ModelSwitch { model_changes: true, ..Default::default() }), None, "default not known");
+        let listed = ModelSwitch { model_changes: true, listed_model: Some("d"), ..Default::default() };
+        assert_eq!(says(&grok, listed), commands(&["/model d"]));
+        let more = ModelSwitch { effort: Some("high --yolo"), ..to };
+        assert_eq!(says(&claude, more), None, "a level is one word");
+        assert!(plugin("cursor-cli", "1").switches_model());
+
+        for menu in ["codex", "gemini", "antigravity"] {
+            let plugin = plugin(menu, "1.0.0");
+            assert!(!plugin.switches_model());
+            assert_eq!((plugin.switch_menu(false), plugin.switch_menu(true)), (Some("/model"), None), "{menu}");
+        }
+        for footer in ["  enter select · esc back", "  enter default · s session · esc back"] {
+            assert!(plugin("codex", "1.0.0").menu_on(footer).is_some(), "{footer}");
+        }
+        assert!(plugin("gemini", "0.74.1").menu_on("│ (Press Esc to close)   │").is_some());
+        for esc in ["Go Back", "Clear search"] {
+            let footer = format!("Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc {esc}");
+            assert!(plugin("antigravity", "1.6.5").menu_on(&footer).is_some(), "{footer}");
+        }
+        let opencode = plugin("opencode", "1.19.6");
+        assert!(!opencode.switches_model());
+        assert_eq!((opencode.switch_menu(false), opencode.switch_menu(true)), (Some("/models"), Some("/variants")));
+        assert!(opencode.menu_on("  Build · GPT\n   Select variant               esc   Context\n  Search").is_some());
+        assert!(opencode.menu_on("I'd select variant two.\nesc interrupt").is_none());
+        assert_eq!(plugin("opencode", "2.0.21").switch_menu(false), None);
+        assert_eq!(claude.switch_menu(false), None);
+    }
 
     #[test]
     fn review_takes_the_provider_from_the_accounts_settings() {
@@ -1815,11 +1977,14 @@ mod tests {
         let registry = crate::Registry::builtin();
         let claude = registry.get(&AgentKind("claude".into())).unwrap();
         let codex = registry.get(&AgentKind("codex".into())).unwrap();
+        let opencode = registry.get(&AgentKind("opencode".into())).unwrap();
+        assert!(opencode.chat_checks_effort());
         let other = plugin("[models]\nargs = [\"--model\", \"{model}\"]");
         for chat in [false, true] {
             assert!(claude.picks_effort(chat));
             assert!(codex.picks_effort(chat));
             assert!(!other.picks_effort(chat));
+            assert_eq!(opencode.picks_effort(chat), chat, "its TUI has no option for the level");
             assert!(other.effort_args("high", &[], chat).is_empty());
             assert_eq!(claude.effort_args("high", &[], chat), ["--effort", "high"]);
             assert!(claude.effort_args("high", &["--effort=low".into()], chat).is_empty());
@@ -1863,6 +2028,46 @@ mod tests {
         assert_eq!((pi[0].default, pi[1].default), (false, true), "the one it starts on");
         assert_eq!(pi[1].default_effort.as_deref(), Some("high"));
         assert!(parse_models(ListFormat::Kiro, "Sign in first").is_empty());
+    }
+
+    /// As `opencode models` and `opencode models --verbose` (1.19.6) print them.
+    #[test]
+    fn opencode_lists_each_models_levels_with_its_details() {
+        use crate::manifest::{parse_models, ListFormat};
+        let listed = |out: &str| -> Vec<_> {
+            parse_models(ListFormat::Opencode, out).into_iter().map(|m| (m.id, m.efforts)).collect()
+        };
+        let none: [&str; 0] = [];
+        let levels = |id: &str, levels: &[&str]| (id.to_string(), levels.iter().map(|l| l.to_string()).collect());
+        assert_eq!(listed("a/one\na/two\n"), [levels("a/one", &none), levels("a/two", &none)]);
+        let verbose = r#"a/one
+{
+  "id": "one",
+  "api": {
+    "url": "https://example.com/v1"
+  },
+  "variants": {
+    "low": {},
+    "high": {
+      "reasoningEffort": "high"
+    },
+    "default": {}
+  }
+}
+a/two
+{
+  "variants": {}
+}
+a/b/three
+{"variants": {"max": {}}}
+"#;
+        let expected = [levels("a/one", &["low", "high"]), levels("a/two", &none), levels("a/b/three", &["max"])];
+        assert_eq!(listed(verbose), expected);
+        assert_eq!(listed(&verbose.replace('\n', "\r\n")), expected);
+        // Details cut off, or of another shape, still leave the ids.
+        assert_eq!(listed("a/one\n{\n  \"url\": \"x/y\",\n"), [levels("a/one", &none)]);
+        assert_eq!(listed("a/one\n{\"variants\": [1]}\na/two"), [levels("a/one", &none), levels("a/two", &none)]);
+        assert!(listed("Unrecognized flag: --verbose\n").is_empty());
     }
 
     #[test]
@@ -1928,6 +2133,7 @@ mod tests {
         assert!(manifest("[models]\nargs = [\"--model\", \"{model}\"]\nformat = \"csv\"").is_err());
         let with_effort = |s: &str| manifest(&format!("[models]\nargs = [\"--model\", \"{{model}}\"]\n{s}"));
         assert!(with_effort("effort_args = [\"--effort\"]").is_err());
+        assert!(with_effort("list_efforts = [\"models\", \"--verbose\"]").is_err());
         assert!(with_effort("chat_effort = \"protocol\"").is_err());
         assert!(with_effort("chat_effort = \"args\"\n[chat]\nprotocol = \"claude\"").is_err());
     }

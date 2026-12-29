@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -12,13 +13,15 @@ use serde_json::{json, Value};
 
 use crate::conversation::{tool_name, Conversation};
 use crate::detail::{self, FilePatch};
-use crate::rpc::{wait, Failure, Incoming, RpcError};
-use crate::{CommandInfo, Driver, Link, Login, LoginCommand, ModelSelection, Outgoing, Spec, SETUP_TIMEOUT};
+use crate::rpc::{wait, Failure, Incoming, Reply, RpcError};
+use crate::{lock, CommandInfo, Driver, Link, Login, LoginCommand, ModelSelection, Outgoing, Spec, SETUP_TIMEOUT};
 
 /// ACP's error for "sign in first" (`auth_required`).
 const AUTH_REQUIRED: i64 = -32000;
 /// Signing in may wait for the user in the browser.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The value of a reasoning level option that leaves the level to the model (OpenCode): not a level of its own.
+const DEFAULT_LEVEL: &str = "default";
 
 #[derive(Default)]
 pub(crate) struct Acp {
@@ -28,6 +31,16 @@ pub(crate) struct Acp {
     logins: Mutex<Vec<Login>>,
     /// It can open an earlier session again (`loadSession`, or `session/resume`).
     picks_up: AtomicBool,
+    choices: Mutex<Choices>,
+}
+
+/// What the session can be set to.
+#[derive(Default)]
+struct Choices {
+    /// The reply that opened the session, with its `configOptions` as they were told last.
+    config: Value,
+    /// The models it offers. Only the levels of the model it is on are told: the others get theirs once it was on them.
+    offered: Vec<ModelInfo>,
 }
 
 /// It refused for want of signing in.
@@ -110,12 +123,7 @@ impl Driver for Acp {
                         link.context(news["used"].as_u64().unwrap_or_default(), news["size"].as_u64());
                     }
                     // Changed within the session, by one of the agent's own commands for instance.
-                    Some("config_option_update") => {
-                        let now = current(news);
-                        if now.model.is_some() {
-                            link.inner().in_use = now;
-                        }
-                    }
+                    Some("config_option_update") => self.configured(link, &news["configOptions"]),
                     Some("available_commands_update") => link.commands(commands(&news["availableCommands"])),
                     _ => link.conversation(|c| update(c, news)),
                 }
@@ -197,6 +205,12 @@ impl Driver for Acp {
             .inspect_err(|failure| self.refused(link, failure))
     }
 
+    fn set_model(&self, link: &Link, choice: ModelSelection) {
+        if let Err(failure) = self.change(link, &choice) {
+            self.refused(link, &failure);
+        }
+    }
+
     fn picks_up(&self) -> bool {
         self.picks_up.load(Ordering::Relaxed)
     }
@@ -256,7 +270,7 @@ impl Acp {
             match loaded {
                 Ok(loaded) => {
                     link.set_session(id);
-                    return pick_model(link, spec, id, &loaded, false);
+                    return self.choose(link, spec, &loaded, false);
                 }
                 // Signing in comes first: the session is picked up after.
                 Err(failure) if wants_login(&failure) => return Err(failure),
@@ -270,7 +284,7 @@ impl Acp {
             match wait(&link.rpc.request("session/resume", resume), Some(SETUP_TIMEOUT)) {
                 Ok(resumed) => {
                     link.set_session(id);
-                    return pick_model(link, spec, id, &resumed, false);
+                    return self.choose(link, spec, &resumed, false);
                 }
                 Err(failure) if wants_login(&failure) => return Err(failure),
                 Err(_) => {}
@@ -285,9 +299,184 @@ impl Acp {
             .as_str()
             .ok_or_else(|| Failure::Rejected(RpcError { code: 0, message: "no sessionId".into() }))?;
         link.set_session(id);
-        pick_model(link, spec, id, &created, true)?;
+        self.choose(link, spec, &created, true)?;
         link.first_prompt(spec);
         Ok(())
+    }
+
+    /// Lists the models the session offers, then sets the model and level asked for. A rejected choice leaves it on
+    /// its own. A session picked up again (`created` false) whose reply lists no models says nothing of them: it may
+    /// still be on the one set when it was made.
+    fn choose(&self, link: &Link, spec: &Spec, reply: &Value, created: bool) -> Result<(), Failure> {
+        let mut offered = session_models(reply);
+        *lock(&self.choices) = Choices { config: reply.clone(), offered: Vec::new() };
+        if offered.is_empty() && !created {
+            return Ok(());
+        }
+        if !created {
+            // What it is on is the session's own by now, not what a new one starts with.
+            offered.iter_mut().for_each(|m| m.default = false);
+        }
+        let on = current(reply);
+        if let Some(m) = offered.iter_mut().find(|m| Some(&m.id) == on.model.as_ref()) {
+            m.efforts = levels(reply);
+        }
+        lock(&self.choices).offered.clone_from(&offered);
+        link.models(offered);
+        {
+            let mut inner = link.inner();
+            if created {
+                // Going back to the default level is leaving it to the model, where the session has that.
+                let effort = on.effort.clone().filter(|_| !offers_level(reply, DEFAULT_LEVEL));
+                inner.model_defaults = ModelSelection { model: on.model.clone(), effort };
+            }
+            inner.in_use = on;
+        }
+        if let Some(model) = &spec.model {
+            if !self.select_model(link, model)? {
+                link.model_refused(model);
+                // The level was chosen for that model.
+                return Ok(());
+            }
+        }
+        match &spec.effort {
+            Some(level) => self.select_level(link, level),
+            None => Ok(()),
+        }
+    }
+
+    /// Changes the model and level between turns.
+    fn change(&self, link: &Link, choice: &ModelSelection) -> Result<(), Failure> {
+        let (on, defaults) = {
+            let inner = link.inner();
+            (inner.in_use.clone(), inner.model_defaults.clone())
+        };
+        // A session picked up again doesn't tell the default model: without one chosen it stays on its own.
+        let model = choice.model.as_ref().or(defaults.model.as_ref()).filter(|m| on.model.as_ref() != Some(m));
+        if let Some(model) = model {
+            if !self.select_model(link, model)? {
+                // Said as running on the default model (`ModelUnavailable`).
+                link.model_refused(model);
+                let default = defaults.model.as_ref().filter(|m| *m != model && on.model.as_ref() != Some(m));
+                if let Some(default) = default {
+                    self.select_model(link, default)?;
+                }
+                return Ok(());
+            }
+        }
+        let level = match &choice.effort {
+            Some(level) => Some(level.clone()),
+            // The agent picks the level of a model it just changed to.
+            None if model.is_some() => None,
+            None if offers_level(&lock(&self.choices).config, DEFAULT_LEVEL) => Some(DEFAULT_LEVEL.to_string()),
+            None => defaults.effort.filter(|_| on.model == defaults.model),
+        };
+        level.map_or(Ok(()), |level| self.select_level(link, &level))
+    }
+
+    /// Sets the session's model: as a config option where it is one, or as the session's model. False when the agent
+    /// refuses it.
+    fn select_model(&self, link: &Link, model: &str) -> Result<bool, Failure> {
+        let config = lock(&self.choices).config.clone();
+        // Prefer the setting that advertised this id. An incomplete picker can still accept a custom id.
+        let listed = is_listed(&config, model);
+        let option = model_option(&config).filter(|o| !listed || select_options(o).any(|v| v["value"] == model));
+        let request = match option {
+            Some(option) => set_option(link, option, model),
+            None => link.rpc.request("session/set_model", json!({"sessionId": link.session(), "modelId": model})),
+        };
+        let set = match wait(&request, Some(SETUP_TIMEOUT)) {
+            Err(failure) if wants_login(&failure) => return Err(failure),
+            Err(Failure::Rejected(_)) => return Ok(false),
+            set => set?,
+        };
+        {
+            // The options told now are this model's, also where they don't name it (`models`).
+            let mut inner = link.inner();
+            if inner.in_use.model.as_deref() != Some(model) {
+                inner.in_use = ModelSelection { model: Some(model.to_string()), effort: None };
+            }
+        }
+        if set["configOptions"].is_array() {
+            self.configured(link, &set["configOptions"]);
+        } else {
+            self.only_confirmed(model);
+        }
+        let mut inner = link.inner();
+        // Another model may have another level: only what the reply, or an update before it, says of it.
+        if inner.in_use.model.as_deref() != Some(model) {
+            inner.in_use = ModelSelection { model: Some(model.to_string()), effort: current(&set).effort };
+        }
+        Ok(true)
+    }
+
+    /// The agent took the model without telling the options it has now: the ones known say so, and no level, which was
+    /// the last model's. Unless an update before the reply told them.
+    fn only_confirmed(&self, model: &str) {
+        let mut choices = lock(&self.choices);
+        // Its models may also be set apart from the options (`models`).
+        let id = match model_option(&choices.config) {
+            Some(option) if option["currentValue"] == model => return,
+            option => option.map(|o| o["id"].clone()),
+        };
+        for option in choices.config["configOptions"].as_array_mut().into_iter().flatten() {
+            if Some(&option["id"]) == id.as_ref() {
+                option["currentValue"] = json!(model);
+            } else if option["category"] == "thought_level" {
+                option["currentValue"] = Value::Null;
+            }
+        }
+    }
+
+    /// Sets the reasoning level, when the model the session is on has it. One the agent refuses leaves it on its own.
+    fn select_level(&self, link: &Link, level: &str) -> Result<(), Failure> {
+        let mut config = lock(&self.choices).config.clone();
+        let Some(option) = level_option(&config).filter(|o| o["currentValue"] != level) else { return Ok(()) };
+        if !offers_level(&config, level) {
+            return Ok(());
+        }
+        let set = match wait(&set_option(link, option, level), Some(SETUP_TIMEOUT)) {
+            Err(failure) if wants_login(&failure) => return Err(failure),
+            Err(Failure::Rejected(_)) => return Ok(()),
+            set => set?,
+        };
+        if set["configOptions"].is_array() {
+            self.configured(link, &set["configOptions"]);
+        } else {
+            // Only confirmed.
+            let id = option["id"].clone();
+            let options = config["configOptions"].as_array_mut().into_iter().flatten();
+            options.filter(|o| o["id"] == id).for_each(|o| o["currentValue"] = json!(level));
+            self.configured(link, &config["configOptions"]);
+        }
+        Ok(())
+    }
+
+    /// The session's options are now these (all of them, as ACP tells them): the model and level it is on, and the
+    /// levels that model has.
+    fn configured(&self, link: &Link, options: &Value) {
+        // With the models listed as the session opened, for ids the options don't have; which one it was on is past.
+        let listed = lock(&self.choices).config["models"]["availableModels"].clone();
+        let news = json!({"configOptions": options, "models": {"availableModels": listed}});
+        if !options.is_array() {
+            return;
+        }
+        let now = current(&news);
+        let model = {
+            let mut inner = link.inner();
+            // The model may be set apart from the options (`models`).
+            let model = now.model.or_else(|| inner.in_use.model.clone());
+            inner.in_use = ModelSelection { model: model.clone(), effort: now.effort };
+            model
+        };
+        let mut choices = lock(&self.choices);
+        choices.config["configOptions"] = options.clone();
+        let levels = levels(&news);
+        let on = choices.offered.iter_mut().find(|m| Some(&m.id) == model.as_ref());
+        if let Some(on) = on.filter(|m| m.efforts != levels) {
+            on.efforts = levels;
+            link.models(choices.offered.clone());
+        }
     }
 }
 
@@ -317,10 +506,10 @@ fn session_models(session: &Value) -> Vec<ModelInfo> {
 /// The model and thinking level a session is on, as the reply opening it (or changing an option) says.
 fn current(session: &Value) -> ModelSelection {
     let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-    let level = session["configOptions"].as_array().into_iter().flatten().find(|o| o["category"] == "thought_level");
+    let chosen = || model_with_level(session).or_else(|| text(&model_option(session)?["currentValue"]));
     ModelSelection {
-        model: text(&session["models"]["currentModelId"]).or_else(|| text(&model_option(session)?["currentValue"])),
-        effort: level.and_then(|o| text(&o["currentValue"])).filter(|level| level != "default"),
+        model: text(&session["models"]["currentModelId"]).or_else(chosen),
+        effort: level_option(session).and_then(|o| text(&o["currentValue"])).filter(|level| level != DEFAULT_LEVEL),
     }
 }
 
@@ -330,6 +519,56 @@ fn model_option(session: &Value) -> Option<&Value> {
     options.iter().find(|o| o["category"] == "model" && o["type"] == "select")
 }
 
+/// The session's config option choosing the reasoning level; only there while the model it is on has levels, and not
+/// where the models it lists have theirs in the id already (see [`levels_in_ids`]).
+fn level_option(session: &Value) -> Option<&Value> {
+    level_select(session).filter(|_| !levels_in_ids(session))
+}
+
+/// An agent may list a switch for thinking at all beside the levels, in the same category: they are the longer choice.
+fn level_select(session: &Value) -> Option<&Value> {
+    let options = session["configOptions"].as_array()?.iter();
+    let levels = options.filter(|o| o["category"] == "thought_level" && o["type"] == "select");
+    levels.rev().max_by_key(|o| select_options(o).count())
+}
+
+/// The models (`models`) are listed once per level, as `<model>-<level>`, while the options choose the two apart
+/// (Antigravity 1.6.5). The list is what the user chooses from, and what the agent's command line takes.
+fn levels_in_ids(session: &Value) -> bool {
+    let (Some(model), Some(level)) = (model_option(session), level_select(session)) else { return false };
+    let texts = |option| select_options(option).filter_map(|o| o["value"].as_str());
+    texts(model).any(|m| !is_listed(session, m) && texts(level).any(|l| is_listed(session, &format!("{m}-{l}"))))
+}
+
+/// The listed model that the options' model and level make together, for such an agent.
+fn model_with_level(session: &Value) -> Option<String> {
+    let value = |option: &Value| option["currentValue"].as_str().map(str::to_owned);
+    let id = format!("{}-{}", value(model_option(session)?)?, value(level_select(session)?)?);
+    (levels_in_ids(session) && is_listed(session, &id)).then_some(id)
+}
+
+/// The session's `models` have this one.
+fn is_listed(session: &Value, id: &str) -> bool {
+    session["models"]["availableModels"].as_array().is_some_and(|list| list.iter().any(|m| m["modelId"] == id))
+}
+
+fn offers_level(session: &Value, level: &str) -> bool {
+    level_option(session).is_some_and(|o| select_options(o).any(|v| v["value"] == level))
+}
+
+/// The reasoning levels of the model the session is on.
+fn levels(session: &Value) -> Vec<String> {
+    let values = level_option(session).into_iter().flat_map(select_options).cloned().collect();
+    let mut levels = crate::efforts(&Value::Array(values), |o| o["value"].as_str());
+    levels.retain(|level| level != DEFAULT_LEVEL);
+    levels
+}
+
+fn set_option(link: &Link, option: &Value, value: &str) -> Receiver<Reply> {
+    let params = json!({"sessionId": link.session(), "configId": option["id"], "value": value});
+    link.rpc.request("session/set_config_option", params)
+}
+
 /// A select option's values, also those in groups.
 fn select_options(option: &Value) -> impl Iterator<Item = &Value> {
     let options = option["options"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -337,46 +576,6 @@ fn select_options(option: &Value) -> impl Iterator<Item = &Value> {
         Some(group) => group.iter().collect::<Vec<_>>(),
         None => vec![o],
     })
-}
-
-/// Lists the models the session offers, then sets the one asked for: as a config option where it is one, or as the
-/// session's model. A rejected choice leaves it on its own. A session picked up again (`created`
-/// false) whose reply lists no models says nothing of them: it may still be on the one set when it was made.
-fn pick_model(link: &Link, spec: &Spec, session: &str, reply: &Value, created: bool) -> Result<(), Failure> {
-    let mut offered = session_models(reply);
-    if offered.is_empty() && !created {
-        return Ok(());
-    }
-    if !created {
-        // What it is on is the session's own by now, not what a new one starts with.
-        offered.iter_mut().for_each(|m| m.default = false);
-    }
-    link.models(offered);
-    link.inner().in_use = current(reply);
-    let Some(model) = &spec.model else { return Ok(()) };
-    // Prefer the setting that advertised this id. An incomplete picker can still accept a custom id.
-    let listed = reply["models"]["availableModels"]
-        .as_array()
-        .is_some_and(|list| list.iter().any(|m| m["modelId"] == model.as_str()));
-    let option = model_option(reply).filter(|o| !listed || select_options(o).any(|v| v["value"] == model.as_str()));
-    let request = match option {
-        Some(option) => link.rpc.request(
-            "session/set_config_option",
-            json!({"sessionId": session, "configId": option["id"], "value": model}),
-        ),
-        None => link.rpc.request("session/set_model", json!({"sessionId": session, "modelId": model})),
-    };
-    match wait(&request, Some(SETUP_TIMEOUT)) {
-        Err(reason) if wants_login(&reason) => return Err(reason),
-        Err(Failure::Rejected(_)) => link.model_refused(model),
-        Err(reason) => return Err(reason),
-        // Another model may have another level: only what the reply says of it.
-        Ok(set) => {
-            let effort = current(&set).effort;
-            link.inner().in_use = ModelSelection { model: Some(model.clone()), effort };
-        }
-    }
-    Ok(())
 }
 
 /// What the user says. Agents that don't take images get their paths, to open the files themselves.

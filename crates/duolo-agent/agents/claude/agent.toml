@@ -211,3 +211,15 @@ settings = "settings.json"
 settings_key = "model"
 project_settings = [".claude/settings.json", ".claude/settings.local.json"]
 resume_keeps_model = true
+
+# Changing them in the running terminal, also while it works, as Orca does (checked on 2.1.345; `/effort auto` since
+# 2.1.113). Both save the choice as the default for new sessions. With replies in the conversation `/model` first asks
+# "Switch model?", with "Yes" chosen.
+[models.switch]
+since = "2.1.113"
+model = "/model {model}"
+effort = "/effort {effort}"
+default_model = "default"
+default_effort = "auto"
+confirm = ["switch model?", "this conversation is cached for the current model"]
+saves_default = true

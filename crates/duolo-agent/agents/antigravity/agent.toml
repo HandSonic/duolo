@@ -124,6 +124,12 @@ format = "tsv"
 settings = "antigravity-cli/settings.json"
 settings_key = "model"
 
+# Changing it in the running terminal: its own menu, as Orca does.
+[models.switch]
+model_menu = "/model"
+# The last line of that menu. With something typed in its search field, Esc only clears it (seen on 1.6.5).
+menus = ["enter select esc go back", "enter select esc clear search"]
+
 [transcript]
 format = "antigravity"
 # Its tools that run a shell command, folded as commands in the chat timeline.

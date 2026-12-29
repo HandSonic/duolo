@@ -100,6 +100,12 @@ args = ["--acp"]
 args = ["--model", "{model}"]
 flags = ["-m"]
 
+# Changing it in the running terminal: its own menu, as Orca does.
+[models.switch]
+model_menu = "/model"
+# The last line of that menu. "Manual" opens a second list, where Esc goes back to the first (0.74.1).
+menus = ["(press esc to close)"]
+
 [transcript]
 format = "gemini"
 # Its tools that run a shell command, folded as commands in the chat timeline.
