@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "국제",
   "account.regionChina": "중국 본토",
   "error.accountNotFound": "이 계정은 더 이상 없습니다. 계정 목록을 다시 열고 시도해 주세요.",
+  "error.chooseAccount": "{agent}이(가) 계정을 전환한 뒤 시작하지 못했고, 남은 계정은 자동 전환에서 제외되어 있습니다. 계속하려면 계정을 선택하거나, 작업 상단의 ‘다시 시도’를 눌러 현재 계정을 사용하세요.",
   "error.unsupportedEffort": "이 모델은 선택한 추론 강도를 지원하지 않습니다. 모델 목록을 새로 고친 후 다른 강도를 선택하세요.",
   "error.modelInvalid": "모델 이름이 아닙니다. “-”로 시작하거나 공백 또는 제어 문자가 들어 있습니다. 목록에서 모델을 선택하세요.",
   "error.modelRestartUnsafe": "Duolo에서 이 세션을 안전하게 재개할 수 없습니다. 모델이나 추론 강도를 변경하기 전에 에이전트를 중지하세요.",

@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "Internacional",
   "account.regionChina": "China continental",
   "error.accountNotFound": "Esta cuenta ya no existe. Vuelve a abrir la lista de cuentas e inténtalo de nuevo.",
+  "error.chooseAccount": "{agent} no pudo iniciarse tras cambiar de cuenta y las cuentas restantes están excluidas del cambio automático. Elige una cuenta para continuar o pulsa «Reintentar» en la parte superior de la tarea para usar la actual.",
   "error.unsupportedEffort": "Este modelo no admite el nivel de esfuerzo de razonamiento seleccionado. Actualiza la lista de modelos y elige otro nivel.",
   "error.modelInvalid": "Eso no es un nombre de modelo: empieza por «-» o contiene espacios o caracteres de control. Elige un modelo de la lista.",
   "error.modelRestartUnsafe": "Duolo no puede reanudar esta sesión de forma segura. Detén el agente antes de cambiar el modelo o el esfuerzo de razonamiento.",

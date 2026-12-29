@@ -13,6 +13,10 @@
 //! ```
 //!
 //! Any start, and the user speaking to it, ends the phase. Waiting and Failed count as waiting for the user.
+//!
+//! Every way it goes on (switched, tried again, usage back, the user's own word) is [`Engine::go_on`]; they only differ
+//! in who picks the account. Only the user's word may pick one they left out of switching: a start that merely needs
+//! the agent to run ([`Engine::start_agent`], which the window calls for the task on screen) picks as a new try does.
 //! All of it is in memory: after a restart of Duolo nothing goes on by itself.
 //!
 //! The engine keeps the phases and decides. What an account's usage is now is read by the host, outside the engine's
@@ -32,7 +36,7 @@ use duolo_core::text::now_secs;
 use duolo_core::{t, AgentKey, AgentKind, EventKind, TaskId, UserError};
 
 use crate::accounts::{account_token, AccountReader};
-use crate::engine::Engine;
+use crate::engine::{Engine, Started};
 
 /// How long after a failed start it is tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -61,10 +65,28 @@ pub(crate) enum Phase {
     Checking(LimitCheck),
     /// No account can go on: until usage is back.
     Waiting(QuotaWait),
-    /// A start after switching accounts failed once: tried again after [`RETRY_AFTER`].
-    Retrying(Retry),
-    /// It failed again: left to the user. The `account_switched` event that says so.
-    Failed(u64),
+    /// A start after switching accounts failed once: tried again [`RETRY_AFTER`] later.
+    Retrying { since: Instant, switch: Switch },
+    /// It failed again: left to the user. `seq`: the `account_switched` event that says so.
+    Failed { seq: u64, switch: Switch },
+}
+
+impl Phase {
+    /// The account is known to have run out, and the agent has not gone on yet.
+    fn ran_out(&self) -> bool {
+        match self {
+            Self::Checking(_) => false,
+            Self::Waiting(_) | Self::Retrying { .. } | Self::Failed { .. } => true,
+        }
+    }
+
+    /// The switch it couldn't start after.
+    fn switch(&self) -> Option<&Switch> {
+        match self {
+            Self::Retrying { switch, .. } | Self::Failed { switch, .. } => Some(switch),
+            Self::Checking(_) | Self::Waiting(_) => None,
+        }
+    }
 }
 
 /// An account that ran out: when, and when it is back (Unix seconds), as far as the host read it.
@@ -214,24 +236,16 @@ pub(crate) enum Went {
     Apart,
 }
 
-impl Went {
-    fn leaving(left: bool) -> Self {
-        if left {
-            Self::Apart
-        } else {
-            Self::On
-        }
-    }
-}
-
-/// A start after switching accounts that failed once: since when, the account that ran out, the session it goes on in,
-/// and the account it was starting with ([`Account::id`]).
+/// A switch to another account that the agent couldn't start after: the account that ran out, the one it was starting
+/// with ([`Account::id`]), and the session it goes on in.
 #[derive(Debug, Clone)]
-pub(crate) struct Retry {
-    at: Instant,
+pub(crate) struct Switch {
     from: String,
-    went: Went,
     to: String,
+    went: Went,
+    /// The one it was starting with was left out of switching already: the user asked for it, or nothing else is left.
+    /// Leaving it out since says not to use it.
+    left_out: bool,
 }
 
 impl Limits {
@@ -242,7 +256,7 @@ impl Limits {
 
     /// Its start failed: what it was started for is still to be done.
     pub(crate) fn start_failed(&mut self, key: AgentKey, before: Option<Phase>) {
-        if let Some(phase @ (Phase::Waiting(_) | Phase::Retrying(_) | Phase::Failed(_))) = before {
+        if let Some(phase) = before.filter(Phase::ran_out) {
             self.phases.insert(key, phase);
         }
     }
@@ -274,7 +288,7 @@ impl Limits {
 
     /// It waits for usage, or for its start to be tried again.
     pub(crate) fn busy(&self, key: AgentKey) -> bool {
-        matches!(self.phases.get(&key), Some(Phase::Waiting(_) | Phase::Retrying(_)))
+        matches!(self.phases.get(&key), Some(Phase::Waiting(_) | Phase::Retrying { .. }))
     }
 
     /// Replace the unassigned sequence once a contended log has caught up. A cancelled wait stays cancelled.
@@ -286,7 +300,7 @@ impl Limits {
         };
         match (&event.kind, self.phases.get_mut(&AgentKey { task: event.task, agent })) {
             (EventKind::NoAccountLeft { .. }, Some(Phase::Waiting(wait))) => wait.seq = event.seq,
-            (EventKind::AccountSwitched { .. }, Some(Phase::Failed(seq))) => *seq = event.seq,
+            (EventKind::AccountSwitched { .. }, Some(Phase::Failed { seq, .. })) => *seq = event.seq,
             _ => {}
         }
     }
@@ -441,35 +455,62 @@ impl Engine {
         Some(next)
     }
 
-    /// Stops the agent whose account `from` ran out and starts it again with account `to`: in a new session when its
-    /// context is large, otherwise the same one, told to go on. Said in the task ([`EventKind::AccountSwitched`]); a
-    /// start that fails is tried once more ([`Engine::retry_restarts`]).
+    /// The agent whose account `from` ran out goes on with account `to`: in a new session when its context is large,
+    /// otherwise the same one. A start that fails is tried once more ([`Engine::retry_restarts`]).
     pub(crate) fn restart_after_limit(&mut self, key: AgentKey, from: &str, to: Account) {
         // Told what to do by a handoff then.
         let left = self.leaves_for(key, &to);
         let large = if self.fresh_session_on_switch() && !left { self.large_context(key) } else { None };
         if let Some(context) = large {
             match self.fresh_session(key, context, &to) {
-                Ok(next) if self.is_running(next) => return self.switched(next, from, &to.id(), Went::Fresh, true),
-                Ok(next) => return self.retry_later(next, from, Went::Fresh, &to),
+                Ok(next) if self.is_running(next) => {
+                    self.say_switched(next, from, &to.id(), Went::Fresh, true);
+                    return;
+                }
+                Ok(next) => return self.retry_later(next, from, &to, true),
                 Err(err) => eprintln!("fresh session after switching accounts: {err:#}"),
             }
         }
-        self.preserve_unsent(key);
-        self.stop_agent(key);
-        if self.spawn_as(key, false, Some(&to)).is_ok() {
-            if !left {
-                self.queue_message(key, continue_message(from, &to.id(), true));
-            }
-            self.switched(key, from, &to.id(), Went::leaving(left), true);
-        } else {
-            self.retry_later(key, from, Went::leaving(left), &to);
+        match self.go_on(key, from, &to, false, true) {
+            Ok(Started { saved: Err(err) }) => eprintln!("cannot save the switch to another account: {err:#}"),
+            Ok(_) => {}
+            Err(_) => self.retry_later(key, from, &to, false),
         }
     }
 
-    fn retry_later(&mut self, key: AgentKey, from: &str, went: Went, to: &Account) {
-        let retry = Retry { at: Instant::now(), from: from.to_string(), went, to: to.id() };
-        self.accounts.limits.phases.insert(key, Phase::Retrying(retry));
+    /// Stops `key` and starts it again with account `to`, in place of `from`, told to go on. `fresh`: in the new session
+    /// made for it. `ran_out`: because `from` did, which is said in the task ([`EventKind::AccountSwitched`]). An error
+    /// means that it doesn't run.
+    fn go_on(&mut self, key: AgentKey, from: &str, to: &Account, fresh: bool, ran_out: bool) -> Result<Started> {
+        let went = self.goes(key, to, fresh);
+        self.preserve_unsent(key);
+        self.stop_agent(key);
+        let started = self.spawn_as(key, false, Some(to))?;
+        // A new session is told what to do by its handoff.
+        if went == Went::On {
+            self.queue_message(key, continue_message(from, &to.id(), ran_out));
+        }
+        if ran_out {
+            self.say_switched(key, from, &to.id(), went, true);
+        }
+        Ok(started)
+    }
+
+    /// The session `key` goes on in with account `to`.
+    fn goes(&self, key: AgentKey, to: &Account, fresh: bool) -> Went {
+        if fresh {
+            Went::Fresh
+        } else if self.leaves_for(key, to) {
+            Went::Apart
+        } else {
+            Went::On
+        }
+    }
+
+    fn retry_later(&mut self, key: AgentKey, from: &str, to: &Account, fresh: bool) {
+        let left_out = self.plugin_of(key).is_ok_and(|p| self.account_note(&p.kind(), &to.id()).paused);
+        let switch = Switch { from: from.to_string(), to: to.id(), went: self.goes(key, to, fresh), left_out };
+        self.accounts.limits.phases.insert(key, Phase::Retrying { since: Instant::now(), switch });
     }
 
     /// Starts after switching accounts that failed: tried once more after [`RETRY_AFTER`]; failing again is said in
@@ -477,65 +518,62 @@ impl Engine {
     /// snapshot.
     pub fn retry_restarts(&mut self) {
         let due = |(key, phase): (&AgentKey, &Phase)| match phase {
-            Phase::Retrying(retry) if retry.at.elapsed() >= RETRY_AFTER => Some((*key, retry.clone())),
+            Phase::Retrying { since, switch } if since.elapsed() >= RETRY_AFTER => Some((*key, switch.clone())),
             _ => None,
         };
-        let due: Vec<(AgentKey, Retry)> = self.accounts.limits.phases.iter().filter_map(due).collect();
-        for (key, retry) in due {
+        let due: Vec<(AgentKey, Switch)> = self.accounts.limits.phases.iter().filter_map(due).collect();
+        for (key, switch) in due {
             self.accounts.limits.end(key);
             if self.state.task(key.task).and_then(|t| t.agent(key.agent)).is_none() {
                 continue;
             }
-            if self.go_on_again(key, &retry).is_err() {
-                let to = self.account_to_retry(key, &retry.to).map_or(retry.to, |a| a.id());
-                self.switched(key, &retry.from, &to, retry.went, false);
+            match self.switch_again(key, &switch) {
+                Ok(Started { saved: Err(err) }) => eprintln!("cannot save the switch to another account: {err:#}"),
+                Ok(_) => {}
+                Err(_) => {
+                    let to = self.account_to_retry(key, &switch).map_or_else(|| switch.to.clone(), |a| a.id());
+                    let seq = self.say_switched(key, &switch.from, &to, switch.went, false);
+                    let switch = Switch { left_out: switch.left_out && to == switch.to, to, ..switch };
+                    self.accounts.limits.phases.insert(key, Phase::Failed { seq, switch });
+                }
             }
         }
     }
 
-    /// Starts an agent that couldn't start after switching accounts. Whoever starts it means that: the window starts
-    /// the agent of the task on screen by itself. None when nothing of the kind is left to do.
+    /// Starts an agent that couldn't start after switching accounts, for someone who only needs it to run: the switch
+    /// tried again. None when nothing of the kind is left to do.
     pub(crate) fn start_after_switching(&mut self, key: AgentKey) -> Option<Result<()>> {
-        match self.accounts.limits.phases.get(&key)? {
-            Phase::Retrying(retry) => {
-                let retry = retry.clone();
-                Some(self.go_on_again(key, &retry))
-            }
-            Phase::Failed(_) => Some(self.restart_now(key)),
-            Phase::Checking(_) | Phase::Waiting(_) => None,
-        }
+        let switch = self.accounts.limits.phases.get(&key)?.switch()?.clone();
+        Some(self.switch_again(key, &switch).and_then(|started| started.saved))
     }
 
-    /// Tries a start after switching accounts again, and says in the task that it went on.
-    fn go_on_again(&mut self, key: AgentKey, retry: &Retry) -> Result<()> {
-        let to = self.account_to_retry(key, &retry.to).ok_or(UserError::AgentNotRunning)?;
-        let went = if retry.went == Went::Fresh { Went::Fresh } else { Went::leaving(self.leaves_for(key, &to)) };
-        self.spawn_as(key, false, Some(&to))?;
-        // A new session is told what to do by its handoff; the same one is told to go on.
-        if went == Went::On {
-            self.queue_message(key, continue_message(&retry.from, &to.id(), true));
-        }
-        self.switched(key, &retry.from, &to.id(), went, true);
-        Ok(())
+    /// Goes on with a switch the agent couldn't start after.
+    fn switch_again(&mut self, key: AgentKey, switch: &Switch) -> Result<Started> {
+        let to = self.account_to_retry(key, switch);
+        let to = to.ok_or_else(|| {
+            let agent = self.state.task(key.task).map(|task| self.name_of(task, key.agent)).unwrap_or_default();
+            UserError::ChooseAccount { agent }
+        })?;
+        self.go_on(key, &switch.from, &to, switch.went == Went::Fresh, true)
     }
 
-    /// The account a failed start is tried again with: the one chosen for the task by now, else `to`, the one it was
-    /// starting with, else, that one being gone or left out of switching since, the one new tasks use. None when that is
-    /// left out too: the user chooses.
-    fn account_to_retry(&self, key: AgentKey, to: &str) -> Option<Account> {
+    /// The account a failed start is tried again with: the one chosen for the task by now, else the one it was starting
+    /// with, else, that one being gone or left out of switching since, the one new tasks use. None when that is left out
+    /// too: the user chooses.
+    fn account_to_retry(&self, key: AgentKey, switch: &Switch) -> Option<Account> {
         if let Some(pinned) = self.task_account(key) {
             return Some(pinned);
         }
         let kind = self.plugin_of(key).ok()?.kind();
-        let chosen = self.chosen_account(&kind);
-        let same = self.accounts_of(&kind).ok()?.into_iter().find(|a| a.id() == to);
         let paused = |a: &Account| self.account_note(&kind, &a.id()).paused;
-        same.filter(|a| !paused(a) || *a == chosen).or_else(|| Some(chosen).filter(|a| !paused(a)))
+        let same = self.accounts_of(&kind).ok()?.into_iter().find(|a| a.id() == switch.to);
+        let same = same.filter(|a| switch.left_out || !paused(a));
+        same.or_else(|| Some(self.chosen_account(&kind)).filter(|a| !paused(a)))
     }
 
-    /// Says in the task that agent `key` went on with account `to` after `from` ran out; one that couldn't start
-    /// then waits for the user.
-    fn switched(&mut self, key: AgentKey, from: &str, to: &str, went: Went, resumed: bool) {
+    /// Says in the task that agent `key` went on with account `to` after `from` ran out, or (not `resumed`) couldn't:
+    /// the event's number.
+    fn say_switched(&mut self, key: AgentKey, from: &str, to: &str, went: Went, resumed: bool) -> u64 {
         let event = EventKind::AccountSwitched {
             agent: key.agent,
             from: account_token(from),
@@ -544,10 +582,7 @@ impl Engine {
             apart: went == Went::Apart,
             resumed,
         };
-        let seq = self.record(key.task, event);
-        if !resumed {
-            self.accounts.limits.phases.insert(key, Phase::Failed(seq.unwrap_or_default()));
-        }
+        self.record(key.task, event).unwrap_or_default()
     }
 }
 
@@ -696,34 +731,27 @@ impl Engine {
     /// user saw is gone, and the agent that went on isn't stopped. A start that fails is the user's error to see.
     pub fn restart_agent(&mut self, task: TaskId) -> Result<()> {
         let stopped = |(key, phase): (&AgentKey, &Phase)| {
-            (key.task == task && matches!(phase, Phase::Waiting(_) | Phase::Failed(_))).then_some(*key)
+            (key.task == task && matches!(phase, Phase::Waiting(_) | Phase::Failed { .. })).then_some(*key)
         };
         let key = self.accounts.limits.phases.iter().find_map(stopped);
         self.restart_now(key.ok_or(UserError::TaskChanged)?)
     }
 
-    /// Stops `key` and starts it again with the account it uses now, told to go on. When the start fails, what it
-    /// waited for is kept: the button, and going on by itself. Neither waiting nor failed to start: the user switched
-    /// accounts with enough usage left.
+    /// `key` goes on with the account it uses now, whichever that is: the user said so. When the start fails, what it
+    /// waited for is kept: the button, and going on by itself. Its account not known to have run out, the user switched
+    /// with enough usage left.
     pub(crate) fn restart_now(&mut self, key: AgentKey) -> Result<()> {
-        let from = self.used_account(key).id();
         let to = self.account_to_use(key).ok_or(UserError::AgentNotRunning)?;
-        let limit = matches!(self.accounts.limits.phases.get(&key), Some(Phase::Waiting(_) | Phase::Failed(_)));
-        // Told what to do by a handoff then.
-        let left = self.leaves_for(key, &to);
-        self.preserve_unsent(key);
-        self.stop_agent(key);
-        self.spawn_as(key, false, Some(&to))?;
+        let phase = self.accounts.limits.phases.get(&key);
+        let ran_out = phase.is_some_and(Phase::ran_out);
+        let (from, fresh) = match phase.and_then(Phase::switch) {
+            Some(switch) => (switch.from.clone(), switch.went == Went::Fresh),
+            None => (self.used_account(key).id(), false),
+        };
+        // On the same account, nothing was switched.
+        let started = self.go_on(key, &from, &to, fresh, ran_out && to.id() != from)?;
         self.accounts.limits.tries.remove(&key);
-        if !left {
-            self.queue_message(key, continue_message(&from, &to.id(), limit));
-        }
-        // Said in the task only after a usage limit: the event says the old account ran out, and a switch the user
-        // chose is theirs to know.
-        if limit && to.id() != from {
-            self.switched(key, &from, &to.id(), Went::leaving(left), true);
-        }
-        Ok(())
+        started.saved
     }
 
     /// The user spoke to the agent: it no longer waits on its own.
@@ -735,7 +763,7 @@ impl Engine {
     /// The task's agent that couldn't start after switching accounts: the `account_switched` event that says so.
     pub fn restart_failed(&self, task: TaskId) -> Option<u64> {
         self.accounts.limits.phases.iter().find_map(|(key, phase)| match phase {
-            Phase::Failed(seq) if key.task == task => Some(*seq),
+            Phase::Failed { seq, .. } if key.task == task => Some(*seq),
             _ => None,
         })
     }
@@ -768,9 +796,9 @@ impl Engine {
     /// The start of `key` with account `to` just failed, and is due to be tried again.
     pub(crate) fn retry_soon(&mut self, key: AgentKey, from: &str, to: &Account) {
         self.accounts.limits.end(key);
-        self.retry_later(key, from, Went::On, to);
-        if let Some(Phase::Retrying(retry)) = self.accounts.limits.phases.get_mut(&key) {
-            retry.at -= RETRY_AFTER;
+        self.retry_later(key, from, to, false);
+        if let Some(Phase::Retrying { since, .. }) = self.accounts.limits.phases.get_mut(&key) {
+            *since -= RETRY_AFTER;
         }
     }
 }
@@ -813,14 +841,14 @@ mod tests {
     #[test]
     fn a_failed_start_keeps_only_what_can_still_go_on() {
         let (key, mut limits) = (AgentKey { task: TaskId(1), agent: 0 }, Limits::default());
-        limits.phases.insert(key, Phase::Failed(7));
+        let switch = Switch { from: String::new(), to: String::new(), went: Went::On, left_out: false };
+        limits.phases.insert(key, Phase::Failed { seq: 7, switch: switch.clone() });
         let before = limits.end(key);
         assert!(limits.phases.is_empty());
         limits.start_failed(key, before);
-        assert!(matches!(limits.phases.get(&key), Some(Phase::Failed(7))));
-        let retry = Retry { at: Instant::now(), from: String::new(), went: Went::On, to: String::new() };
+        assert!(matches!(limits.phases.get(&key), Some(Phase::Failed { seq: 7, .. })));
         limits.end(key);
-        limits.start_failed(key, Some(Phase::Retrying(retry)));
+        limits.start_failed(key, Some(Phase::Retrying { since: Instant::now(), switch }));
         assert!(limits.busy(key), "the window started it: still to be tried again");
     }
 }

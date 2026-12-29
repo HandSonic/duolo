@@ -960,6 +960,13 @@ impl std::fmt::Debug for Engine {
     }
 }
 
+/// An agent that runs now ([`Engine::spawn_as`]), whether or not that could be saved.
+#[derive(Debug)]
+pub(crate) struct Started {
+    /// The user's to hear. No reason to start it again.
+    pub saved: Result<()>,
+}
+
 /// How the branches Duolo names for tasks begin (`duolo/12-export-orders`).
 pub(crate) const AUTO_BRANCH_PREFIX: &str = "duolo/";
 
@@ -2780,7 +2787,7 @@ impl Engine {
         let resuming = &self.resuming;
         self.keep_session.retain(|key| resuming.contains(key));
         self.keep_session.extend(keep);
-        retry.retain(|&(key, fresh)| self.spawn(key, fresh).is_ok());
+        retry.retain(|&(key, fresh)| self.spawn_as(key, fresh, None).is_ok());
         retry.into_iter().map(|(key, _)| key).collect()
     }
 
@@ -2816,17 +2823,19 @@ impl Engine {
     }
 
     /// Starts the process with the account it uses now. `fresh`: not in the session it had, given the request again.
+    /// For the user, who hears either error: that it didn't start, or that it runs and couldn't be saved.
     pub(crate) fn spawn(&mut self, key: AgentKey, fresh: bool) -> Result<()> {
-        self.spawn_as(key, fresh, None)
+        self.spawn_as(key, fresh, None)?.saved
     }
 
-    /// [`Engine::spawn`] with this account, when given: what goes on after one ran out.
+    /// [`Engine::spawn`] with this account, when given: what goes on after one ran out. An error means that it doesn't
+    /// run, nothing else.
     pub(crate) fn spawn_as(
         &mut self,
         key: AgentKey,
         fresh: bool,
         account: Option<&duolo_agent::Account>,
-    ) -> Result<()> {
+    ) -> Result<Started> {
         self.check_staying()?;
         let keep_session = self.keep_session.remove(&key);
         self.require_task_plugin(key.task)?;
@@ -2858,14 +2867,17 @@ impl Engine {
         } else {
             self.spawn_terminal(key, fresh, keep_session, &change)
         };
-        if started.is_err() && !self.is_running(key) {
-            self.accounts.used.remove(&key);
-            self.accounts.used.extend(previous.map(|a| (key, a)));
-            self.launch_env.remove(&key);
-            self.launch_env.extend(env.map(|env| (key, env)));
-            self.accounts.limits.start_failed(key, phase);
+        match started {
+            Err(err) if !self.is_running(key) => {
+                self.accounts.used.remove(&key);
+                self.accounts.used.extend(previous.map(|a| (key, a)));
+                self.launch_env.remove(&key);
+                self.launch_env.extend(env.map(|env| (key, env)));
+                self.accounts.limits.start_failed(key, phase);
+                Err(err)
+            }
+            saved => Ok(Started { saved }),
         }
-        started
     }
 
     fn spawn_terminal(

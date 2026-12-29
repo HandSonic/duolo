@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "Quốc tế",
   "account.regionChina": "Trung Quốc đại lục",
   "error.accountNotFound": "Tài khoản này không còn nữa. Mở lại danh sách tài khoản rồi thử lại.",
+  "error.chooseAccount": "{agent} không khởi động được sau khi chuyển tài khoản, và các tài khoản còn lại đã được loại khỏi chuyển đổi tự động. Hãy chọn một tài khoản để tiếp tục, hoặc chọn “Thử lại” ở đầu tác vụ để dùng tài khoản hiện tại.",
   "error.unsupportedEffort": "Mô hình này không hỗ trợ mức độ suy luận đã chọn. Hãy làm mới danh sách mô hình và chọn mức khác.",
   "error.modelInvalid": "Đây không phải tên mô hình: nó bắt đầu bằng “-” hoặc chứa khoảng trắng hay ký tự điều khiển. Hãy chọn một mô hình trong danh sách.",
   "error.modelRestartUnsafe": "Duolo không thể tiếp tục phiên này một cách an toàn. Hãy dừng tác nhân trước khi thay đổi mô hình hoặc mức độ suy luận.",

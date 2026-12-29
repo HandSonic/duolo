@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "International",
   "account.regionChina": "Mainland China",
   "error.accountNotFound": "This account no longer exists. Reopen the account list and try again.",
+  "error.chooseAccount": "{agent} couldn't start after switching accounts, and the accounts left are out of automatic switching. Choose an account to go on, or select “Try Again” at the top of the task to use the current one.",
   "error.unsupportedEffort": "This model does not support the selected reasoning effort. Refresh the model list and choose another level.",
   "error.modelInvalid": "That isn't a model name: it starts with “-” or contains spaces or control characters. Choose a model from the list.",
   "error.modelRestartUnsafe": "Duolo can’t resume this session safely. Stop the agent before changing its model or reasoning effort.",

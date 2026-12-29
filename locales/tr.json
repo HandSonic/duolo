@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "Uluslararası",
   "account.regionChina": "Çin anakarası",
   "error.accountNotFound": "Bu hesap artık yok. Hesap listesini yeniden açıp tekrar deneyin.",
+  "error.chooseAccount": "{agent} hesap değiştirdikten sonra başlayamadı ve kalan hesaplar otomatik geçişin dışında bırakılmış. Devam etmek için bir hesap seçin ya da mevcut hesabı kullanmak için görevin üstündeki “Tekrar dene” seçeneğini seçin.",
   "error.unsupportedEffort": "Bu model seçilen akıl yürütme düzeyini desteklemiyor. Model listesini yenileyip başka bir düzey seçin.",
   "error.modelInvalid": "Bu bir model adı değil: “-” ile başlıyor ya da boşluk veya kontrol karakteri içeriyor. Listeden bir model seçin.",
   "error.modelRestartUnsafe": "Duolo bu oturumu güvenle sürdüremiyor. Modeli veya akıl yürütme düzeyini değiştirmeden önce ajanı durdurun.",

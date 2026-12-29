@@ -504,6 +504,13 @@ Agent 没在运行会自己启动它，不能当成用户另起了一次，否�
 urgent), saying that it goes on by itself once usage is back (`crates/duolo-engine/src/quota.rs`). The host reads the accounts'
 usage in the automation loop, outside the engine's lock (`crates/duolo-host/src/quota_wait.rs`). A window at its limit is back
 when it resets: that is what the user is shown, and until then switching skips the account. Once an account reads below all its
+**One way to go on, two ways to pick the account.** Switched, tried again, usage back or the user's button: every one ends in
+`Engine::go_on`, which starts the agent, tells it to go on and says so in the task. What differs is who picks the account. By
+itself (`account_to_retry`, `WaitCheck::next`) Duolo never picks one the user left out of switching; with none left the start is
+refused with `ChooseAccount`. Only the user's word (`restart_now`) goes with whatever account is set. Whether a start worked is
+whether the agent runs: `spawn_as` fails only when it doesn't, and what couldn't be saved comes apart (`Started::saved`), so an
+agent that runs is never started again over itself.
+
 limits, after the wait started, the agent goes on with it, 5 minutes in at the earliest (doubled each time it runs out again
 right away, an hour at most); where usage can't be read, after an hour. Choosing another account goes on at once; sending a
 message, "Try Now" and closing the task end the wait. All of this is in memory: after a restart of Duolo nothing goes on by

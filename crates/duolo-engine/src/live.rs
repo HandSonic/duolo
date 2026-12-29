@@ -6369,7 +6369,7 @@ mod tests {
                 let one = all[below(all.len())].id();
                 let (before, used) = (engine.session_id(key), engine.used_account(key).id());
                 reading = reading.or_else(|| engine.wait_check(key));
-                let op = below(14);
+                let op = below(16);
                 done.push((op, one.clone()));
                 match op {
                     0..=2 => engine.pause_account(&kind, &one, op == 0, &all).unwrap(),
@@ -6388,6 +6388,17 @@ mod tests {
                     7 => engine.restore_accounts(&kind).unwrap(),
                     8 if all.len() < 4 => drop(engine.new_account_dir(&kind).unwrap()),
                     9 => drop(engine.agent_failed(key, "rate_limit", "")),
+                    // Switched to one it may use, but it didn't start; later the window starts it.
+                    10 => {
+                        if !engine.account_note(&kind, &one).paused {
+                            let to = all.iter().find(|a| a.id() == one).unwrap();
+                            engine.stop_agent(key);
+                            engine.retry_soon(key, &used, to);
+                        }
+                        continue;
+                    }
+                    11 if engine.start_after_switching(key).is_none() => continue,
+                    11 => {}
                     _ => {
                         let Some(check) = reading.take() else {
                             engine.agent_failed(key, "rate_limit", "");
@@ -6422,7 +6433,7 @@ mod tests {
                     let none_left = !switches || all.iter().all(|a| paused(&a.id()));
                     assert!(now == used && none_left, "left out: {why}");
                 }
-                if !switches && now != used && !chosen {
+                if !switches && now != used && !chosen && op != 11 {
                     assert!(!there(&used), "switching is off: {why}");
                 }
             }
@@ -6439,6 +6450,11 @@ mod tests {
         let removed: Change = |e, _, kind, b| e.remove_account(kind, b).unwrap();
         let paused: Change = |e, _, kind, b| e.pause_account(kind, b, true, &e.listed(kind)).unwrap();
         let pinned: Change = |e, key, _, _| e.set_task_account(key.task, Some(""), false).unwrap();
+        // As after a switch by itself, which makes it the one new tasks use.
+        let chosen_and_paused: Change = |e, _, kind, b| {
+            e.choose_account(kind, b).unwrap();
+            e.pause_account(kind, b, true, &e.listed(kind)).unwrap();
+        };
         let none_left: Change = |e, _, kind, b| {
             e.remove_account(kind, b).unwrap();
             e.pause_account(kind, "", true, &e.listed(kind)).unwrap();
@@ -6450,13 +6466,21 @@ mod tests {
             engine.retry_restarts();
             assert_eq!(engine.started_account(key).unwrap(), to.map_or(b.id(), str::to_string));
         }
+        for change in [chosen_and_paused, none_left] {
+            let (_dir, mut engine, key, kind, b) = waiting_account();
+            engine.retry_soon(key, "", &b);
+            change(&mut engine, key, &kind, &b.id());
+            let before = engine.session_id(key);
+            engine.retry_restarts();
+            assert_eq!(engine.session_id(key), before);
+            assert!(engine.restart_failed(key.task).is_some(), "left to the user");
+        }
+        // Left out already when the user asked for it.
         let (_dir, mut engine, key, kind, b) = waiting_account();
+        engine.pause_account(&kind, &b.id(), true, &engine.listed(&kind)).unwrap();
         engine.retry_soon(key, "", &b);
-        none_left(&mut engine, key, &kind, &b.id());
-        let before = engine.session_id(key);
         engine.retry_restarts();
-        assert_eq!(engine.session_id(key), before);
-        assert!(engine.restart_failed(key.task).is_some(), "left to the user");
+        assert_eq!(engine.started_account(key).unwrap(), b.id());
     }
 
     /// The window starts the agent of the task on screen as soon as it isn't running, also right after switching
@@ -6498,6 +6522,85 @@ mod tests {
             let told = duolo_core::t("account.continue");
             assert_eq!(engine.live.pending[&key].iter().filter(|m| m.text.contains(&told)).count(), 1);
         }
+    }
+
+    /// It couldn't start after switching, and all that is left are accounts the user left out of switching: opening the
+    /// task starts nothing, and only their own word does.
+    #[cfg(unix)]
+    #[test]
+    fn the_window_starts_nothing_on_an_account_left_to_the_user() {
+        for said in [false, true] {
+            let (_dir, mut engine, key, kind, b) = waiting_account();
+            engine.stop_agent(key);
+            engine.retry_soon(key, "", &b);
+            engine.remove_account(&kind, &b.id()).unwrap();
+            engine.pause_account(&kind, "", true, &engine.listed(&kind)).unwrap();
+            if said {
+                engine.retry_restarts();
+                assert!(engine.restart_failed(key.task).is_some());
+            }
+            let err = engine.start_agent(key).unwrap_err();
+            assert!(
+                matches!(err.downcast_ref(), Some(UserError::ChooseAccount { agent }) if agent == "Claude"),
+                "{err}"
+            );
+            assert!(!engine.is_running(key));
+            engine.retry_restarts();
+            assert!(engine.restart_failed(key.task).is_some(), "still left to the user");
+            engine.restart_agent(key.task).unwrap();
+            assert_eq!(engine.started_account(key).as_deref(), Some(""));
+            engine.stop_agent(key);
+        }
+    }
+
+    /// The new account's agent runs, only the state can't be saved: it is told to go on, the switch is said, and it isn't
+    /// started again over the one that runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_switch_that_cannot_be_saved_is_still_one() {
+        let (dir, mut engine, key, _, b) = waiting_account();
+        engine.user_took_over(key);
+        engine.set_auto_switch_account(true).unwrap();
+        // So that this start has something to save.
+        engine
+            .update(|state| {
+                state.task_mut(key.task).unwrap().agent_mut(key.agent).unwrap().resume_note =
+                    Some("Look at git".into());
+                Ok(())
+            })
+            .unwrap();
+        let state = dir.path().join("home/state.json");
+        std::fs::remove_file(&state).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        assert!(engine.agent_failed(key, "rate_limit", ""));
+        assert_eq!(engine.started_account(key).unwrap(), b.id());
+        assert!(!engine.accounts.limits.busy(key), "nothing left to try again");
+        let told = duolo_core::t("account.continue");
+        assert!(engine.live.pending[&key].iter().any(|m| m.text.contains(&told)));
+        let said = |e: &TaskEvent| matches!(e.kind, EventKind::AccountSwitched { resumed: true, .. });
+        assert!(engine.events_since(key.task, 0).unwrap().iter().any(said));
+        engine.stop_agent(key);
+    }
+
+    /// The user chooses an account in the seconds before a failed start is tried again: it goes on from the account that
+    /// ran out, told so, as when they choose while it waits.
+    #[cfg(unix)]
+    #[test]
+    fn an_account_chosen_before_the_new_try_is_said_as_a_switch() {
+        let (_dir, mut engine, key, kind, b) = waiting_account();
+        let c = engine.new_account_dir(&kind).unwrap().display().to_string();
+        engine.stop_agent(key);
+        engine.retry_soon(key, "", &b);
+        engine.set_task_account(key.task, Some(&c), true).unwrap();
+        assert_eq!(engine.started_account(key).as_deref(), Some(c.as_str()));
+        let said = engine.events_since(key.task, 0).unwrap().into_iter().find_map(|e| match e.kind {
+            EventKind::AccountSwitched { from, to, resumed: true, .. } => Some((from, to)),
+            _ => None,
+        });
+        assert_eq!(said, Some((String::new(), crate::accounts::account_token(&c))));
+        let told = duolo_core::t("account.continue");
+        assert!(engine.live.pending[&key].iter().any(|m| m.text.contains(&told)));
+        engine.stop_agent(key);
     }
 
     /// A subagent's session goes on again: the main one that ran out still waits.

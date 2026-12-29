@@ -113,6 +113,8 @@ pub enum UserError {
     AgentFilesFailed { path: String, detail: String },
     #[error("the account is gone")]
     AccountNotFound,
+    #[error("{agent} couldn't start after switching accounts, and no account is left that it may switch to by itself")]
+    ChooseAccount { agent: String },
     #[error("the model does not support that reasoning effort")]
     UnsupportedEffort,
     #[error("not a model name")]
@@ -508,6 +510,7 @@ impl UserError {
             Self::SessionUnknown => "sessionUnknown",
             Self::AgentFilesFailed { .. } => "agentFilesFailed",
             Self::AccountNotFound => "accountNotFound",
+            Self::ChooseAccount { .. } => "chooseAccount",
             Self::UnsupportedEffort => "unsupportedEffort",
             Self::ModelInvalid => "modelInvalid",
             Self::ModelRestartUnsafe => "modelRestartUnsafe",
@@ -719,7 +722,7 @@ impl UserError {
                 params.insert("location", location.clone());
                 params.insert("detail", detail.clone());
             }
-            Self::AcpNoBuild { agent } | Self::AcpNotListed { agent } => {
+            Self::AcpNoBuild { agent } | Self::AcpNotListed { agent } | Self::ChooseAccount { agent } => {
                 params.insert("agent", agent.clone());
             }
             Self::AcpBadBuild { agent, detail } => {
@@ -1008,6 +1011,7 @@ mod tests {
             UserError::SessionUnavailable,
             UserError::AgentFilesFailed { path: "p".into(), detail: "d".into() },
             UserError::AccountNotFound,
+            UserError::ChooseAccount { agent: "a".into() },
             UserError::UnsupportedEffort,
             UserError::ModelInvalid,
             UserError::ModelRestartUnsafe,
