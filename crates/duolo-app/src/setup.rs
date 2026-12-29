@@ -156,22 +156,23 @@ pub fn setup_start(
     };
     let size = Size::new(rows.max(4), cols.max(20));
     let kind = AgentKind(agent);
-    let (account, added) = {
+    let (reader, chosen) = {
         let engine = state.engine();
         engine.available_agent(&kind)?;
-        match account.as_deref() {
-            None if step == SetupStep::Login => (Some(engine.chosen_account(&kind)), None),
-            None => (None, None),
-            Some("") => (Some(Account::default_account()), None),
-            Some("new") => {
-                let dir = engine.new_account_dir(&kind)?;
-                let added = dir.display().to_string();
-                (Some(Account { dir: Some(dir), source: AccountSource::Duolo }), Some(added))
-            }
-            Some(id) => {
-                let found = engine.accounts_of(&kind)?.into_iter().find(|a| a.id() == id);
-                (Some(found.ok_or(UserError::AccountNotFound)?), None)
-            }
+        (engine.account_reader(&kind)?, engine.chosen_account_id(&kind))
+    };
+    let (account, added) = match account.as_deref() {
+        None if step == SetupStep::Login => (Some(reader.selected(chosen).0), None),
+        None => (None, None),
+        Some("") => (Some(Account::default_account()), None),
+        Some("new") => {
+            let dir = state.engine().new_account_dir(&kind)?;
+            let added = dir.display().to_string();
+            (Some(Account { dir: Some(dir), source: AccountSource::Duolo }), Some(added))
+        }
+        Some(id) => {
+            let found = reader.read().accounts.into_iter().find(|a| a.id() == id);
+            (Some(found.ok_or(UserError::AccountNotFound)?), None)
         }
     };
     let chat_login = match (step, task, method) {
@@ -464,18 +465,21 @@ pub async fn setup_ai_prompt(state: State<'_, AppState>, agent: String) -> Res<S
 #[tauri::command]
 pub async fn setup_signed_in(state: State<'_, AppState>, agent: String, account: Option<String>) -> Res<Option<bool>> {
     let kind = AgentKind(agent);
-    let (agents, account, set) = {
+    let (agents, reader, chosen, set) = {
         let engine = state.engine();
+        let chosen = engine.chosen_account_id(&kind);
+        (engine.agents().clone(), engine.account_reader(&kind)?, chosen, engine.user_env(&kind))
+    };
+    tauri::async_runtime::spawn_blocking(move || {
         let account = match account {
-            None => engine.chosen_account(&kind),
+            None => reader.selected(chosen).0,
             Some(id) if id.is_empty() => Account::default_account(),
             Some(dir) => Account { dir: Some(dir.into()), source: AccountSource::Duolo },
         };
-        (engine.agents().clone(), account, engine.user_env(&kind))
-    };
-    tauri::async_runtime::spawn_blocking(move || duolo_engine::account_status(&agents, &kind, &account, &set).signed_in)
-        .await
-        .or_internal()
+        duolo_engine::account_status(&agents, &kind, &account, &set).signed_in
+    })
+    .await
+    .or_internal()
 }
 
 /// 用户在终端里输入的（粘贴授权码、按回车）。
