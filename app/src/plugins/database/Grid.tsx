@@ -96,7 +96,7 @@ export function Grid({ label, columns, rows, selected, onSelect, cursor, onCurso
     if (value !== null && value !== (rows[row].cells[column] ?? "")) onEdit?.({ row, column }, value);
     setEditing(null);
     box.current?.focus();
-    if (move) step(0, move);
+    if (move) tab(move);
   };
   const step = (down: number, right: number, extend = false) => {
     if (!rows.length || !columns.length) return;
@@ -110,6 +110,17 @@ export function Grid({ label, columns, rows, selected, onSelect, cursor, onCurso
     onCursor({ row, column });
     if (!extend) anchor.current = row;
     onSelect(extend ? range(anchor.current, row) : [row]);
+  };
+  const tab = (direction: number) => {
+    if (!cursor || !columns.length || !rows.length) return false;
+    if (direction < 0 && cursor.column === 0) {
+      if (!cursor.row) return false;
+      step(-1, columns.length - 1);
+    } else {
+      if (direction > 0 && cursor.row === rows.length - 1 && cursor.column === columns.length - 1) return false;
+      step(0, direction);
+    }
+    return true;
   };
   const copy = () => {
     const one = selected.length <= 1 && cursor ? (rows[cursor.row]?.cells[cursor.column] ?? "") : null;
@@ -130,8 +141,9 @@ export function Grid({ label, columns, rows, selected, onSelect, cursor, onCurso
       if (window.getSelection()?.toString()) return;
       copy();
     } else if (matches(native, "⌘A")) onSelect(range(0, Math.max(0, rows.length - 1)).filter((i) => rows[i]));
-    else if (e.key === "Tab" && cursor && plain && !(e.shiftKey && cursor.row === 0 && cursor.column === 0)) step(0, e.shiftKey ? -1 : 1);
-    else if (e.key === " " && onInspect && plain) onInspect();
+    else if (e.key === "Tab" && plain) {
+      if (!tab(e.shiftKey ? -1 : 1)) return;
+    } else if (e.key === " " && onInspect && plain) onInspect();
     else if ((e.key === "Enter" || e.key === "F2") && cursor && plain) edit(cursor);
     else if ((e.key === "Backspace" || e.key === "Delete") && onRemove && plain) onRemove();
     else if (e.key === "Escape" && (selected.length || cursor)) {

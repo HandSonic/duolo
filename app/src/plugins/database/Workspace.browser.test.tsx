@@ -321,6 +321,39 @@ it("starts Shift selection afresh on a shorter page and after running the query 
   }
 });
 
+it("tabs across grid rows in both directions and lets focus leave at the edges", async () => {
+  const { w, cell } = await table(() => 1);
+  const tab = async (shiftKey = false) => {
+    const key = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true, shiftKey });
+    const target = w.box.querySelector(".db-cell-box") ?? w.box.querySelector(".db-grid")!;
+    await act(async () => void target.dispatchEvent(key));
+    return key.defaultPrevented;
+  };
+  const cursor = () => w.box.querySelector(".db-grid .is-cursor");
+  try {
+    await act(async () => void cell(0, 0).dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    expect(await tab(true)).toBe(false);
+    await tab();
+    expect(cursor()).toBe(cell(0, 1));
+    await tab();
+    expect(cursor()).toBe(cell(1, 0));
+    await tab(true);
+    expect(cursor()).toBe(cell(0, 1));
+    await tab();
+    await act(async () => void cell(1, 0).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    await act(async () => type(w.box.querySelector<HTMLInputElement | HTMLTextAreaElement>(".db-cell-box")!, "4"));
+    await tab(true);
+    expect(cell(1, 0).textContent).toBe("4");
+    expect(cursor()).toBe(cell(0, 1));
+    await tab();
+    await tab();
+    expect(cursor()).toBe(cell(1, 1));
+    expect(await tab()).toBe(false);
+  } finally {
+    await w.close();
+  }
+});
+
 it("asks for all of a value that was cut short, and says when another one is in its place", async () => {
   const whole = "long".repeat(300) + " and the end";
   let moved = false;
