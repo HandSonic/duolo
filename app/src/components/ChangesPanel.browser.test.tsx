@@ -179,6 +179,24 @@ it("keeps an open review on the commit shown, and takes a newer push only when a
   expect(dialog().textContent).not.toContain("New commits");
 });
 
+it("surfaces a failed changes refresh and waits for a current list before publishing", async () => {
+  await act(async () => root.render(<ChangesPanel task={task} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={vi.fn()} />));
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".changes-foot .btn")].map((b) => b.disabled);
+  const refresh = () => host.querySelector<HTMLButtonElement>('.review-head button[title="Refresh"]')!;
+  expect(buttons()).toEqual([false, false]);
+  let reject!: (reason: unknown) => void;
+  vi.mocked(api.taskChanges).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await act(async () => refresh().click());
+  expect.soft(buttons()).toEqual([true, true]);
+  await act(async () => reject("refresh failed"));
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("refresh failed");
+  expect(listed()).toHaveLength(3);
+  expect(buttons()).toEqual([true, true]);
+  await act(async () => refresh().click());
+  expect(host.querySelector("[role=alert]")).toBeNull();
+  expect(buttons()).toEqual([false, false]);
+});
+
 it("shows no review chip for a repository with nowhere to open one", async () => {
   const single = { ...task, checkouts: undefined };
   const render = () => root.render(<ChangesPanel task={single} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={vi.fn()} />);

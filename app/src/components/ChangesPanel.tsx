@@ -167,7 +167,7 @@ export function ChangesPanel({
   };
 
   // Merging or opening a pull request waits for the list of what it would bring.
-  const nothing = changes == null || (changes.files.length === 0 && changes.commits === 0);
+  const nothing = loading || failure != null || changes == null || (changes.files.length === 0 && changes.commits === 0);
   return (
     <aside className={`changes-panel ${embedded ? "is-embedded" : ""}`} style={embedded ? undefined : { width }}>
       <div className="review-head">
@@ -192,9 +192,10 @@ export function ChangesPanel({
           </button>
         )}
       </div>
+      {changes && failure && <p className="review-note changes-empty changes-error selectable" role="alert">{failure}</p>}
       <div className="changes-body">
         {changes == null && failure ? (
-          <p className="review-note changes-empty changes-error selectable">{failure}</p>
+          <p className="review-note changes-empty changes-error selectable" role="alert">{failure}</p>
         ) : changes == null ? (
           <p className="review-note changes-empty">{t("changes.loading")}</p>
         ) : changes.files.length === 0 ? (
