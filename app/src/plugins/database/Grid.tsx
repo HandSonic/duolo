@@ -159,7 +159,7 @@ export function Grid({ label, columns, rows, selected, onSelect, cursor, onCurso
   const at = (e: React.MouseEvent): Cell | null => {
     const td = (e.target as Element).closest("td");
     const row = Number(td?.parentElement?.dataset.row ?? NaN);
-    if (!td || Number.isNaN(row)) return null;
+    if (!td || !columns.length || Number.isNaN(row)) return null;
     return { row, column: Math.min(columns.length - 1, Math.max(0, td.cellIndex - 1)) };
   };
   const latest = useRef({ onOpen, onFollow, finish });
