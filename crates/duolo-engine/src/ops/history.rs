@@ -465,8 +465,7 @@ mod tests {
         assert_eq!(crate::held::slow_calls(), before);
         let config = dir.path().join(".config/opencode");
         fs::create_dir_all(&config).unwrap();
-        fs::create_dir_all(config.join("node_modules")).unwrap();
-        fs::write(config.join("node_modules/.package-lock.json"), "{}").unwrap();
+        fs::write(config.join("package-lock.json"), "{}").unwrap();
         assert!(!first_start_pending(&engine, opencode).unwrap());
     }
 

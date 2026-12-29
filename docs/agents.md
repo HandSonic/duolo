@@ -244,9 +244,9 @@ events = { SessionStart = "1.0.62", PreToolUse = "1.0.23", PostToolUse = "1.0.23
 matchers = { PreToolUse = "AskUserQuestion", PostToolUse = "AskUserQuestion" }
 
 [first_start]              # Optional. What it downloads for itself the first time, before it may show anything.
-dir = ".toy"               # The folder it downloads into. env and env_dir as env and env_file in [hooks].
-started = ".gitignore"     # Written there before the download. Until it is there, Duolo leaves its hooks to the next start.
-done = "node_modules/.package-lock.json"  # Written last. Until it is there, an empty terminal says it is downloading.
+file = ".toy/package-lock.json"  # Written last. Until it is there, Duolo leaves its own script (format opencode, pi) out,
+                           # which the agent would wait with, and an empty terminal says that it is downloading.
+                           # env and env_file as in [hooks].
 # until = "2.0.0"          # The first version that no longer does this.
 
 [ask]                      # Read questions from PreToolUse and send terminal keys in steps (see ask.rs).

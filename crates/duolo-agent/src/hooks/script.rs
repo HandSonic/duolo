@@ -90,6 +90,17 @@ impl Format for Script {
         })?;
         Ok(Vec::new())
     }
+
+    /// Deletes the script, only when it is Duolo's.
+    fn leave_out(&self, file: &Path) -> Result<()> {
+        let first = PRELUDE.lines().next().unwrap_or_default();
+        match std::fs::read_to_string(file) {
+            Ok(text) if text.starts_with(first) => {
+                std::fs::remove_file(file).with_context(|| format!("cannot delete {}", file.display()))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -119,7 +130,7 @@ mod tests {
         let home = crate::Home::At(dir.path().into());
         let install = |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, dir.path()).unwrap();
         assert!(!install("1.18.28"));
-        // One an earlier Duolo placed is kept up to date, whether its download is done or not.
+        std::fs::write(dir.path().join(".config/opencode/package-lock.json"), "{}").unwrap();
         assert!(install("1.19.6"));
         let installed = std::fs::read_to_string(&file).unwrap();
         assert!(installed.contains("export default"));
@@ -151,9 +162,9 @@ mod tests {
         assert_eq!(events, [expected.as_slice(), expected.as_slice()].concat());
     }
 
-    /// V1 shows nothing until its first download is done when any plugin is there.
+    /// V1 shows nothing until its download is done when any plugin is there: Duolo's is never why it waits.
     #[test]
-    fn opencodes_plugin_is_left_out_of_its_first_start_only() {
+    fn opencodes_plugin_waits_for_its_download() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join(".config/opencode");
         let file = config.join("plugins/duolo-hooks.js");
@@ -163,19 +174,18 @@ mod tests {
         let install = |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, dir.path()).unwrap();
         let pending = |version| plugin.first_start_pending(Some(version), &home, dir.path());
 
-        assert!(!install("1.19.6") && !file.exists());
-        assert!(pending("1.19.6"));
+        assert!(pending("1.19.6") && !install("1.19.6") && !file.exists());
         // V2 doesn't wait for it.
         assert!(!pending("2.6.6") && install("2.6.6"));
-        std::fs::remove_file(&file).unwrap();
-        // Started once, and the registry can't be reached: placed all the same, or it would never be.
-        std::fs::write(config.join(".gitignore"), "node_modules").unwrap();
-        assert!(pending("1.19.6") && install("1.19.6") && file.exists());
-        // npm set to keep no `package-lock.json` still writes its own record, last.
+        // Placed before, and there is something to download again: every start would wait for it.
         std::fs::create_dir_all(config.join("node_modules")).unwrap();
-        assert!(pending("1.19.6"));
-        std::fs::write(config.join("node_modules/.package-lock.json"), "{}").unwrap();
-        assert!(!pending("1.19.6") && install("1.19.6"));
+        assert!(!install("1.19.6") && !file.exists());
+        std::fs::write(&file, "// the user's own\n").unwrap();
+        assert!(!install("1.19.6"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "// the user's own\n", "left alone");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(config.join("package-lock.json"), "{}").unwrap();
+        assert!(!pending("1.19.6") && install("1.19.6") && file.exists());
     }
 
     #[test]

@@ -73,6 +73,11 @@ pub(crate) trait Format: std::fmt::Debug + Send + Sync {
     fn install(&self, file: &Path, command: &str, events: &[HookTarget]) -> Result<Vec<Placed>> {
         install_json(file, &self.hooks(command, events))
     }
+    /// Takes out what an earlier start placed in `file`, when merely having it there holds the agent up. Hooks only
+    /// listed in a file don't.
+    fn leave_out(&self, _file: &Path) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The formats, by the name a plugin's `[hooks].format` gives. Each lives in its own file of this folder.

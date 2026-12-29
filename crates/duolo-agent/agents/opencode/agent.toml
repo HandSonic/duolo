@@ -113,15 +113,14 @@ private_server = { flag = "--standalone", since = "2.0.0", server_flag = "--serv
 events = { SessionStart = "1.18.29", PermissionRequest = "1.18.29", StopFailure = "1.18.29", PreToolUse = "1.18.29", PostToolUse = "1.18.29" }
 matchers = { PreToolUse = "^question$", PostToolUse = "^question$" }
 
-# On its first start V1 installs an npm package into its config folder, and shows nothing until that is done when it
-# finds any plugin: 45 s and more with a registry that doesn't answer, 2.3 s without a plugin (1.19.6). npm writes the
-# lock file last. Not checked on V2, so left as it was there.
+# V1 installs an npm package into its config folder when its lock file doesn't list it, and shows nothing until that is
+# done when it finds any plugin: 50 s on a slow network, for good with a registry that doesn't answer, 2 s without a
+# plugin. With npm set to keep no lock file, that is on every start. An update of OpenCode doesn't install it again
+# (all 1.19.6). Not checked on V2, so left as it was there.
 [first_start]
-dir = ".config/opencode"
+file = ".config/opencode/package-lock.json"
 env = "XDG_CONFIG_HOME"
-env_dir = "opencode"
-started = ".gitignore"
-done = "node_modules/.package-lock.json"
+env_file = "opencode/package-lock.json"
 until = "2.0.0"
 
 # Its question tool's form, answered a step at a time (checked live on 1.19.6). A number picks an option (the only

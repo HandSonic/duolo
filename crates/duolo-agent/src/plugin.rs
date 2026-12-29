@@ -11,8 +11,8 @@ use duolo_core::text::{is_older, version_in};
 use crate::accounts::{self, Account};
 use crate::hooks::{self, HookEvent};
 use crate::manifest::{
-    AskSpec, ChatEffort, FirstStart, HeadlessSpec, Keys, Manifest, PromptVia, Screen, TrustScope, TrustSpec, EFFORT,
-    INSTRUCTIONS, INSTRUCTIONS_JSON, SESSION, SETTINGS,
+    AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, PromptVia, Screen, TrustScope, TrustSpec, EFFORT, INSTRUCTIONS,
+    INSTRUCTIONS_JSON, SESSION, SETTINGS,
 };
 use crate::transcript::{self, Home, Sessions, Watch};
 use crate::trust;
@@ -179,9 +179,9 @@ impl Plugin {
 
     /// Its hooks go into its own hooks file (`hooks.file`): merges Duolo's in, running `program` (and records them
     /// as approved, `hooks.approve`). `home` is the agent's, with the variables it starts with (another account's
-    /// config folder). False when it takes them otherwise, or as for `hook_targets`, or before its first start
-    /// (`[first_start]`): with them there it would show nothing until its download is done. Only that once, and
-    /// hooks already there stay: a download that never ends must not cost the hooks for good.
+    /// config folder). False when it takes them otherwise, or as for `hook_targets`, or while it still has to download
+    /// what it needs (`[first_start]`): with a script of Duolo's there it would show nothing until that is done, so
+    /// one an earlier start placed is taken out again.
     pub fn install_hooks(
         &self,
         program: &Path,
@@ -194,8 +194,8 @@ impl Plugin {
         let Some(events) = self.hook_targets(version) else { return Ok(false) };
         let Some(format) = hooks::format(&spec.format) else { return Ok(false) };
         let path = home.config_file(file, spec.env.as_deref(), spec.env_file.as_deref(), worktree);
-        let started = |(dir, first): (PathBuf, &FirstStart)| dir.join(&first.started).exists();
-        if !path.exists() && !self.first_start(version, home, worktree).is_none_or(started) {
+        if self.first_start_pending(version, home, worktree) {
+            format.leave_out(&path)?;
             return Ok(false);
         }
         let placed = format.install(&path, &hooks::shared_command(program), &events)?;
@@ -207,18 +207,13 @@ impl Plugin {
         Ok(true)
     }
 
-    /// What it downloads on its first start (`[first_start]`) and the folder it goes into; None when `version` doesn't.
-    fn first_start(&self, version: Option<&str>, home: &Home, worktree: &Path) -> Option<(PathBuf, &FirstStart)> {
-        let first = self.manifest.first_start.as_ref()?;
-        if version.zip(first.until.as_deref()).is_some_and(|(version, until)| !is_older(version, until)) {
-            return None;
-        }
-        Some((home.config_file(&first.dir, first.env.as_deref(), first.env_dir.as_deref(), worktree), first))
-    }
-
     /// It has yet to download what it needs on its first start (`[first_start]`), or is doing so. Looks on the disk.
     pub fn first_start_pending(&self, version: Option<&str>, home: &Home, worktree: &Path) -> bool {
-        self.first_start(version, home, worktree).is_some_and(|(dir, first)| !dir.join(&first.done).exists())
+        let Some(first) = &self.manifest.first_start else { return false };
+        if version.zip(first.until.as_deref()).is_some_and(|(version, until)| !is_older(version, until)) {
+            return false;
+        }
+        !home.config_file(&first.file, first.env.as_deref(), first.env_file.as_deref(), worktree).exists()
     }
 
     /// What Duolo uses from a hook event. An approval asked for a tool of `[ask]` (Qwen Code asks one before its
