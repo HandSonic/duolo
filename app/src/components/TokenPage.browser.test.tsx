@@ -72,6 +72,39 @@ it("shows the period asked for and asks again for another", async () => {
   expect(localStorage.getItem("duolo.tokenPeriod")).toBe("1");
 });
 
+it("lets a slow first read finish before polling the same period again", async () => {
+  let finish!: (r: TokenReport) => void;
+  const read = vi.fn(() => new Promise<TokenReport>((resolve) => { finish = resolve; }));
+  mockIPC((cmd) => cmd === "token_usage" ? read() : null);
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(<TokenPage onError={vi.fn()} />));
+    await act(async () => void vi.advanceTimersByTime(120_000));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => finish(report(7)));
+    expect(document.querySelectorAll(".token-col")).toHaveLength(7);
+    await act(async () => void vi.advanceTimersByTime(60_000));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => finish(report(7)));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("leaves the reading state on failure and lets the user retry", async () => {
+  const onError = vi.fn();
+  const read = vi.fn().mockRejectedValueOnce("Cannot read records").mockResolvedValue(report(7));
+  mockIPC((cmd) => cmd === "token_usage" ? read() : null);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<TokenPage onError={onError} />));
+  expect(onError).toHaveBeenCalledOnce();
+  expect(document.querySelector(".automations-empty")!.textContent).toContain("Cannot read records");
+  await act(async () => document.querySelector<HTMLButtonElement>(".token-page .icon-btn")!.click());
+  expect(document.querySelectorAll(".token-col")).toHaveLength(7);
+  expect(document.querySelector(".automations-empty")).toBeNull();
+});
+
 it("says when nothing was used", async () => {
   mockIPC((cmd) => (cmd === "token_usage" ? { ...report(7), total: tokens(0, 0, 0, 0), agents: [], models: [] } : null));
   root = createRoot(document.body.appendChild(document.createElement("div")));
