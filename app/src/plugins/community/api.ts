@@ -117,12 +117,26 @@ export function merge(list: Message[], incoming: Message[]): Message[] {
  *  opens in the browser; any other stays text, to copy. */
 export function linkify(text: string): Array<[string, string | null]> {
   const out: Array<[string, string | null]> = [];
-  const re = /https:\/\/[^\s<>"'，。！？、）)\]]+/g;
+  const re = /https:\/\//g;
   let at = 0;
-  for (const match of text.matchAll(re)) {
-    const start = match.index ?? 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    const start = match.index;
+    // Keep balanced delimiters in paths and queries, but not those enclosing the link.
+    let parens = 0, brackets = 0;
+    let end = re.lastIndex;
+    for (; end < text.length; end++) {
+      const ch = text[end];
+      if (/[\s<>"'，。！？、）]/.test(ch)) break;
+      if (ch === "(") parens++;
+      if (ch === "[") brackets++;
+      if ((ch === ")" && --parens < 0) || (ch === "]" && --brackets < 0)) break;
+    }
+    re.lastIndex = end;
     // A sentence's last dot or comma isn't part of the address.
-    const url = match[0].replace(/[.,;:!?]+$/, "");
+    while (/[.,;:!?]/.test(text[end - 1])) end--;
+    const url = text.slice(start, end);
+    if (url === "https://") continue;
     if (start > at) out.push([text.slice(at, start), null]);
     out.push([url, url]);
     at = start + url.length;
