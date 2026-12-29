@@ -3,7 +3,7 @@ import { Check as CheckIcon, Eye, Folder, QrCode, Smartphone } from "lucide-reac
 
 import { useT } from "../i18n";
 import { api, AUTONOMY, type Autonomy, type BotHome, type Check, type Snapshot } from "../lib/api";
-import { agentOptions, canSetUp, defaultChoice, rememberChoice, type AgentOption } from "../lib/agents";
+import { agentIssue, agentOptions, agentRank, canSetUp, defaultChoice, rememberChoice, type AgentOption } from "../lib/agents";
 import { userProjects } from "../lib/format";
 import { pluginOf } from "../lib/plugins";
 import { useInstallCode, usePairing, usePhones } from "../lib/phones";
@@ -243,9 +243,8 @@ function AgentStep({
   onError(err: unknown): void;
 }) {
   const t = useT();
-  // Installed ones first, then those whose desktop app is installed; the rest keep the plugins' order.
-  const rank = (a: AgentOption) => (a.installed ? 0 : a.app ? 1 : 2);
-  const shown = [...agents].sort((a, b) => rank(a) - rank(b));
+  // The rest keep the plugins' order.
+  const shown = [...agents].sort((a, b) => agentRank(a) - agentRank(b));
   const pickWriter = (id: string) => {
     setWriter(id);
     rememberChoice({ writer: id });
@@ -255,15 +254,9 @@ function AgentStep({
     api.setDefaultReviewer(id).catch(onError);
   };
   const status = (a: AgentOption) =>
-    a.tooOld
-      ? t("onboard.agentTooOld", { version: a.tooOld.version, minimum: a.tooOld.minimum })
-      : !a.installed
-        ? a.app
-          ? t("setup.appFound", { app: a.app, agent: a.name })
-          : t("onboard.agentMissing")
-        : a.signedIn === false
-          ? t("onboard.agentNotSignedIn")
-          : t("onboard.agentReady");
+    !a.installed || a.tooOld
+      ? agentIssue(t, a, "onboarding")
+      : t(a.signedIn === false ? "onboard.agentNotSignedIn" : "onboard.agentReady");
   return (
     <>
       <h1>{t("onboard.agentTitle")}</h1>

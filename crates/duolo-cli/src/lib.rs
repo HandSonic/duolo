@@ -374,8 +374,15 @@ pub fn set_app(program: PathBuf) {
     let _ = APP.set(program);
 }
 
-/// 运行命令。`args` 和 `std::env::args_os()` 一样，第一个是程序名。
+/// Runs the command. `args` is as `std::env::args_os()`, the program's name first.
 pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
+    let code = run_main(args);
+    // The process ends next, and with it whatever `host_state` left to save on another thread.
+    duolo_core::errors::settle();
+    code
+}
+
+fn run_main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.into_iter().collect();
     // `ssh` runs this program to ask for a password.
     if let Some(code) = duolo_ssh::askpass::run_if_asked() {
@@ -387,7 +394,11 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // A built-in plugin's own process, started by the plugin host.
-    if let Some(code) = duolo_plugin_host::native_program::run_if_asked(&args, duolo_builtins::natives) {
+    if let Some(code) = duolo_plugin_host::native_program::run_if_asked(
+        &args,
+        duolo_core::errors::Program::Cli,
+        duolo_builtins::natives,
+    ) {
         return code;
     }
     // 命令行和终端界面跟随用户在 Duolo 里选的语言，没选过时跟随系统语言。
@@ -406,8 +417,10 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             ExitCode::FAILURE
         });
     }
+    let mut name = String::from("cli");
     let parsed = localized_command().try_get_matches_from(spaced(args)).and_then(|m| {
-        duolo_core::errors::action(&command_name(&m));
+        name = command_name(&m);
+        duolo_core::errors::action(&name);
         Cli::from_arg_matches(&m)
     });
     let cli = match parsed {
@@ -419,7 +432,13 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Err(err) => {
             match err.downcast_ref::<Plain>() {
                 Some(Plain(message)) => eprintln!("duolo: {message}"),
-                None => eprintln!("duolo: {}", duolo_core::error::describe(&err)),
+                None => {
+                    eprintln!("duolo: {}", duolo_core::error::describe(&err));
+                    // A task that doesn't exist and the like are the caller's mistakes, not worth a record.
+                    if !err.chain().any(|e| e.is::<UserError>()) {
+                        duolo_core::errors::failed(&name, &err);
+                    }
+                }
             }
             ExitCode::FAILURE
         }
@@ -877,6 +896,9 @@ pub(crate) fn builtins() -> &'static duolo_plugin_host::Builtins {
 
 /// CLI and TUI processes resolve native contributions from the same registry as the desktop host.
 fn engine_with_plugins(paths: Paths) -> Result<Engine> {
+    // Agents are looked for where the desktop app does, whatever the command: one would find an agent that another
+    // can't start otherwise.
+    duolo_host::agent_path::refresh_quick();
     let mut engine = Engine::open(paths.clone())?;
     host_actions::register(&mut engine);
     host_actions::register_cli_tools(&mut engine, &paths);
@@ -910,11 +932,13 @@ fn host_state(paths: Paths) -> Result<std::sync::Arc<duolo_host::HostState>> {
     // Started with `wsl.exe --exec` or `ssh`, which read no profile: take the login shell's PATH and variables.
     #[cfg(unix)]
     duolo_host::shell_env::load();
+    // Only now: it starts a thread, and none may run while the line above sets variables.
+    duolo_core::errors::write_behind();
     let mut engine = engine_with_hooks(paths)?;
     let agents = engine.available_agents();
     std::thread::scope(|scope| {
         for plugin in agents.iter() {
-            scope.spawn(move || plugin.probe_hook_version());
+            scope.spawn(move || plugin.learn_version());
         }
     });
     for notice in engine.take_notices() {
@@ -1139,6 +1163,7 @@ fn run(cli: Cli) -> Result<()> {
             let id = TaskId(task);
             // 只改状态：Agent 在桌面应用里跑的话，由它停掉原来的、在打开任务时启动新的。
             if let Some(kind) = writer.map(AgentKind) {
+                engine.learn_release(id, &kind);
                 engine.switch_writer(id, kind.clone())?;
                 println!("{}", tf("cli.writerSwitched", &[("id", &id), ("agent", &engine.agents().name(&kind))]));
             }
@@ -1166,7 +1191,9 @@ fn run(cli: Cli) -> Result<()> {
                 println!("  {}", tf("cli.taskBranch", &[("branch", &task.branch)]));
                 println!("  {}", t("cli.taskHint"));
             } else {
-                // 只改状态：Agent 在桌面应用里跑的话，由它停掉原来的、在打开任务时启动新的。
+                // Only changes the state: with the agents in the desktop app, it stops the old one, and starts the new
+                // one when the task is opened.
+                engine.learn_release(id, &kind);
                 engine.switch_writer_with(id, kind, &request)?;
                 println!("{}", tf("cli.writerSwitched", &[("id", &id), ("agent", &name)]));
                 duolo_engine::kept::end_replaced(&Mutex::new(engine));

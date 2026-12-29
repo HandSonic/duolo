@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use duolo_agent::{Home, Plugin, Screen, Start};
+use duolo_core::process::OneShot;
 use duolo_core::{store, t, AgentRole, Permission};
 use duolo_pty::{AgentState, Rules, Session, SessionSpec, Size};
 
@@ -81,7 +82,8 @@ const ENTER_DELAY: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone)]
 pub(crate) struct Interactive {
     pub(crate) plugin: Plugin,
-    pub(crate) permission: Permission,
+    /// The permission the user gives it for writing.
+    pub(crate) to_write: Permission,
     /// The user's arguments for this kind of agent.
     pub(crate) args: Vec<String>,
     /// As the account, with the user's variables for this kind of agent.
@@ -125,8 +127,23 @@ pub(crate) enum Step {
 }
 
 impl Interactive {
+    /// Edits without asking, to write its conclusion; asks to run commands, which ends the review. Only a release
+    /// without that mode gets the permission it has for writing.
+    fn permission(&self) -> Permission {
+        match self.plugin.permissions().contains(&Permission::Edits) {
+            true => Permission::Edits,
+            false => self.to_write,
+        }
+    }
+
     pub(crate) fn program(&self) -> &str {
         self.plugin.command()
+    }
+
+    /// As it is started, to ask its version.
+    pub(crate) fn asked(&self) -> OneShot {
+        let (env, env_remove) = (self.plugin.start_env(), self.env_remove.clone());
+        self.run.command(OneShot { env, env_remove, ..vec![self.program().to_string()].into() })
     }
 
     pub(crate) fn start(&self, copy: &Path, prompt: &str) -> anyhow::Result<Live> {
@@ -146,7 +163,7 @@ impl Interactive {
             hooks: None,
             prompt: Some(&prompt),
             instructions: None,
-            permission: self.permission,
+            permission: self.permission(),
             args: &self.args,
             model: None,
         });

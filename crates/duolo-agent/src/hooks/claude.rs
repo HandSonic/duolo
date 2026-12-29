@@ -41,7 +41,9 @@ impl Format for Claude {
             "PreToolUse" => Some(HookEvent::ToolStarted { id: id(), tool: tool(), input: event["tool_input"].clone() }),
             "PostToolUse" | "PostToolUseFailure" => Some(HookEvent::ToolEnded { id: id(), tool: tool() }),
             "UserPromptSubmit" => Some(HookEvent::TurnStarted),
-            "Stop" => only_commands_left(&event["background_tasks"]).then_some(HookEvent::TurnOver),
+            // One that failed is a StopFailure instead; one the user cut short may have had no answer.
+            "Stop" if only_commands_left(&event["background_tasks"]) => Some(HookEvent::TurnOver),
+            "Stop" if event["is_interrupt"] != true => Some(HookEvent::Answered),
             _ => None,
         }
     }
@@ -72,12 +74,13 @@ mod tests {
         let task =
             |kind: &str, status: &str| json!({"id": "b1", "type": kind, "status": status, "command": "sleep 45"});
         let stop = |tasks: Value| Claude.parse(&json!({"hook_event_name": "Stop", "background_tasks": tasks}));
+        let answered = Some(HookEvent::Answered);
         assert_eq!(stop(json!([task("shell", "running")])), Some(HookEvent::TurnOver));
         assert_eq!(stop(json!([task("shell", "running"), task("monitor", "running")])), Some(HookEvent::TurnOver));
-        assert_eq!(stop(json!([task("shell", "running"), task("subagent", "running")])), None, "an agent at work");
-        assert_eq!(stop(json!([task("shell", "completed")])), None);
-        assert_eq!(stop(json!([])), None);
-        assert_eq!(stop(Value::Null), None, "an older version");
+        assert_eq!(stop(json!([task("shell", "running"), task("subagent", "running")])), answered, "an agent at work");
+        assert_eq!(stop(json!([task("shell", "completed")])), answered);
+        assert_eq!(stop(json!([])), answered);
+        assert_eq!(stop(Value::Null), answered, "an older version");
         let prompt = json!({"hook_event_name": "UserPromptSubmit", "prompt": "hi"});
         assert_eq!(Claude.parse(&prompt), Some(HookEvent::TurnStarted));
     }
@@ -96,7 +99,7 @@ mod tests {
         assert_eq!(Claude.parse(&start), Some(HookEvent::Session("abc".into())));
         let ask = json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "pnpm test\nmore", "description": "Run tests"}});
         assert_eq!(Claude.parse(&ask), Some(HookEvent::Approval { tool: "Bash".into(), target: "pnpm test".into() }));
-        assert_eq!(Claude.parse(&json!({"hook_event_name": "Stop"})), None);
+        assert_eq!(Claude.parse(&json!({"hook_event_name": "Stop"})), Some(HookEvent::Answered));
         let limit = json!({"hook_event_name": "StopFailure", "error": "rate_limit", "error_details": "429"});
         assert_eq!(
             Claude.parse(&limit),

@@ -301,6 +301,8 @@ pub struct TaskView {
     pub checkouts: Vec<CheckoutView>,
     /// 正在后台审阅时的开始时间（Unix 秒）。
     pub reviewing_since: Option<u64>,
+    /// Whether the running review only reads; None before that is known, and when none runs.
+    pub reviewing_read_only: Option<bool>,
     /// The base branch the running review compares with; the task's base may have changed since it started.
     pub reviewing_base: Option<String>,
     /// What the running review's reviewer did lately (what it said, the files it read), oldest first.
@@ -391,14 +393,22 @@ pub struct ModelNoteView {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum AccountNoteView {
     /// `until`: when usage is back (Unix milliseconds), when known. `choose`: no account is left it may go on with by
-    /// itself, so the user chooses one.
+    /// itself, so the user chooses one. `signed_out`: its account's sign-in expired, and the others ran out.
     #[serde(rename_all = "camelCase")]
-    Waiting { seq: u64, agent: String, until: Option<u64>, choose: bool },
+    Waiting { seq: u64, agent: String, until: Option<u64>, choose: bool, signed_out: bool },
     #[serde(rename_all = "camelCase")]
     Failed { seq: u64, agent: String, to: String },
     /// `apart`: in a new session, as the new account can't open the old one's conversations.
     #[serde(rename_all = "camelCase")]
-    Switched { seq: u64, agent: String, from: String, to: String, apart: bool },
+    Switched {
+        seq: u64,
+        agent: String,
+        from: String,
+        to: String,
+        apart: bool,
+        /// `from` was signed out, not out of usage.
+        signed_out: bool,
+    },
 }
 
 /// 换账号时开的新会话：事件编号（关掉提示时按它记住）、原来会话的上下文和模型窗口（token）。
@@ -1076,6 +1086,8 @@ pub struct PluginView {
     pub accounts: bool,
     /// When one of them runs out it says so, and the next takes over by itself (`Plugin::reports_limits`).
     pub switches_accounts: bool,
+    /// One can't open another's conversations: going on with another starts a new session (`Plugin::sessions_apart`).
+    pub sessions_apart: bool,
     /// Settings → AI accounts has something to show or do about its account (`Plugin::has_account`).
     pub has_account: bool,
     /// What to type in it to sign in, when it has no command for that (`Plugin::login_command`).
@@ -1127,7 +1139,8 @@ impl PluginView {
             chat: plugin.chat().is_some(),
             reviews_read_only: !custom_review && plugin.reviews_read_only(),
             accounts: plugin.account_env().is_some(),
-            switches_accounts: plugin.account_env().is_some() && plugin.reports_limits(),
+            switches_accounts: plugin.switches_accounts(),
+            sessions_apart: plugin.account_env().is_some() && plugin.sessions_apart(),
             has_account: plugin.has_account(),
             login_command: plugin.login_command().map(Into::into),
             reset_command: plugin.reset_command().map(Into::into),
@@ -1214,6 +1227,8 @@ pub struct CheckView {
     pub app_opens: bool,
     /// Not installed, but this other command of the same product is; empty otherwise.
     pub part: String,
+    /// Its command is there but can't be run.
+    pub broken: bool,
     /// The file the user said it is, while in use; empty otherwise.
     pub location: String,
     /// 有没有登录；不知道时为 null。
@@ -1245,6 +1260,7 @@ impl From<Check> for CheckView {
             app: check.app,
             app_opens: check.app_opens,
             part: check.part,
+            broken: check.broken,
             location: check.location,
             signed_in: check.signed_in,
             can_install: check.can_install,
@@ -1551,7 +1567,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
                 Surface::Chat => "chat",
             },
             chat: agent.role == AgentRole::Writer
-                && engine.supports_chat(&agent.kind)
+                && engine.plugin_in(task.id, &agent.kind).is_ok_and(|p| p.chat().is_some())
                 && !engine.chat_only(&agent.kind),
             draft: engine.chat_draft(task.key(agent.id)).map(Into::into),
             error: engine.chat_error(task.key(agent.id)),
@@ -1610,7 +1626,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
         let key = task.key(a.id);
         let (model_in_use, effort_in_use) = engine.model_in_use(key).map_or((None, None), |(m, e)| (Some(m), e));
         let chat = engine.surface_of(key) == Surface::Chat;
-        let plugin = engine.agents().get(&a.kind).ok()?;
+        let plugin = engine.plugin_in(task.id, &a.kind).ok()?;
         if !chat && !plugin.picks_model() {
             return None;
         }
@@ -1672,8 +1688,9 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
             Vec::new()
         },
         can_self_review: !task.in_place
-            && task.agent_with_role(AgentRole::Writer).is_some_and(|a| engine.can_self_review(&a.kind)),
+            && task.agent_with_role(AgentRole::Writer).is_some_and(|a| engine.can_self_review(task.id, &a.kind)),
         reviewing_since: engine.review_started_at(task.id),
+        reviewing_read_only: engine.review_only_reads(task.id),
         reviewing_base: engine.review_base(task.id),
         review_progress: engine.review_progress(task.id),
         review_preview: engine.review_preview(task.id).iter().map(|f| finding_view(f, false)).collect(),
@@ -1745,6 +1762,7 @@ fn account_note(
             agent: wait.kind.0.clone(),
             until,
             choose: wait.needs_choice,
+            signed_out: wait.cause == duolo_engine::Cause::SignedOut,
         });
     }
     let switched = digest.switched.as_ref()?;
@@ -1762,7 +1780,14 @@ fn account_note(
     if engine.started_account(key).is_some_and(|now| now != to) {
         return None;
     }
-    Some(AccountNoteView::Switched { seq: switched.seq, agent: kind.0, from, to, apart: switched.apart })
+    Some(AccountNoteView::Switched {
+        seq: switched.seq,
+        agent: kind.0,
+        from,
+        to,
+        apart: switched.apart,
+        signed_out: switched.signed_out,
+    })
 }
 
 /// `base` is the task's base now: a round that compared with another names it in `stale_base`.

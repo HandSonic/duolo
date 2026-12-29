@@ -1,7 +1,7 @@
 //! 一个可以用的 Agent：声明加上用户在 config.toml 里的修改。
 
-use duolo_core::process::{self, FeatureGate, OneShot};
-use duolo_core::{AgentKind, AgentOverride, AgentRole, Permission, Surface, UserEnv};
+use duolo_core::process::{self, FeatureGate, OneShot, VersionGate};
+use duolo_core::{AgentKind, AgentOverride, AgentRole, Permission, Surface, UserEnv, UserError};
 
 use std::path::{Path, PathBuf};
 
@@ -11,8 +11,8 @@ use duolo_core::text::{is_older, version_in};
 use crate::accounts::{self, Account, RunAs};
 use crate::hooks::{self, HookEvent};
 use crate::manifest::{
-    AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, PromptVia, Screen, TrustScope, TrustSpec, EFFORT, INSTRUCTIONS,
-    INSTRUCTIONS_JSON, SESSION, SETTINGS,
+    AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, OwnKeySpec, PromptVia, Screen, TrustScope, TrustSpec, EFFORT,
+    INSTRUCTIONS, INSTRUCTIONS_JSON, SESSION, SETTINGS,
 };
 use crate::transcript::{self, Home, Sessions, Watch};
 use crate::trust;
@@ -24,7 +24,10 @@ pub struct Plugin {
     icon: Option<String>,
     logo: Option<String>,
     package: Option<&'static str>,
-    /// config.toml 里整条换掉的审阅命令。
+    /// The version it has where it is about to run (None: it doesn't say there), when that may be another than the
+    /// one asked for the whole computer: see [`Plugin::at_release`].
+    release: Option<Option<String>>,
+    /// The review command config.toml has in place of the plugin's.
     review_command: Option<Vec<String>>,
     /// An agent added in Settings: its icon as phones draw it (they have only the built-in ones).
     phone_icon: Option<duolo_core::wire::AgentIconOverview>,
@@ -75,13 +78,50 @@ pub struct ChatLaunch {
     pub env: Vec<(String, String)>,
 }
 
+/// What a build's name may hold after the command, besides versions and `x64`, `arm64`, `win32`…
+const BUILD_WORDS: &[&str] = &[
+    "exe",
+    "cmd",
+    "bat",
+    "windows",
+    "win",
+    "pc",
+    "msvc",
+    "gnu",
+    "musl",
+    "darwin",
+    "macos",
+    "mac",
+    "osx",
+    "apple",
+    "universal",
+    "linux",
+    "unknown",
+    "arm",
+    "cli",
+    "portable",
+    "baseline",
+    "stable",
+    "latest",
+];
+
+/// `file` is `command`, with an extension or a build's name after it (`codex-x86_64-pc-windows-msvc.exe`); not another
+/// program that starts alike (`pip` for `pi`, `codex-acp` for `codex`), nor a shorter one (`dsh` for `dsh-tui`).
+pub fn named_after(file: &str, command: &str) -> bool {
+    let (file, command) = (file.to_lowercase(), command.to_lowercase());
+    let Some(rest) = file.strip_prefix(command.trim_end_matches(".exe")) else { return false };
+    let mut words = rest.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    !rest.starts_with(char::is_alphanumeric)
+        && words.all(|w| BUILD_WORDS.contains(&w) || w.contains(|c: char| c.is_ascii_digit()))
+}
+
 impl Plugin {
     pub(crate) fn new(manifest: Manifest, icon: Option<String>) -> Self {
         let phone_icon = icon
             .as_deref()
             .filter(|_| manifest.added_in_settings)
             .and_then(|svg| crate::icon::shapes(&manifest.id, svg));
-        Self { manifest, icon, logo: None, package: None, review_command: None, phone_icon }
+        Self { manifest, icon, logo: None, package: None, release: None, review_command: None, phone_icon }
     }
 
     pub(crate) fn with_logo(mut self, logo: Option<String>) -> Self {
@@ -96,7 +136,15 @@ impl Plugin {
                 target.clone_from(value);
             }
         }
-        set(&mut self.manifest.command, &changes.command);
+        if let Some(command) = &changes.command {
+            // A program of another name (a wrapper, `gh` for Copilot) need not take what makes the plugin's own say its
+            // version, and would look as if it couldn't be run. A build of it (`copilot-linux-x64`) does.
+            let file = Path::new(command).file_name().unwrap_or_default().to_string_lossy();
+            if !named_after(&file, &self.manifest.command) {
+                self.manifest.install.version_args.clear();
+            }
+            self.manifest.command.clone_from(command);
+        }
         set(&mut self.manifest.start.args, &changes.args);
         set(&mut self.manifest.start.resume_args, &changes.resume_args);
         // 自己改了怎么恢复会话、又没说按编号怎么恢复：按编号的也不用插件的了，免得和改过的对不上。
@@ -107,6 +155,10 @@ impl Plugin {
         }
         set(&mut self.manifest.start.session_id_args, &changes.session_id_args);
         set(&mut self.manifest.start.review_args, &changes.review_args);
+        if changes.review_args.is_some() {
+            // It is about the plugin's own arguments.
+            self.manifest.start.review_until = None;
+        }
         if let Some(install) = &changes.install {
             // 自己写的安装命令不分系统；装到哪、怎么升级还是插件说的。
             let own = &mut self.manifest.install;
@@ -143,10 +195,44 @@ impl Plugin {
         &self.manifest.command
     }
 
-    /// Prime the version cache before a headless host starts sessions without an environment check.
-    pub fn probe_hook_version(&self) {
-        if self.manifest.hooks.is_some() || self.manifest.chat.as_ref().is_some_and(|c| c.minimum_version.is_some()) {
-            process::probe(self.command(), &["--version".into()], std::time::Duration::from_secs(10));
+    /// Before it is started, where no environment check may have come first: how it is started depends on its version,
+    /// which is only read from memory under the engine's lock. The same as that check does, so that both think the same
+    /// of it: the first copy that runs is found, and asked. Nothing is run once its version is known, or once it was
+    /// seen to run when nothing depends on its version, or right after it took too long to say. Not under that lock.
+    pub fn learn_version(&self) {
+        let enough = || {
+            self.version().is_some()
+                || !self.goes_by_version() && process::seen_to_run(self.command())
+                || process::slow_to_answer(self.command(), &self.version_args())
+        };
+        if !self.kind().is_shell() && !enough() {
+            process::settle_version(self.command(), &self.version_args(), std::time::Duration::from_secs(10));
+        }
+    }
+
+    /// How it runs depends on its version.
+    pub fn goes_by_version(&self) -> bool {
+        !self.manifest.versions().is_empty()
+    }
+
+    /// The same agent where `version` of it runs: every decision by its version is then about that one.
+    pub fn at_release(&self, version: Option<String>) -> Self {
+        Self { release: Some(version), ..self.clone() }
+    }
+
+    /// Before [`Plugin::account_status`] where no environment check came first: a version too old for that check has to
+    /// be known as such, or it would be asked. Runs it: not under the engine's lock.
+    pub fn probe_status_version(&self) {
+        if self.manifest.account.as_ref().is_some_and(|a| a.status_since.is_some() || a.login_since.is_some()) {
+            self.learn_version();
+        }
+    }
+
+    /// What makes it say its version (`[install].version_args`).
+    pub fn version_args(&self) -> Vec<String> {
+        match self.manifest.install.version_args.as_slice() {
+            [] => vec!["--version".to_string()],
+            args => args.to_vec(),
         }
     }
 
@@ -155,13 +241,16 @@ impl Plugin {
     pub fn probe_account_version(&self) {
         let since = self.manifest.account.as_ref().and_then(|a| a.own_sessions_since.as_deref());
         if since.is_some_and(|since| is_older("0.0.0", since)) {
-            process::probe(self.command(), &["--version".into()], std::time::Duration::from_secs(10));
+            self.learn_version();
         }
     }
 
     /// Read the cached version without running a process under the engine lock.
     pub fn version(&self) -> Option<String> {
-        process::probed(self.command(), &["--version".to_string()]).and_then(|out| version_in(&out))
+        if let Some(version) = &self.release {
+            return version.clone();
+        }
+        process::probed(self.command(), &self.version_args()).and_then(|out| version_in(&out))
     }
 
     /// The hook events `version` knows, each with the tools it is for. None without hooks, when the version can't
@@ -288,6 +377,11 @@ impl Plugin {
         self.manifest.install.part.as_deref().filter(|part| process::find(part).is_some())
     }
 
+    /// The command of that part, installed or not.
+    pub fn part(&self) -> Option<&str> {
+        self.manifest.install.part.as_deref()
+    }
+
     /// The folders official install scripts put the command in; one naming a variable this system lacks is left out.
     /// On Windows also as the registry has the variable now: an installer run since Duolo started may have used it.
     pub fn bin_dirs(&self) -> Vec<std::path::PathBuf> {
@@ -301,6 +395,11 @@ impl Plugin {
             }
         }
         dirs
+    }
+
+    /// Other programs that go by its command's name, see `[install].namesakes`.
+    pub fn namesakes(&self) -> &[String] {
+        &self.manifest.install.namesakes
     }
 
     /// Its command is the one a desktop app carries (found nowhere else): updating it there isn't the user's to do,
@@ -318,6 +417,11 @@ impl Plugin {
     /// Desktop apps may carry the command, see `[install].bundled`.
     pub fn has_app_commands(&self) -> bool {
         !self.manifest.install.bundled.is_empty()
+    }
+
+    /// Where desktop apps carry the command, as declared (`[install].bundled`).
+    pub fn app_places(&self) -> &[String] {
+        &self.manifest.install.bundled
     }
 
     /// Where desktop apps carry the command, see `[install].bundled`; those this system can't have are left out.
@@ -339,10 +443,20 @@ impl Plugin {
         Some(std::iter::once(self.command().to_string()).chain(install.update_args.iter().cloned()).collect())
     }
 
+    /// Whether the plugin declares a sign-in check, independent of the installed version.
+    pub fn has_account_status(&self) -> bool {
+        self.manifest.account.as_ref().is_some_and(|a| !a.status_args.is_empty())
+    }
+
     /// The command that says whether it is signed in; None when the plugin declares none or this version lacks it.
     /// With the variables it starts with (no self-update, say), so it looks where a real run does.
     pub fn account_status(&self) -> Option<OneShot> {
-        self.login_step(&self.manifest.account.as_ref()?.status_args)
+        let spec = self.manifest.account.as_ref()?;
+        // A gated check can be interpreted as a prompt: only a version known to support it runs it.
+        if spec.status_since.as_ref().is_some_and(|since| self.version().is_none_or(|v| is_older(&v, since))) {
+            return None;
+        }
+        self.login_step(&spec.status_args)
     }
 
     /// The command that signs `account` out by itself; None when the plugin declares none or this version lacks it.
@@ -372,6 +486,59 @@ impl Plugin {
         let Ok(text) = std::fs::read_to_string(folder.join(&spec.file)) else { return false };
         let Ok(config) = text.parse::<toml::Table>() else { return false };
         config.get(&spec.key).and_then(toml::Value::as_str).is_some_and(|v| !spec.builtin.iter().any(|b| b == v))
+    }
+
+    /// A session of it runs on a provider or a key of the user's own, not on the account's sign-in
+    /// (`[account].own_provider`, `own_key`). `home`: with the variables it was started with; `cwd`: where it runs;
+    /// `chat`: in chat mode, where it can't ask whether to use a key it finds.
+    pub fn uses_own_key(&self, home: &Home, account: &Account, set: &UserEnv, cwd: &Path, chat: bool) -> bool {
+        if self.uses_own_provider(account, set) {
+            return true;
+        }
+        let Some(spec) = self.manifest.account.as_ref().and_then(|a| a.own_key.as_ref()) else { return false };
+        let declined = spec.declined.as_ref().filter(|_| !chat).map(|declined| {
+            let env = self.manifest.account.as_ref().and_then(|a| a.home_env.as_deref());
+            let kept = settings_json(&home.config_file(&declined.file, env, None, cwd));
+            let ends = kept.as_ref().and_then(|kept| kept.pointer(&declined.list)?.as_array().cloned());
+            (declined.var.as_str(), ends.unwrap_or_default())
+        });
+        let gives = |name: &str, value: &str| {
+            let no = declined.as_ref().filter(|(var, _)| *var == name).is_some_and(|(_, ends)| {
+                ends.iter().filter_map(|end| end.as_str()).any(|end| !end.is_empty() && value.trim().ends_with(end))
+            });
+            is_on(value) && !no
+        };
+        let own = self.own_settings(spec, home, account, set, cwd);
+        let files = own.into_iter().chain(spec.folder_settings.iter().map(|file| cwd.join(file)));
+        own_key_in_env(spec, home, &gives) || files.into_iter().any(|file| has_own_key(spec, &file, true, &gives))
+    }
+
+    /// The same for a review of it, in a copy of the task's folder. One given only the `env` of the user's settings
+    /// (`[review].settings_env`) reads no others, so it doesn't run the command there that prints a key.
+    pub fn review_uses_own_key(&self, home: &Home, account: &Account, set: &UserEnv, cwd: &Path) -> bool {
+        if self.uses_own_provider(account, set) {
+            return true;
+        }
+        let Some(spec) = self.manifest.account.as_ref().and_then(|a| a.own_key.as_ref()) else { return false };
+        let env_only = self.review_command.is_none()
+            && self.manifest.review.as_ref().is_some_and(|review| review.settings_env.is_some());
+        let gives = |_: &str, value: &str| is_on(value);
+        own_key_in_env(spec, home, &gives)
+            || self
+                .own_settings(spec, home, account, set, cwd)
+                .is_some_and(|file| has_own_key(spec, &file, !env_only, &gives))
+    }
+
+    /// The settings file in the account's folder that may give a key of the user's own.
+    fn own_settings(
+        &self,
+        spec: &OwnKeySpec,
+        home: &Home,
+        account: &Account,
+        set: &UserEnv,
+        cwd: &Path,
+    ) -> Option<PathBuf> {
+        Some(self.config_dir(home, account, set, cwd)?.join(spec.settings.as_deref()?))
     }
 
     /// The account's folder: its own, or for the default one where `home_env` points, in what the user set for the agent
@@ -666,6 +833,13 @@ impl Plugin {
             || self.checks_usage()
     }
 
+    /// Another of its accounts can take over by itself: it can have several, and Duolo learns when one ran out or its
+    /// sign-in expired (`[account].sign_in_errors`).
+    pub fn switches_accounts(&self) -> bool {
+        let expires = self.manifest.account.as_ref().is_some_and(|a| !a.sign_in_errors.is_empty());
+        self.account_env().is_some() && (expires || self.reports_limits())
+    }
+
     /// See [`crate::manifest::AccountSpec::checks_usage`].
     pub fn checks_usage(&self) -> bool {
         self.manifest.account.as_ref().is_some_and(|a| a.checks_usage)
@@ -681,6 +855,11 @@ impl Plugin {
     pub fn is_limit_error(&self, error: &str) -> bool {
         let kinds = self.manifest.account.as_ref().map_or(&[][..], |a| &a.limit_errors);
         kinds.iter().chain(self.chat_limit_messages()).any(|e| e == error)
+    }
+
+    /// Whether the error it reported means its account is signed out, see `[account].sign_in_errors`.
+    pub fn is_sign_in_error(&self, error: &str) -> bool {
+        self.manifest.account.as_ref().is_some_and(|a| a.sign_in_errors.iter().any(|e| e == error))
     }
 
     /// Identifier of the native provider selected by this agent's account declaration.
@@ -940,6 +1119,9 @@ impl Plugin {
     /// 在终端里启动时这种权限加的参数；不能选的、按 Agent 自己设置的为空。
     pub fn permission_args(&self, permission: Permission) -> &[String] {
         let spec = &self.manifest.permissions;
+        if self.too_old_for(permission) {
+            return &[];
+        }
         match permission {
             Permission::Own => &[],
             Permission::Ask => &spec.ask,
@@ -949,10 +1131,35 @@ impl Plugin {
         }
     }
 
-    /// It can review in the terminal without changing anything: it declares how it is started read-only
-    /// (`review_args` or `review_env`).
-    pub fn reviews_in_terminal(&self) -> bool {
-        !self.manifest.start.review_args.is_empty() || !self.manifest.start.review_env.is_empty()
+    /// The installed version doesn't have this level yet (`[permissions].since`).
+    fn too_old_for(&self, permission: Permission) -> bool {
+        self.older_than(self.manifest.permissions.since.get(&permission))
+    }
+
+    /// The installed version is known to be older than `minimum`.
+    fn older_than(&self, minimum: Option<&String>) -> bool {
+        minimum.is_some_and(|min| self.version().is_some_and(|v| is_older(&v, min)))
+    }
+
+    /// It can review in the terminal without changing anything: it declares how it is started read-only (`review_args`
+    /// or `review_env`), and isn't known to be a version that no longer takes that ([`Self::takes_terminal_review`]),
+    /// which a project may ask for another of.
+    pub fn may_review_in_terminal(&self) -> bool {
+        let start = &self.manifest.start;
+        let declared = !start.review_args.is_empty() || !start.review_env.is_empty();
+        let unsure = || self.version().is_none() || self.release.is_none() && process::picks_by_folder(self.command());
+        declared && (self.takes_terminal_review().is_ok() || unsure())
+    }
+
+    /// Its version still takes what starts it read-only in the terminal (`review_until`): asked before it is started
+    /// so. Refused when the version isn't known; not being found (yet) is said as such, to be looked for again.
+    pub fn takes_terminal_review(&self) -> Result<(), UserError> {
+        let Some(until) = &self.manifest.start.review_until else { return Ok(()) };
+        match self.version() {
+            Some(version) if is_older(&version, until) => Ok(()),
+            None if !self.known_installed() => Err(UserError::CommandNotFound { program: self.command().into() }),
+            _ => Err(UserError::ReviewNotConfigured),
+        }
     }
 
     /// Arguments always passed in the terminal (`[start].always_args`).
@@ -969,6 +1176,9 @@ impl Plugin {
     pub fn permission_env(&self, permission: Permission) -> &std::collections::BTreeMap<String, String> {
         static NONE: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
         let env = &self.manifest.permissions.env;
+        if self.too_old_for(permission) {
+            return &NONE;
+        }
         match permission {
             Permission::Own => &NONE,
             Permission::Ask => &env.ask,
@@ -1235,7 +1445,7 @@ impl Plugin {
     /// 在聊天模式下启动它的命令；只能在终端里用时为 None。
     pub fn chat(&self) -> Option<ChatLaunch> {
         let spec = self.manifest.chat.as_ref()?;
-        if spec.minimum_version.as_ref().is_some_and(|min| self.version().is_some_and(|v| is_older(&v, min))) {
+        if self.older_than(spec.minimum_version.as_ref()) {
             return None;
         }
         Some(ChatLaunch {
@@ -1297,7 +1507,9 @@ impl Plugin {
         fill_instructions(args, text)
     }
 
-    /// Its read-only background review command. None: it reviews without one (`duolo_engine`'s `reviewer`).
+    /// Its read-only background review command, as declared: whether the release that runs takes it is known only once
+    /// that is asked where the review runs ([`Plugin::review_minimum`]). None: it reviews without one (`duolo_engine`'s
+    /// `reviewer`).
     pub fn review(&self) -> Option<OneShot> {
         match &self.review_command {
             Some(argv) => Some(OneShot::from(argv.clone())),
@@ -1317,9 +1529,24 @@ impl Plugin {
         run.command(command)
     }
 
-    /// [`Plugin::review`] is some, without putting the command together (that reads the agent's version).
+    /// [`Plugin::review`] is a command of the user's own (`review_command`): the agent's version says nothing of it.
+    pub fn reviews_by_own_command(&self) -> bool {
+        self.review_command.is_some()
+    }
+
+    /// The first version that can run [`Plugin::review`], when it says so.
+    pub fn review_minimum(&self) -> Option<&str> {
+        self.manifest.review.as_ref().filter(|_| self.review_command.is_none())?.minimum_version.as_deref()
+    }
+
+    /// It has a review command, which the version of the whole computer isn't known to be too old for: what to say of
+    /// it before a review.
     fn has_review_command(&self) -> bool {
-        self.review_command.is_some() || self.manifest.review.is_some()
+        self.review_command.is_some() || self.manifest.review.is_some() && !self.too_old_to_review()
+    }
+
+    fn too_old_to_review(&self) -> bool {
+        self.older_than(self.manifest.review.as_ref().and_then(|spec| spec.minimum_version.as_ref()))
     }
 
     /// Its review command can only be asked not to change anything (`[review] may_write`), or is one of the user's own,
@@ -1331,7 +1558,12 @@ impl Plugin {
     /// It can review: with its review command, or in a terminal (`duolo_engine`'s `reviewer`), which a chat-only one
     /// doesn't have. Not the built-in shell, which would run the prompt as commands.
     pub fn reviews(&self) -> bool {
-        self.has_review_command() || !(self.chat_only() || self.kind().is_shell())
+        self.has_review_command() || self.reviews_as_it_is()
+    }
+
+    /// It can review in a terminal, without a review command.
+    pub fn reviews_as_it_is(&self) -> bool {
+        !(self.chat_only() || self.kind().is_shell())
     }
 
     /// It reviews with a read-only command; otherwise it is told not to change anything and checked afterwards.
@@ -1341,17 +1573,15 @@ impl Plugin {
 
     /// An overridden review command need not understand the plugin's native subcommand.
     pub fn supports_self_review(&self) -> bool {
-        self.review_command.is_none() && self.manifest.review.as_ref().is_some_and(|s| !s.self_review_args.is_empty())
+        !self.too_old_to_review() && self.self_review().is_some()
     }
 
+    /// As declared, like [`Plugin::review`].
     pub fn self_review(&self) -> Option<OneShot> {
-        if !self.supports_self_review() {
-            return None;
-        }
-        let spec = self.manifest.review.as_ref()?;
+        let spec = self.manifest.review.as_ref().filter(|_| self.review_command.is_none())?;
         let mut command = self.headless(spec);
         command.argv.extend(spec.self_review_args.iter().cloned());
-        Some(command)
+        (!spec.self_review_args.is_empty()).then_some(command)
     }
 
     /// Reads its review's output as it goes, when it declares how (`[review] stream`); not for a review command of
@@ -1365,12 +1595,19 @@ impl Plugin {
 
     /// 做小事（起分支名、整理口述）的命令。
     pub fn quick(&self) -> Option<OneShot> {
-        self.manifest.quick.as_ref().map(|spec| self.headless(spec))
+        let spec = self.manifest.quick.as_ref().filter(|spec| !self.older_than(spec.minimum_version.as_ref()))?;
+        Some(self.headless(spec))
     }
 
     fn headless(&self, spec: &HeadlessSpec) -> OneShot {
         let mut argv = vec![self.command().to_string()];
-        argv.extend(headless_args(spec, self.version().as_deref()));
+        argv.extend(spec.args.iter().cloned());
+        let by_version = !spec.args_since.is_empty() || !spec.args_until.is_empty();
+        let versions = by_version.then(|| VersionGate {
+            ask: self.version_args(),
+            since: spec.args_since.clone(),
+            until: spec.args_until.clone(),
+        });
         let gate = |f: &crate::manifest::FeaturesSpec| FeatureGate {
             list: f.list.clone(),
             allow: f.allow.clone(),
@@ -1390,6 +1627,7 @@ impl Plugin {
             env: spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             features,
             mcp_servers,
+            versions,
             files: spec.files.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         }
     }
@@ -1804,9 +2042,33 @@ fn trust_file(spec: &TrustSpec, home: &Home, worktree: &Path) -> std::path::Path
 
 /// The `env` object of the JSON settings file `path`, its strings, numbers and booleans as text.
 fn settings_env(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
-    let Some(env) = value.get("env").and_then(serde_json::Value::as_object) else { return Vec::new() };
+    settings_json(path).map(|settings| env_in(&settings)).unwrap_or_default()
+}
+
+/// A variable that switches a key or a provider on.
+fn is_on(value: &str) -> bool {
+    !matches!(value.trim(), "" | "0" | "false")
+}
+
+/// A variable the agent starts with gives a key of the user's own: `gives` tells by its name and value.
+fn own_key_in_env(spec: &OwnKeySpec, home: &Home, gives: &dyn Fn(&str, &str) -> bool) -> bool {
+    spec.vars.iter().any(|name| home.env_dir(name).is_some_and(|v| gives(name, &v.to_string_lossy())))
+}
+
+/// The JSON settings in `file` do: in their `env`, or with a command that prints one when it runs that (`setting`).
+fn has_own_key(spec: &OwnKeySpec, file: &Path, setting: bool, gives: &dyn Fn(&str, &str) -> bool) -> bool {
+    let Some(settings) = settings_json(file) else { return false };
+    let command = spec.setting.as_deref().filter(|_| setting);
+    command.is_some_and(|key| settings.get(key).is_some_and(|v| !v.is_null()))
+        || env_in(&settings).iter().any(|(name, value)| spec.vars.contains(name) && gives(name, value))
+}
+
+fn settings_json(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn env_in(settings: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(env) = settings.get("env").and_then(serde_json::Value::as_object) else { return Vec::new() };
     env.iter()
         .filter(|(name, _)| !name.is_empty())
         .filter_map(|(name, value)| {
@@ -1819,13 +2081,6 @@ fn settings_env(path: &Path) -> Vec<(String, String)> {
             Some((name.clone(), text))
         })
         .collect()
-}
-
-/// `spec.args` as `version` takes them: without the ones it is too old for (`args_since`).
-fn headless_args(spec: &HeadlessSpec, version: Option<&str>) -> Vec<String> {
-    let too_old =
-        |arg: &String| spec.args_since.get(arg).is_some_and(|since| version.is_some_and(|v| is_older(v, since)));
-    spec.args.iter().filter(|a| !too_old(a)).cloned().collect()
 }
 
 /// What an agent's list command finds in each of `places`, run a few at a time (each can take up to its timeout).
@@ -1882,6 +2137,76 @@ mod tests {
         assert_eq!(own, ["sh", "-c", "agy -p"]);
     }
 
+    /// An error about the user's own key isn't the account's: no other account would help.
+    #[test]
+    fn knows_when_it_runs_on_a_key_of_the_users_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = crate::Registry::builtin().get(&AgentKind("claude".into())).unwrap().clone();
+        let account = Account { dir: Some(dir.path().to_path_buf()), source: accounts::AccountSource::Duolo };
+        let own = |settings: &str, vars: &[(&str, &str)]| {
+            std::fs::write(dir.path().join("settings.json"), settings).unwrap();
+            // Set to nothing unless given, whatever the environment the tests run in has.
+            let none = claude.manifest.account.as_ref().unwrap().own_key.as_ref().unwrap().vars.iter();
+            let none = none.map(|name| (name.clone(), String::new()));
+            let given = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            let home = Home::User.with_vars(none.chain(given));
+            let session = |chat| claude.uses_own_key(&home, &account, &UserEnv::default(), dir.path(), chat);
+            assert_eq!(session(false), session(true));
+            (session(false), claude.review_uses_own_key(&home, &account, &UserEnv::default(), dir.path()))
+        };
+        let (none, both) = ((false, false), (true, true));
+        assert_eq!(own(r#"{"theme": "dark", "env": {"DISABLE_TELEMETRY": "1"}}"#, &[]), none);
+        assert_eq!(own("{}", &[("CLAUDE_CODE_USE_BEDROCK", "0")]), none);
+        assert_eq!(own("{}", &[("ANTHROPIC_API_KEY", "k")]), both);
+        assert_eq!(own(r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "k"}}"#, &[]), both);
+        // A review is given only the `env` of these settings.
+        assert_eq!(own(r#"{"apiKeyHelper": "print-key"}"#, &[]), (true, false));
+
+        // Only in the project it works in, shared or the user's own there.
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join(".claude")).unwrap();
+        std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
+        let vars = claude.manifest.account.as_ref().unwrap().own_key.as_ref().unwrap().vars.clone();
+        let home = |key: &str| {
+            let vars = vars.iter().map(|name| (name.clone(), String::new()));
+            let given =
+                [("ANTHROPIC_API_KEY", key.to_string()), ("CLAUDE_CONFIG_DIR", dir.path().display().to_string())];
+            Home::User.with_vars(vars.chain(given.map(|(k, v)| (k.to_string(), v))))
+        };
+        let own =
+            |key: &str, chat| claude.uses_own_key(&home(key), &account, &UserEnv::default(), project.path(), chat);
+        assert!(!own("", false));
+        for file in ["settings.json", "settings.local.json"] {
+            let file = project.path().join(".claude").join(file);
+            std::fs::write(&file, r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "k"}}"#).unwrap();
+            assert!(own("", false) && own("", true), "{}", file.display());
+            assert!(!claude.review_uses_own_key(&home(""), &account, &UserEnv::default(), project.path()));
+            std::fs::write(&file, r#"{"env": {"ANTHROPIC_AUTH_TOKEN": ""}, "model": "opus"}"#).unwrap();
+            assert!(!own("", false), "{}", file.display());
+        }
+
+        // Declined when it asked in the terminal: it uses the account's sign-in there. Chat mode and reviews can't ask.
+        let declined = r#"{"customApiKeyResponses": {"approved": [], "rejected": ["", "the-end-of-one-key"]}}"#;
+        std::fs::write(dir.path().join(".claude.json"), declined).unwrap();
+        assert!(!own("sk-the-end-of-one-key", false) && own("sk-the-end-of-one-key", true));
+        assert!(own("sk-another-key", false));
+        let review = home("sk-the-end-of-one-key");
+        assert!(claude.review_uses_own_key(&review, &account, &UserEnv::default(), project.path()));
+    }
+
+    #[test]
+    fn switches_accounts_when_it_says_that_usage_or_the_sign_in_is_over() {
+        let plugin = |more: &str| {
+            let toy = "schema = 1\nid = \"toy\"\nname = \"Toy\"\ncommand = \"toy\"\n[account]\n";
+            Plugin::new(crate::manifest::Manifest::parse(&format!("{toy}{more}")).unwrap(), None)
+        };
+        let home = "home_env = \"TOY_HOME\"\nhome = \"~/.toy\"\n";
+        assert!(!plugin(home).switches_accounts());
+        assert!(plugin(&format!("{home}limit_errors = [\"limit\"]")).switches_accounts());
+        assert!(plugin(&format!("{home}sign_in_errors = [\"expired\"]")).switches_accounts());
+        assert!(!plugin("sign_in_errors = [\"expired\"]").switches_accounts(), "only one account");
+    }
+
     #[test]
     fn review_takes_the_provider_from_the_accounts_settings() {
         let dir = tempfile::tempdir().unwrap();
@@ -1920,6 +2245,22 @@ mod tests {
         assert_eq!(command("cline"), ["cline", "--tui", "--id", "s-1"]);
         assert_eq!(command("codex"), ["codex", "-c", "check_for_update_on_startup=false", "resume", "s-1"]);
         assert!(registry.get(&AgentKind("codex".into())).unwrap().resume_command("--last").is_none());
+    }
+
+    /// A build of the plugin's own program is asked its version the way it is started; another program isn't.
+    #[test]
+    fn a_renamed_build_is_asked_its_version_as_the_plugin_says() {
+        let copilot = crate::Registry::builtin().get(&AgentKind("copilot".into())).unwrap().clone();
+        let args = |command: &str| {
+            copilot.clone().with(&AgentOverride { command: Some(command.into()), ..Default::default() }).version_args()
+        };
+        let own = copilot.version_args();
+        assert_ne!(own, ["--version"]);
+        for build in ["/opt/bin/copilot", "/opt/bin/copilot-linux-x64", "copilot-darwin-arm64"] {
+            assert_eq!(args(build), own, "{build}");
+        }
+        assert_eq!(args("/usr/bin/gh"), ["--version"]);
+        assert_eq!(args("copilot-wrapper"), ["--version"]);
     }
 
     /// OpenCode with its command replaced by a script printing `listing` (or failing when None).
@@ -2747,6 +3088,54 @@ mod tests {
         assert!(plugin("").instructions_args("x").is_empty());
     }
 
+    /// An old release is asked only for what it has; one whose version can't be read, for everything.
+    #[test]
+    fn an_old_antigravity_runs_without_what_came_later() {
+        let shipped = include_str!("../agents/antigravity/agent.toml");
+        let text = shipped.replace("command = \"agy\"", "command = \"duolo-test-agy\"");
+        let p = Plugin::new(Manifest::parse(&text).unwrap(), None);
+        let has = |version: &str| {
+            process::remember(p.command(), &["--version".to_owned()], version);
+            let auto = p.permissions().contains(&Permission::Auto);
+            assert_eq!(auto, !p.permission_args(Permission::Auto).is_empty());
+            assert!(p.reviews() && p.permissions().contains(&Permission::Full), "{version}");
+            (auto, p.reviews_read_only(), p.chat().is_some())
+        };
+        assert_eq!(has("1.1.0"), (false, false, false));
+        assert_eq!(has("1.3.5"), (true, false, false));
+        assert_eq!(has("1.4.10"), (true, true, false));
+        assert_eq!(has("1.5.0"), (true, true, true));
+        assert_eq!(has("unknown"), (true, true, true));
+    }
+
+    /// Floors that were once those of the whole agent hold only what needs them, as in Orca.
+    #[test]
+    fn old_agents_run_in_the_terminal_without_what_came_later() {
+        let shipped = |id: &str| std::fs::read_to_string(format!("agents/{id}/agent.toml")).unwrap();
+        let at = |id: &str, version: &str| {
+            let text = shipped(id).replacen("\ncommand = \"", "\ncommand = \"duolo-test-old-", 1);
+            let p = Plugin::new(Manifest::parse(&text).unwrap(), None);
+            process::remember(p.command(), &p.version_args(), version);
+            assert_eq!(p.version().as_deref(), Some(version), "{id}");
+            assert!(p.minimum_version().is_none_or(|min| !is_older(version, min)), "{id} {version}");
+            (p.permissions().contains(&Permission::Auto), p.chat().is_some())
+        };
+        assert_eq!(at("codex", "0.146.1"), (false, true));
+        assert_eq!(at("codex", "0.147.0"), (true, true));
+        assert_eq!(at("qwen", "0.13.0"), (false, false));
+        assert_eq!(at("qwen", "0.16.0"), (true, true));
+        assert!(!at("copilot", "1.0.52").1 && at("copilot", "1.0.88").1);
+        assert!(!at("hermes", "0.21.0").1 && at("hermes", "0.23.0").1);
+        assert!(!at("dsh", "0.17.0").1 && at("dsh", "0.20.0").1);
+        // Claude Code before 2.1.41 would answer "auth status" as a prompt.
+        let text = shipped("claude").replacen("\ncommand = \"", "\ncommand = \"duolo-test-old-", 1);
+        let claude = Plugin::new(Manifest::parse(&text).unwrap(), None);
+        for (version, asked) in [("2.1.39", false), ("2.1.41", true), ("unknown", false), ("2.1.x", false)] {
+            process::remember(claude.command(), &claude.version_args(), version);
+            assert_eq!(claude.account_status().is_some(), asked, "{version}");
+        }
+    }
+
     #[test]
     fn an_old_cli_can_still_run_in_the_terminal() {
         let text = r#"schema = 1
@@ -3155,17 +3544,61 @@ disable = ["--disable", "{feature}"]
         assert!(builtin.get(&duolo_core::model::AgentKind("dsh".into())).unwrap().updates_by_installing());
     }
 
+    /// The arguments of `command` that `version` is started with.
+    fn args_for(command: &process::OneShot, version: Option<&str>) -> Vec<String> {
+        let gate = command.versions.as_ref().unwrap();
+        command.argv[1..].iter().filter(|a| gate.takes(a, version)).cloned().collect()
+    }
+
     /// An argument only newer versions take is left out for an older one, which would refuse to run with it; kept
     /// when the version is unknown.
     #[test]
     fn arguments_an_older_version_lacks_are_left_out() {
         let text = "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"x\"\n[review]\n\
                     args = [\"-p\", \"--restricted\"]\nargs_since = { \"--restricted\" = \"2.1.248\" }\n";
-        let spec = Manifest::parse(text).unwrap().review.unwrap();
-        assert_eq!(super::headless_args(&spec, Some("2.1.81")), ["-p"]);
-        assert_eq!(super::headless_args(&spec, Some("2.1.248")), ["-p", "--restricted"]);
-        assert_eq!(super::headless_args(&spec, None), ["-p", "--restricted"]);
+        let review = Plugin::new(Manifest::parse(text).unwrap(), None).review().unwrap();
+        assert_eq!(args_for(&review, Some("2.1.81")), ["-p"]);
+        assert_eq!(args_for(&review, Some("2.1.248")), ["-p", "--restricted"]);
+        assert_eq!(args_for(&review, None), ["-p", "--restricted"]);
         // Naming an argument that isn't there is a mistake in the declaration.
         assert!(Manifest::parse(&text.replace("[\"-p\", \"--restricted\"]", "[\"-p\"]")).is_err());
+        let until = text.replace("args_since", "args_until");
+        assert!(Manifest::parse(&until).is_ok());
+        assert!(Manifest::parse(&until.replace("[\"-p\", \"--restricted\"]", "[\"-p\"]")).is_err());
+        assert!(Manifest::parse(&until.replace("2.1.248", "new")).is_err());
+    }
+
+    /// OpenCode 2 refuses to run with `--pure`, and finds the read-only agent only on a server of its own.
+    #[test]
+    fn opencode_2_reviews_and_answers_without_the_options_it_dropped() {
+        let registry = crate::Registry::builtin();
+        let plugin = registry.get(&AgentKind("opencode".into())).unwrap();
+        for (command, agent) in [(plugin.review(), "duolo-review"), (plugin.quick(), "duolo-quick")] {
+            let command = command.unwrap();
+            assert_eq!(args_for(&command, Some("1.19.6")), ["run", "--pure", "--agent", agent]);
+            for version in [Some("2.0.0"), Some("2.6.7"), None] {
+                assert_eq!(args_for(&command, version), ["run", "--standalone", "--agent", agent]);
+            }
+        }
+    }
+
+    #[test]
+    fn opencode_2_is_no_reviewer_in_the_terminal() {
+        let registry = crate::Registry::builtin();
+        let own = AgentOverride { command: Some("duolo-test-opencode-review".into()), ..Default::default() };
+        let plugin = registry.get(&AgentKind("opencode".into())).unwrap().clone().with(&own);
+        let version = |v| process::remember(plugin.command(), &["--version".into()], v);
+        // Offered before its version is known, but not started: it might refuse the option. Not found yet is said so.
+        let missing = UserError::CommandNotFound { program: plugin.command().into() };
+        assert!(plugin.may_review_in_terminal() && plugin.takes_terminal_review() == Err(missing));
+        version("1.19.6");
+        assert!(plugin.may_review_in_terminal() && plugin.takes_terminal_review().is_ok());
+        version("opencode v2.6.7");
+        assert!(!plugin.may_review_in_terminal());
+        assert_eq!(plugin.takes_terminal_review(), Err(UserError::ReviewNotConfigured));
+        assert!(plugin.reviews_read_only(), "it still reviews in the background");
+        // The user's own arguments are theirs to get right.
+        let own = AgentOverride { review_args: Some(vec!["--x".into()]), ..Default::default() };
+        assert!(plugin.with(&own).may_review_in_terminal());
     }
 }

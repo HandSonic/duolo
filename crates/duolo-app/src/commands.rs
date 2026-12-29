@@ -1086,6 +1086,17 @@ pub fn set_task_account(state: State<'_, AppState>, task: u64, account: Option<S
 }
 
 #[tauri::command]
+pub fn follow_chosen_account(
+    state: State<'_, AppState>,
+    task: u64,
+    agent: u32,
+    account: String,
+    drop_draft: bool,
+) -> Res<()> {
+    Ok(host::follow_chosen_account(&state.host, task, agent, account, drop_draft)?)
+}
+
+#[tauri::command]
 pub async fn fork_task(app: AppHandle, task: u64, kind: String, request: String) -> Res<u64> {
     blocking(app, move |state| host::fork_task(&state.host, task, kind, request)).await
 }
@@ -1212,7 +1223,7 @@ pub fn bot_agent(state: State<'_, AppState>) -> String {
 
 #[tauri::command]
 pub fn set_bot_agent(state: State<'_, AppState>, kind: String) -> Res<()> {
-    Ok(state.engine().set_bot_agent(duolo_core::AgentKind(kind))?)
+    Ok(duolo_engine::ops::set_bot_agent(&state.engine, duolo_core::AgentKind(kind))?)
 }
 
 #[tauri::command]
@@ -1794,9 +1805,8 @@ pub async fn refuses_frames(url: String) -> Res<bool> {
 #[tauri::command]
 pub async fn open_agent_app(app: AppHandle, agent: String) -> Res<()> {
     blocking(app, move |state| {
-        let engine = state.engine();
-        let agents = engine.agents();
-        let plugin = agents.get(&AgentKind(agent))?;
+        // The engine is let go at once: starting the app can take a while.
+        let plugin = state.engine().agents().get(&AgentKind(agent))?.clone();
         // Gone since it was found (uninstalled): named by the agent, as it has no path any more.
         let path = plugin.installed_app_path().ok_or(UserError::CannotOpenFile { path: plugin.name().to_string() })?;
         if crate::platform::open_app(&path) {
@@ -2355,6 +2365,12 @@ pub fn removed_accounts(state: State<'_, AppState>, agent: String) -> Res<usize>
 #[tauri::command]
 pub fn restore_accounts(state: State<'_, AppState>, agent: String) -> Res<()> {
     Ok(host::restore_accounts(&state.host, agent)?)
+}
+
+/// The user signed an account in with the setup dialog: switching may use it again.
+#[tauri::command]
+pub fn account_signed_in(state: State<'_, AppState>, agent: String, id: String) -> Res<()> {
+    Ok(host::account_signed_in(&state.host, agent, id)?)
 }
 
 /// A usage-limit reset may have been used in the agent itself: reads the account's usage, so what waits for it goes on.

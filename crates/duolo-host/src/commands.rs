@@ -453,6 +453,12 @@ host_commands! {
         ops::restore_accounts(&host.engine, &AgentKind(agent))
     }
 
+    /// The user signed account `id` in: switching may use it again.
+    fn account_signed_in(host, agent: String, id: String) -> () {
+        host.engine().signed_in(&AgentKind(agent), &id);
+        Ok(())
+    }
+
     /// A usage-limit reset may have been used in the agent itself: what waits for the account goes on if so.
     fn limit_reset_used(host, agent: String, id: String) -> bool {
         crate::accounts::limit_reset_used(host, &AgentKind(agent), &id)
@@ -699,7 +705,7 @@ host_commands! {
 
     fn start_reviewer(host, task: u64) -> u32 {
         launches();
-        Ok(host.engine().start_reviewer(TaskId(task))?.agent)
+        Ok(ops::start_reviewer(&host.engine, TaskId(task))?.agent)
     }
 
     /// Switches the writing agent: the current one stops and `kind` continues in the same worktree, with `request`
@@ -719,7 +725,7 @@ host_commands! {
     /// After an account switch started a new session, goes back to the earlier one. Returns the agent resumed.
     fn resume_earlier_session(host, task: u64) -> u32 {
         launches();
-        Ok(host.engine().resume_earlier_session(TaskId(task))?.agent)
+        Ok(ops::resume_earlier_session(&host.engine, TaskId(task))?.agent)
     }
 
     /// The task's agent waiting for usage to come back, or that failed to start after switching accounts, goes on
@@ -754,6 +760,13 @@ host_commands! {
             ops::find_writer(&host.engine, TaskId(task));
         }
         host.engine().set_task_account(TaskId(task), account.as_deref(), restart)
+    }
+
+    /// The task's running writer `agent` goes on with `account`, just chosen for its kind. `drop_draft`: the user knows that what is
+    /// typed in its terminal and not sent is lost.
+    fn follow_chosen_account(host, task: u64, agent: u32, account: String, drop_draft: bool) -> () {
+        launches();
+        ops::follow_chosen_account(&host.engine, key(task, agent), &account, drop_draft)
     }
 
     /// The models `agent` offers with `account` (an account's folder; none: the one chosen for the agent). `refresh`:
@@ -998,7 +1011,7 @@ host_commands! {
 
     fn start_self_review(host, task: u64, agent: u32) -> () {
         launches();
-        host.engine().start_self_review(key(task, agent))
+        ops::start_self_review(&host.engine, key(task, agent))
     }
 
     fn cancel_review(host, task: u64) -> () {

@@ -5256,6 +5256,22 @@ button.dropzone.is-over:hover:not(:disabled) {
 .bot-account-options .grow .meta {
   max-width: none;
 }
+.move-tasks {
+  margin-top: 12px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.move-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  min-width: 0;
+}
+.move-task > svg,
+.move-task > .meta {
+  flex: none;
+}
 .bot-account-setup {
   display: flex;
   gap: 16px;

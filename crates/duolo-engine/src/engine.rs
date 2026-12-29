@@ -22,7 +22,7 @@ use duolo_pty::{OutputHook, OutputSink, Rules, Session, SessionSpec, Size};
 
 use crate::diffs::{Diffs, Need};
 use crate::live::{FindingsDelivery, LiveState, StartPrompt};
-use crate::review::{ReviewJob, Reviewer};
+use crate::review::{Older, ReviewJob, Reviewer, Way, Ways};
 use crate::reviewer::Interactive;
 use crate::status::{AgentStatus, Summary};
 
@@ -189,7 +189,7 @@ read those files in full:"
         .to_string();
     for c in task.checkouts() {
         let name = c.name.unwrap_or(".");
-        let fork = duolo_git::fork_point(c.worktree, c.base).unwrap_or_else(|_| c.base.to_string());
+        let fork = crate::review::fork_of(c.worktree, c.base);
         text.push_str(&format!(
             "\n- `{name}`: `git -C {name} diff {fork}` and `git -C {name} status --short --untracked-files=all`"
         ));
@@ -198,18 +198,14 @@ read those files in full:"
 }
 
 /// A multi-repo task's review copy: each companion checked out next to the main repository (see
-/// [`crate::review::Layout`]). Asks git where each forked: quick, as the main one's fork is asked.
+/// [`crate::review::Layout`]).
 fn review_layout(task: &Task) -> Option<crate::review::Layout> {
     let root = task.root.clone().filter(|_| task.spans_repos())?;
     let main = task.worktree.file_name()?.to_string_lossy().into_owned();
     let companions = task
         .companions
         .iter()
-        .map(|c| crate::review::Companion {
-            name: c.name.clone(),
-            worktree: c.worktree.clone(),
-            fork: duolo_git::fork_point(&c.worktree, &c.base).unwrap_or_else(|_| c.base.clone()),
-        })
+        .map(|c| crate::review::Companion { name: c.name.clone(), worktree: c.worktree.clone(), base: c.base.clone() })
         .collect();
     Some(crate::review::Layout { main, root, companions })
 }
@@ -800,6 +796,7 @@ fn close_checkouts(task: &Task, project: Option<&Path>) -> Result<Closed> {
     for (((checkout, repo), (saved, late)), path) in live.iter().zip(saved.into_iter().zip(late)).zip(&moved) {
         if let Err(err) = duolo_git::remove_worktree(repo, checkout.worktree, true) {
             eprintln!("closing task {}: {err:#}", task.id);
+            duolo_core::errors::failed("worktree.remove", &err);
             if move_back(path, checkout.worktree).is_ok() {
                 closed.left_at.get_or_insert_with(|| checkout.worktree.to_path_buf());
                 kept.push(path.clone());
@@ -926,6 +923,8 @@ pub struct Engine {
     pub(crate) paths: Paths,
     config: Config,
     pub(crate) agents: Registry,
+    /// Agents that run another release in a task than elsewhere, as they are there (`release.rs`).
+    pub(crate) releases: HashMap<(TaskId, AgentKind), Option<Plugin>>,
     store: Store,
     /// 内存里的状态。只通过 [`Engine::update`] 修改，别的进程改了由 [`Engine::sync`] 读进来。
     pub(crate) state: State,
@@ -951,6 +950,9 @@ pub struct Engine {
     /// [`Engine::relaunch`]): a resume that fails is not replaced by a fresh start, which would give the request
     /// again and redo what was done. Set before the start, which keeps it only when it resumes.
     pub(crate) keep_session: HashSet<AgentKey>,
+    /// Where the work a reviewer about to start is to read begins ([`crate::review::fork_of`]): git is asked before the lock is taken
+    /// for its start (`ops::start_agent`), which uses it up.
+    pub(crate) reviewed_from: HashMap<AgentKey, String>,
     /// Agents started with optional options (assigned session id, extra instructions) and still in the grace
     /// period: the options they were given.
     trying: HashMap<AgentKey, Vec<String>>,
@@ -1072,6 +1074,7 @@ impl Engine {
                 // Only tidying up: a plugins.json that can't be written must not keep Duolo from starting.
                 if let Err(err) = crate::automation::forget_old_plugin(&paths) {
                     eprintln!("cannot tidy up plugins.json: {err:#}");
+                    duolo_core::errors::failed("plugins.tidy", &err);
                 }
             }
             (state, store.stamp())
@@ -1121,6 +1124,8 @@ impl Engine {
             next_session_id: 1,
             resuming: HashSet::new(),
             keep_session: HashSet::new(),
+            reviewed_from: HashMap::new(),
+            releases: HashMap::new(),
             trying: HashMap::new(),
             hook_program: None,
             cli_dir: None,
@@ -1269,6 +1274,7 @@ impl Engine {
     /// reported at startup, and what Settings writes is checked before; they are not reported again.
     fn reload_agents(&mut self) {
         self.agents = Registry::load(&self.config, &self.paths.agents()).0;
+        self.releases.clear();
         // Phones are offered the agents in the overview.
         self.changes.raise();
     }
@@ -1318,8 +1324,17 @@ impl Engine {
         match configured {
             Some(argv) if argv.is_empty() => None,
             Some(argv) => Some(self.agents.clean(argv.clone().into())),
-            None => self.available_agents().quick().map(|command| self.agents.clean(command)),
+            None => self.quick_choice().map(|(_, command)| command),
         }
+    }
+
+    /// The agent for small jobs when config.toml names none, and its command.
+    pub(crate) fn quick_choice(&self) -> Option<(Plugin, OneShot)> {
+        if self.config.namer.is_some() {
+            return None;
+        }
+        let agents = self.available_agents();
+        agents.quick().map(|(plugin, command)| (plugin.clone(), self.agents.clean(command)))
     }
 
     pub fn state(&self) -> &State {
@@ -1921,7 +1936,7 @@ impl Engine {
         if let Some(surface) = opts.surface {
             self.remember_surface(surface);
         }
-        writer.surface = self.surface_for(&writer.kind, self.last_surface.unwrap_or_default());
+        writer.surface = self.surface_for(None, &writer.kind, self.last_surface.unwrap_or_default());
         let task = Task {
             id,
             project: project.id,
@@ -1977,7 +1992,7 @@ impl Engine {
         if let Some(surface) = opts.surface {
             self.remember_surface(surface);
         }
-        writer.surface = self.surface_for(&writer.kind, self.last_surface.unwrap_or_default());
+        writer.surface = self.surface_for(None, &writer.kind, self.last_surface.unwrap_or_default());
         let task = Task {
             id,
             project: project.id.clone(),
@@ -2269,11 +2284,20 @@ impl Engine {
     /// is read-only too: the task's reviewer runs those as well, and one that only read here mustn't turn into one
     /// that may write there.
     pub fn start_reviewer_with(&mut self, task: TaskId, kind: AgentKind) -> Result<AgentKey> {
+        let key = self.add_reviewer(task, kind)?;
+        self.start_agent(key)?;
+        Ok(key)
+    }
+
+    /// [`Engine::start_reviewer_with`] up to its start.
+    pub(crate) fn add_reviewer(&mut self, task: TaskId, kind: AgentKind) -> Result<AgentKey> {
         self.needs_git(task)?;
-        let plugin = self.available_agent(&kind)?;
-        if !plugin.reviews_in_terminal() {
+        self.available_agent(&kind)?;
+        let plugin = self.plugin_in(task, &kind)?;
+        if !plugin.may_review_in_terminal() {
             return Err(UserError::ReviewNotConfigured.into());
         }
+        plugin.takes_terminal_review()?;
         if !self.config.review_command.is_empty() || plugin.reviews_read_only() {
             self.set_reviewer(task, kind.clone())?;
         }
@@ -2286,9 +2310,7 @@ impl Engine {
             t.agents.push(AgentSpec::new(id, kind.clone(), AgentRole::Reviewer));
             Ok(id)
         })?;
-        let key = AgentKey { task, agent: agent_id };
-        self.start_agent(key)?;
-        Ok(key)
+        Ok(AgentKey { task, agent: agent_id })
     }
 
     /// `kind` can review in the background: with its review command, in a terminal ([`crate::reviewer`]), or with the
@@ -2317,18 +2339,12 @@ impl Engine {
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
         let env = settings.env_for(&kind.0);
         let run = plugin.run_as(account, &env);
-        // Edits without asking, to write its conclusion; asks to run commands, which ends the review. Only an agent
-        // without that mode gets the permission it has for writing.
-        let permission = if plugin.permissions().contains(&Permission::Edits) {
-            Permission::Edits
-        } else {
-            settings.permission_for(&kind.0)
-        };
+        let to_write = settings.permission_for(&kind.0);
         let args = settings.args_for(&kind.0);
         let project = self.state.project(&task.project).map(|p| p.root.clone());
         let repo = task.repo.clone().or(project).unwrap_or_else(|| task.worktree.clone());
         let home = plugin.home_for(&self.live.home, account, &env);
-        Ok(Interactive { plugin, permission, args, run, env_remove: self.agents.env_remove(), home, repo })
+        Ok(Interactive { plugin, to_write, args, run, env_remove: self.agents.env_remove(), home, repo })
     }
 
     // ---- 后台审阅 ----
@@ -2351,8 +2367,10 @@ impl Engine {
     }
 
     /// Native review is opt-in per plugin. A configured command takes precedence over the plugin.
-    pub fn can_self_review(&self, kind: &AgentKind) -> bool {
-        self.config.review_command.is_empty() && self.available_agent(kind).is_ok_and(Plugin::supports_self_review)
+    pub fn can_self_review(&self, task: TaskId, kind: &AgentKind) -> bool {
+        self.config.review_command.is_empty()
+            && self.available_agent(kind).is_ok()
+            && self.plugin_in(task, kind).is_ok_and(Plugin::supports_self_review)
     }
 
     /// Run the writer's native review in a copy without changing the preferred independent reviewer.
@@ -2364,7 +2382,7 @@ impl Engine {
             return Err(UserError::TaskChanged.into());
         }
         let kind = self.plugin_of(writer)?.kind();
-        if !self.can_self_review(&kind) {
+        if !self.can_self_review(writer.task, &kind) {
             return Err(UserError::ReviewNotConfigured.into());
         }
         let account = self.task_account(writer).unwrap_or_else(|| self.account_of(writer, &kind));
@@ -2393,14 +2411,16 @@ impl Engine {
         };
         self.available_agent(&reviewer)?;
         let task = self.state.task(id).ok_or(UserError::TaskNotFound)?;
-        let fork = self.fork_of(task);
-        let mut prompt = self.config.review_prompt_for(&task.base, &fork, &self.reply_language, CHANGES_IN_FILE);
+        // Where it forked is asked of git in the background, which then puts it in.
+        let prompt = self.config.review_prompt_for(&task.base, "{commit}", &self.reply_language, CHANGES_IN_FILE);
+        // What follows it is left as it is.
+        let mut more = String::new();
         if let Some(others) = companions_note(task) {
-            prompt = format!("{prompt}\n\n{others}");
+            more = format!("{more}\n\n{others}");
         }
         let queued = self.queued_findings(task.id);
         if let Some(follow_up) = follow_up(task, &queued) {
-            prompt = format!("{prompt}\n\n{follow_up}");
+            more = format!("{more}\n\n{follow_up}");
         }
         // What the previous round reviewed, to tell this one what changed since.
         let since = task
@@ -2410,15 +2430,16 @@ impl Engine {
             .and_then(|r| r.commit.clone());
         let focus = focus.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
         if let Some(focus) = &focus {
-            prompt = format!("{prompt}\n\n{}", REVIEW_FOCUS.replace("{focus}", focus));
+            more = format!("{more}\n\n{}", REVIEW_FOCUS.replace("{focus}", focus));
         }
         // `review_command` in config.toml, else the reviewer's own command, else the agent as it is.
-        let (runs, stream, account) = match &self.config.review_command {
+        // `older`: what reviews instead when its release turns out too old for that command (see `Ways`).
+        let (runs, stream, agent, older) = match &self.config.review_command {
             custom if !custom.is_empty() => {
                 // The user's own: Duolo can't tell it only reads.
                 let mut command = Box::new(self.agents.clean(custom.clone().into()));
                 crate::reviewer::withhold(&mut command.env, &mut command.env_remove);
-                (Reviewer::Command { command, stream: None, may_write: true }, None, None)
+                (Reviewer::Command { command, stream: None, may_write: true }, None, None, None)
             }
             _ => {
                 let account = account.unwrap_or_else(|| self.chosen_account(&reviewer));
@@ -2442,29 +2463,50 @@ impl Engine {
                             crate::reviewer::withhold(&mut command.env, &mut command.env_remove);
                         }
                         let stream = plugin.review_stream();
-                        (Reviewer::Command { command: Box::new(command), stream, may_write }, stream, Some(account))
+                        let older = match plugin.review_minimum() {
+                            Some(minimum) => {
+                                let instead = (!self_review && plugin.reviews_as_it_is())
+                                    .then(|| self.interactive_reviewer(task, &reviewer, &account))
+                                    .transpose()?;
+                                Some((minimum, instead))
+                            }
+                            None => None,
+                        };
+                        let runs = Reviewer::Command { command: Box::new(command), stream, may_write };
+                        let asked = (!plugin.reviews_by_own_command()).then(|| plugin.clone());
+                        (runs, stream, Some((account, asked)), older)
                     }
                     None => {
                         let agent = self.interactive_reviewer(task, &reviewer, &account)?;
-                        (Reviewer::Interactive(Box::new(agent)), None, Some(account))
+                        (Reviewer::Interactive(Box::new(agent)), None, Some((account, Some(plugin.clone()))), None)
                     }
                 }
             }
         };
-        if let Some(stream) = stream.filter(|_| self.config.review_prompt == DEFAULT_REVIEW_PROMPT) {
-            let instructions = if self_review {
-                stream.native_review_instructions().unwrap_or(REVIEW_PROGRESS)
-            } else {
-                REVIEW_PROGRESS
-            };
-            prompt = format!("{prompt}\n\n{instructions}");
-        }
-        if runs.may_write() {
-            prompt = format!("{prompt}\n\n{}", crate::reviewer::RULES);
-        }
+        let way = |reviewer: Reviewer, stream: Option<duolo_agent::Stream>| {
+            let mut more = more.clone();
+            if let Some(stream) = stream.filter(|_| self.config.review_prompt == DEFAULT_REVIEW_PROMPT) {
+                let instructions = if self_review {
+                    stream.native_review_instructions().unwrap_or(REVIEW_PROGRESS)
+                } else {
+                    REVIEW_PROGRESS
+                };
+                more = format!("{more}\n\n{instructions}");
+            }
+            if reviewer.may_write() {
+                more = format!("{more}\n\n{}", crate::reviewer::RULES);
+            }
+            Way { reviewer, told: crate::review::Instructions { prompt: prompt.clone(), more } }
+        };
+        let older = older.map(|(minimum, instead)| Older {
+            minimum: minimum.to_string(),
+            way: instead.map(|agent| way(Reviewer::Interactive(Box::new(agent)), None)),
+        });
+        let (account, plugin) = agent.unzip();
+        let ways = Ways { way: way(runs, stream), older, plugin: plugin.flatten() };
         let copy = crate::review::copy_dir(&self.paths.reviews(), id.0);
         let layout = review_layout(task);
-        let mut job = ReviewJob::spawn(runs, &prompt, task.worktree.clone(), copy, fork, since, layout)?;
+        let mut job = ReviewJob::spawn(ways, task.worktree.clone(), copy, task.base.clone(), since, layout)?;
         job.account = account.map(|a| a.id());
         job.reviewer = Some(reviewer.clone());
         job.self_review = self_review;
@@ -2484,6 +2526,17 @@ impl Engine {
         if let Some(job) = self.reviews.get_mut(&id) {
             job.run = Some(run);
         }
+    }
+
+    /// The programs a review of `task` by `kind` (its own reviewer when None) may run.
+    pub(crate) fn review_programs(&self, task: TaskId, kind: Option<&AgentKind>) -> Vec<String> {
+        if let Some(program) = self.config.review_command.first() {
+            return vec![program.clone()];
+        }
+        let kind = kind.cloned().or_else(|| self.reviewer_of(task).ok());
+        let Some(plugin) = kind.and_then(|kind| self.available_agent(&kind).ok()) else { return Vec::new() };
+        let own = plugin.review().filter(|_| plugin.reviews_by_own_command());
+        vec![own.map_or_else(|| plugin.command().to_string(), |command| command.program().to_string())]
     }
 
     /// 写代码的 Agent 回应最近一次审阅的第 `item` 条：改了，或者不改（`note` 说明怎么改的、为什么不改）。
@@ -2719,11 +2772,17 @@ impl Engine {
         self.reviews.get(&id).map(ReviewJob::started_at)
     }
 
+    /// Whether the running review only reads, once the release that reviews is known: the project's may have no
+    /// read-only command where the one elsewhere has. None before that, and when none runs.
+    pub fn review_only_reads(&self, id: TaskId) -> Option<bool> {
+        self.reviews.get(&id).and_then(ReviewJob::only_reads)
+    }
+
     /// 收集已经结束的审阅，保存结论。界面定期调用，返回有新结论的任务。
     pub fn poll_reviews(&mut self) -> Vec<TaskId> {
         let mut results = Vec::new();
-        // Reviews whose account ran out, to run again on the next one.
-        let mut ran_out = Vec::new();
+        // Reviews whose account ran out or was signed out, to run again on the next one.
+        let mut stopped = Vec::new();
         for (&id, job) in &self.reviews {
             if let Some(result) = job.take_result() {
                 let (ok, output) = match result {
@@ -2732,8 +2791,13 @@ impl Engine {
                         let limit = (job.reviewer.as_ref(), job.account.as_ref(), failed.error.as_deref());
                         if let (Some(kind), Some(account), Some(error)) = limit {
                             let reviewer = self.agents.get(kind).ok();
-                            if reviewer.is_some_and(|p| p.is_limit_error(error)) {
-                                ran_out.push((id, kind.clone(), account.clone(), failed.text.clone()));
+                            let cause = reviewer.and_then(|p| match error {
+                                _ if p.is_limit_error(error) => Some(crate::Cause::RanOut),
+                                _ if p.is_sign_in_error(error) => Some(crate::Cause::SignedOut),
+                                _ => None,
+                            });
+                            if let Some(cause) = cause {
+                                stopped.push((id, kind.clone(), account.clone(), cause));
                             }
                         }
                         (false, failed.text)
@@ -2757,15 +2821,23 @@ impl Engine {
                 results.push((id, review));
             }
         }
-        // Run again as the next account, the way a session moves on: what ran out isn't a conclusion. With every
-        // account spent (or switching off), the failure stands and says why.
+        // Run again as the next account, the way a session moves on: what ran out isn't a conclusion. With no account
+        // left (or switching off), the failure stands and says why.
         // Not run again (it can't start), the failure stands.
-        for (id, kind, used, _) in ran_out {
-            let Some(next) = self.ran_out(&kind, &used, None) else { continue };
+        for (id, kind, used, cause) in stopped {
+            let next = match cause {
+                crate::Cause::RanOut => self.ran_out(&kind, &used, None),
+                crate::Cause::SignedOut if self.reviews_on_own_key(id, &kind, &used) => None,
+                crate::Cause::SignedOut => self.signed_out(&kind, &used),
+            };
+            let Some(next) = next else { continue };
             let Some(job) = self.reviews.remove(&id) else { continue };
             match self.start_review_as(id, job.reason.clone(), job.focus.clone(), job.self_review, Some((kind, next))) {
                 Ok(()) => results.retain(|(task, _)| *task != id),
-                Err(err) => eprintln!("cannot run review {id} again on the next account: {err:#}"),
+                Err(err) => {
+                    eprintln!("cannot run review {id} again on the next account: {err:#}");
+                    duolo_core::errors::failed("review.start", &err);
+                }
             }
         }
         if results.is_empty() {
@@ -2812,10 +2884,20 @@ impl Engine {
     /// 启动 Agent。第一次启动会带上需求，之后用恢复会话的方式启动。已在运行时什么也不做。
     pub fn start_agent(&mut self, key: AgentKey) -> Result<()> {
         if self.is_running(key) {
+            self.reviewed_from.remove(&key);
             return Ok(());
         }
         self.note_turn(key);
-        self.start_after_switching(key).unwrap_or_else(|| self.spawn(key, false))
+        let started = self.start_after_switching(key).unwrap_or_else(|| self.spawn(key, false));
+        // Only for this start: by the next one the task may start elsewhere.
+        self.reviewed_from.remove(&key);
+        started
+    }
+
+    /// What a start of `key` runs, to be got ready first; `either`: also when it runs now and is to be started again.
+    pub(crate) fn starts(&mut self, key: AgentKey, either: bool) -> Option<AgentKind> {
+        let kind = self.plugin_of(key).ok()?.kind();
+        (either || !self.is_running(key)).then_some(kind)
     }
 
     /// The programs starting `key` runs, to be found before the engine's lock is taken for it (`ops::start_agent`):
@@ -2931,9 +3013,11 @@ impl Engine {
         }
     }
 
-    /// 任务从基准分支分出来的提交（算不出来时用基准分支的名字）。
-    pub(crate) fn fork_of(&self, task: &Task) -> String {
-        duolo_git::fork_point(&task.worktree, &task.base).unwrap_or_else(|_| task.base.clone())
+    /// The task's folder and base when `key` is a reviewer, for [`crate::review::fork_of`].
+    pub(crate) fn to_review(&self, key: AgentKey) -> Option<(PathBuf, String)> {
+        let task = self.state.task(key.task)?;
+        let reviews = task.agent(key.agent)?.role == AgentRole::Reviewer;
+        reviews.then(|| (task.worktree.clone(), task.base.clone()))
     }
 
     /// Starts the process with the account it uses now. `fresh`: not in the session it had, given the request again.
@@ -3501,11 +3585,14 @@ impl Engine {
         Some(instructions)
     }
 
-    /// 交给 Agent 的 PATH：放 `duolo` 命令的目录在前，后面是 Duolo 自己找命令的目录（见 `process::search_path`）。
-    /// 没设置目录时为 None（照常继承）。
-    pub(crate) fn cli_path_var(&self) -> Option<(String, String)> {
+    /// The PATH the agent started as `program` gets: the folder with the `duolo` command first, then where Duolo looks
+    /// for commands itself, with the Node `program` was installed for before the others (`process::search_path_for`).
+    /// None when no folder was set (inherited as usual).
+    pub(crate) fn cli_path_var(&self, program: &str) -> Option<(String, String)> {
+        use duolo_core::process;
         let dir = self.cli_dir.clone()?;
-        let rest = duolo_core::process::search_path().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+        let path = process::search_path_for(&process::resolve(program));
+        let rest = path.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
         let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&rest))).ok()?;
         Some(("PATH".to_string(), joined.into_string().ok()?))
     }
@@ -3547,6 +3634,7 @@ impl Engine {
             Ok(false) => None,
             Err(err) => {
                 eprintln!("cannot install the hooks of {}: {err:#}", plugin.id());
+                duolo_core::errors::failed("agent.hooks", &err);
                 None
             }
         }
@@ -3562,7 +3650,11 @@ impl Engine {
     ) -> Result<(SessionSpec, Option<String>)> {
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
         let agent = task.agent(key.agent).context("agent not found")?;
-        let plugin = self.agents.get(&agent.kind)?;
+        let plugin = self.plugin_of(key)?;
+        // Updated since it was added, it may no longer start read-only ([`Engine::start_reviewer_with`]).
+        if agent.role == AgentRole::Reviewer {
+            plugin.takes_terminal_review()?;
+        }
         let resume = agent.launched && !fresh;
         let prompt = match agent.role {
             _ if resume => None,
@@ -3570,12 +3662,18 @@ impl Engine {
             _ if agent.prompt.is_some() => agent.prompt.clone(),
             AgentRole::Writer => Self::has_request(task).then(|| task.prompt.clone()),
             AgentRole::Shell => None,
-            AgentRole::Reviewer => Some(self.config.review_prompt_for(
-                &task.base,
-                &self.fork_of(task),
-                &self.reply_language,
-                &changes_in_git(task),
-            )),
+            AgentRole::Reviewer => Some(
+                self.config.review_prompt_for(
+                    &task.base,
+                    &self
+                        .reviewed_from
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| crate::review::fork_of(&task.worktree, &task.base)),
+                    &self.reply_language,
+                    &changes_in_git(task),
+                ),
+            ),
         };
         let images: Vec<PathBuf> = match prompt {
             Some(_) => self.request_images(key)?.into_iter().map(|a| a.path).collect(),
@@ -3613,6 +3711,7 @@ impl Engine {
         let mut launch = plugin.launch(start);
         let screen = plugin.screen();
         let reviewer_env = if agent.role == AgentRole::Reviewer { plugin.review_env() } else { Vec::new() };
+        let path = self.cli_path_var(&launch.program);
         plugin.run_as(&self.used_account(key), &prefs.env).launch(&mut launch.args, &mut launch.env);
         let spec = SessionSpec {
             program: launch.program,
@@ -3620,7 +3719,7 @@ impl Engine {
             cwd: task.folder().to_path_buf(),
             env: [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
                 .into_iter()
-                .chain(self.cli_path_var())
+                .chain(path)
                 .chain(hooks.map(|_| (HOOK_DIR_ENV.to_string(), self.hook_dir(key).display().to_string())))
                 .chain(launch.env)
                 // Last, so the user's own variables for this agent cannot lift a reviewer's read-only mode.
@@ -3701,7 +3800,7 @@ impl Engine {
     pub(crate) fn plugin_of(&self, key: AgentKey) -> Result<&Plugin> {
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
         let agent = task.agent(key.agent).context("agent not found")?;
-        Ok(self.agents.get(&agent.kind)?)
+        self.plugin_in(key.task, &agent.kind)
     }
 }
 
@@ -4745,10 +4844,10 @@ fi"#;
         let mut engine = Engine::open(Paths::at(&home)).unwrap();
         let author = AgentKind("author".into());
         let other = AgentKind("other".into());
-        assert!(engine.can_self_review(&author));
-        assert!(!engine.can_self_review(&other));
         let opts = TaskOptions { writer: Some(author.clone()), reviewer: Some(other.clone()), ..Default::default() };
         let id = engine.create_task_with(&project, "Check input", &opts).unwrap();
+        assert!(engine.can_self_review(id, &author));
+        assert!(!engine.can_self_review(id, &other));
         let key = engine.writer_key(id).unwrap();
         let file = engine.state.task(id).unwrap().worktree.join("added.txt");
         std::fs::write(&file, "unchecked").unwrap();

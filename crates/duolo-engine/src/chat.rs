@@ -22,7 +22,7 @@ impl Engine {
         }
         let Some(agent) = self.state.task(key.task).and_then(|t| t.agent(key.agent)) else { return false };
         let chat = agent.surface == Surface::Chat || self.chat_only(&agent.kind);
-        chat && agent.role == AgentRole::Writer && self.supports_chat(&agent.kind)
+        chat && agent.role == AgentRole::Writer && self.plugin_of(key).is_ok_and(|p| p.chat().is_some())
     }
 
     /// This kind of agent runs only in chat mode: it has no terminal interface.
@@ -35,11 +35,16 @@ impl Engine {
         self.agents.get(kind).is_ok_and(|p| p.chat().is_some())
     }
 
-    /// 新的写代码的 Agent 用什么方式运行：想要聊天但它不支持时用终端。
-    pub(crate) fn surface_for(&self, kind: &AgentKind, wanted: Surface) -> Surface {
+    /// How a new writer runs, in `task` when it is there already: in the terminal when it is wanted in chat mode and
+    /// the release that runs there has none.
+    pub(crate) fn surface_for(&self, task: Option<TaskId>, kind: &AgentKind, wanted: Surface) -> Surface {
+        let chats = match task {
+            Some(task) => self.plugin_in(task, kind).is_ok_and(|p| p.chat().is_some()),
+            None => self.supports_chat(kind),
+        };
         match wanted {
             _ if self.chat_only(kind) => Surface::Chat,
-            Surface::Chat if self.supports_chat(kind) => Surface::Chat,
+            Surface::Chat if chats => Surface::Chat,
             _ => Surface::Terminal,
         }
     }
@@ -78,7 +83,7 @@ impl Engine {
     fn check_surface(&mut self, task: TaskId, surface: Surface) -> Result<AgentKind> {
         let key = self.writer_key(task)?;
         let kind = self.state.task(task).and_then(|t| t.agent(key.agent)).map(|a| a.kind.clone()).context("agent")?;
-        if surface == Surface::Chat && !self.supports_chat(&kind) {
+        if surface == Surface::Chat && !self.plugin_in(task, &kind).is_ok_and(|p| p.chat().is_some()) {
             return Err(UserError::ChatUnsupported.into());
         }
         if surface == Surface::Terminal && self.chat_only(&kind) {
@@ -182,7 +187,8 @@ impl Engine {
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
         let mut agent = task.agent(key.agent).context("agent not found")?.clone();
         change.apply(&mut agent);
-        let plugin = self.agents.get(&agent.kind)?;
+        let authenticate = self.authenticate.remove(&key);
+        let plugin = self.plugin_of(key)?;
         let mut launch = plugin.chat().ok_or(UserError::ChatUnsupported)?;
         let text = self.instructions(task.id).filter(|_| agent.role == AgentRole::Writer);
         let instructions = text.as_deref().map(|text| plugin.chat_instructions_args(text)).unwrap_or_default();
@@ -198,7 +204,7 @@ impl Engine {
         let hooks = if plugin.chat_hooks() { self.prepare_hooks(key, plugin) } else { None };
         let mut env: Vec<_> = [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
             .into_iter()
-            .chain(self.cli_path_var())
+            .chain(self.cli_path_var(&launch.program))
             .chain(
                 hooks.map(|_| (duolo_core::hook::HOOK_DIR_ENV.to_string(), self.hook_dir(key).display().to_string())),
             )
@@ -248,7 +254,7 @@ impl Engine {
             prompt_delivery: None,
             permission: prefs.permission,
             changes: Some(self.changes()),
-            authenticate: self.authenticate.remove(&key),
+            authenticate,
             acp_model_list: None,
             allow_unlisted_model: default.is_some()
                 || self.accounts.used.get(&key).is_some_and(|account| !plugin.strict_models(account, &prefs.env)),
@@ -336,7 +342,7 @@ impl Engine {
         Ok(())
     }
 
-    fn chat_never_started(&self, task: TaskId) -> bool {
+    pub(crate) fn chat_never_started(&self, task: TaskId) -> bool {
         let Ok(events) = self.live.log.since(task, 0) else { return false };
         matches!(
             events.iter().rev().map(|e| &e.kind).find(|kind| !matches!(kind, EventKind::Status { .. })),
@@ -432,6 +438,11 @@ impl Engine {
         let found: Vec<(AgentKey, Vec<Update>)> =
             self.chats.iter().map(|(key, chat)| (*key, chat.take_updates())).filter(|(_, u)| !u.is_empty()).collect();
         for (key, updates) in found {
+            // It called a tool: the model answered. Its words don't tell, they may be the error. Before the rest, which
+            // may say that the sign-in expired since.
+            if updates.iter().any(|u| matches!(u, Update::Entry(Entry::Tool { .. }))) {
+                self.sign_in_works(key);
+            }
             self.chat_updates(key, updates);
         }
     }
@@ -500,6 +511,7 @@ impl Engine {
                 }
                 Update::Detail(detail) => crate::chat_files::save_call(&self.paths, key.task, &detail),
                 Update::Failed(error) => limited |= self.agent_failed(key, &error, ""),
+                Update::Answered => self.sign_in_works(key),
                 // Running out of usage is said by switching accounts or waiting (`agent_failed`), not again as an error:
                 // switched at once (above), or reported while it already waits.
                 Update::TurnFailed(text) if !limited && !self.accounts.limits.busy(key) => {
@@ -924,6 +936,26 @@ mod tests {
         engine.record(task, EventKind::ConversationStarted);
         assert!(engine.chat_never_started(task));
         engine.shutdown();
+    }
+
+    /// Signed in again outside Duolo, an account is known to work once a turn got through, also one of words only.
+    #[test]
+    fn a_turn_that_got_through_says_that_its_account_is_signed_in() {
+        let (_dir, mut engine, project) = crate::engine::tests::engine_with_repo();
+        let codex = AgentKind("codex".into());
+        engine.set_auto_switch_account(true).unwrap();
+        let opts = crate::TaskOptions { writer: Some(codex.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        let first = duolo_agent::Account::default_account().id();
+        engine.new_account_dir(&codex).unwrap();
+        assert!(engine.signed_out(&codex, &first).is_some());
+        assert!(engine.accounts.limits.is_out(&codex, &first));
+        engine.chat_updates(key, vec![Update::Entry(Entry::Agent("Please sign in".into()))]);
+        assert!(engine.accounts.limits.is_out(&codex, &first), "its words don't tell");
+        engine.use_account(key, duolo_agent::Account::default_account());
+        engine.chat_updates(key, vec![Update::Answered]);
+        assert!(!engine.accounts.limits.is_out(&codex, &first));
     }
 
     #[test]
@@ -2634,7 +2666,9 @@ submit_delay_ms = 400
 
     #[test]
     fn restarting_after_a_limit_keeps_chat_findings_tracked() {
-        check_finding_handoff(|engine, key| engine.restart_after_limit(key, "", crate::Account::default_account()));
+        check_finding_handoff(|engine, key| {
+            engine.restart_after_limit(key, "", crate::Cause::RanOut, crate::Account::default_account());
+        });
     }
 
     fn check_finding_handoff(restart: impl FnOnce(&mut Engine, AgentKey)) {
