@@ -66,3 +66,23 @@ it("keeps the picked discussions across a reload, dropping those gone", async ()
   await act(async () => button("Send feedback to agent").click());
   expect(action).toHaveBeenLastCalledWith(3, "", { ...pr, checks: "success" }, { kind: "fix", ci: false, threads: ["a"], conflicts: false });
 });
+
+it("drops a selected discussion once it is resolved, even if it remains listed", async () => {
+  const action = vi.spyOn(api, "hostedReview").mockResolvedValue(result(["a", "b"]));
+  await act(async () => render(pr));
+  const discussions = [...dialog().querySelectorAll<HTMLElement>("details")].filter((d) => d.textContent?.includes("Note "));
+  for (const discussion of discussions) act(() => discussion.querySelector<HTMLInputElement>(".check-row input")!.click());
+  const updated = result(["a", "b"]);
+  updated.threads[0].resolved = true;
+  action.mockResolvedValue(updated);
+  await act(async () => button("Resolve").click());
+  expect(discussions[0].querySelector(".check-row input")).toBeNull();
+  expect(discussions[1].querySelector<HTMLInputElement>(".check-row input")!.checked).toBe(true);
+  await act(async () => button("Send feedback to agent").click());
+  expect(action).toHaveBeenLastCalledWith(3, "", pr, { kind: "fix", ci: false, threads: ["b"], conflicts: false });
+  const resolved = result(["a", "b"]);
+  for (const thread of resolved.threads) thread.resolved = true;
+  action.mockResolvedValue(resolved);
+  await act(async () => button("Resolve").click());
+  expect(button("Send feedback to agent")).toBeUndefined();
+});

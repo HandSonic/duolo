@@ -48,7 +48,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
     setData(result);
     if (!editedBody) setBody(result.body ?? "");
     // Keep what is still there: a reload (checks finishing) doesn't undo a selection being made.
-    select((ids) => ids.filter((id) => result.threads.some((thread) => thread.id === id)));
+    select((ids) => ids.filter((id) => result.threads.some((thread) => thread.id === id && !thread.resolved)));
   };
   // Calls in flight, the reload below and the user's actions together: busy until the last one ends, so a reload
   // finishing first doesn't let a second merge go out while the first is on its way.
@@ -214,7 +214,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
             </div>
             {compose(thread.id)}
           </details>)}
-          {selected.length > 0 && <button className="btn small" onClick={() => fix(false, selected)}>{t("hosted.fixReview", { count: selected.length })}</button>}
+          {open && selected.length > 0 && <button className="btn small" onClick={() => fix(false, selected)}>{t("hosted.fixReview", { count: selected.length })}</button>}
           {compose()}
           {comments.map((c, i) => {
             if (c.old || (repo && !c.path.startsWith(repo + "/"))) return null;
