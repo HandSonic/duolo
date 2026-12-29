@@ -319,7 +319,8 @@ pub fn import_session(
     let mut readers = usable_readers(engine, folder, kind)?;
     let (at, row) = find_session(&readers, folder, id)?;
     let Reader { plugin, account, set, .. } = readers.swap_remove(at);
-    let apart = plugin.keeps_apart(&account, &set);
+    // Also of the default one where others may not share with it: noted, it is left when switching to one of those.
+    let apart = plugin.sessions_apart() || plugin.keeps_apart(&account, &set);
     // Folders are resolved and git asked before taking the engine: either can take a while.
     let projects = user_projects(engine);
     let chosen = match project {

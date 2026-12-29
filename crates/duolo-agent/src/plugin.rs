@@ -595,23 +595,24 @@ impl Plugin {
         since.is_some_and(|since| self.version().is_none_or(|version| !is_older(&version, since)))
     }
 
-    /// An account can't go on with another's conversations: its version keeps them apart, or they are shared by links,
-    /// which aren't made on Windows (see [`accounts::prepare`]).
+    /// An account may not go on with another's conversations: its version keeps them apart, or they are shared by links,
+    /// which Duolo doesn't make on Windows (see [`accounts::prepare`]). Which account does: [`Self::keeps_apart`].
     pub fn sessions_apart(&self) -> bool {
         let linked = |a: &crate::manifest::AccountSpec| !a.share.is_empty() && a.shared_vars.is_empty();
         self.own_sessions() || (cfg!(windows) && self.manifest.account.as_ref().is_some_and(linked))
     }
 
-    /// Whether `account` has conversations the default one can't open, nor it the default one's. Another app's account
-    /// shares them only when that app linked its folders there, as Orca does unless told not to; Duolo changes nothing
-    /// in them. Looks at the folders.
+    /// Whether `account` keeps conversations the default one can't open, and can't open the default one's; two accounts
+    /// that don't can go on with each other's. The default one doesn't unless the agent's version keeps all apart. Where
+    /// nothing says that Duolo linked its folders (another app's account, or Windows) they are looked at: Orca links
+    /// its accounts' to the default ones unless told not to, on Windows too.
     pub fn keeps_apart(&self, account: &Account, set: &UserEnv) -> bool {
-        let shared = |dir: &PathBuf| {
-            let spec = self.manifest.account.as_ref();
-            spec.is_some_and(|spec| accounts::is_shared(dir, &self.default_folder(set), &spec.share))
-        };
-        self.sessions_apart()
-            || (matches!(account.source, accounts::AccountSource::App(_)) && !account.dir.as_ref().is_some_and(shared))
+        if self.own_sessions() {
+            return true;
+        }
+        let (Some(dir), Some(spec)) = (&account.dir, &self.manifest.account) else { return false };
+        let looks = self.sessions_apart() || matches!(account.source, accounts::AccountSource::App(_));
+        looks && !accounts::is_shared(dir, &self.default_folder(set), &spec.share)
     }
 
     /// The arguments every run as this account has right after the command (`[account].home_args`).
@@ -2976,6 +2977,40 @@ disable = ["--disable", "{feature}"]
             "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"x\"\n[account]\nhome_args = [\"a\"]"
         )
         .is_err());
+    }
+
+    /// Linked as Orca does it: on Windows by a junction, which needs no permission as symbolic links do.
+    #[test]
+    fn an_account_whose_folders_are_linked_keeps_nothing_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("DUOLO_TEST_LINKED", dir.path());
+        let text = "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"duolo-no-such\"\n[account]\n\
+                    home_env = \"DUOLO_TEST_NO_LINKED\"\nhome = \"{DUOLO_TEST_LINKED}/default\"\n\
+                    share = [\"sessions/\", \"history.jsonl\"]";
+        let plugin = Plugin::new(Manifest::parse(text).unwrap(), None);
+        let apart = |account: &Account| plugin.keeps_apart(account, &UserEnv::default());
+        let (home, own) = (dir.path().join("default").join("sessions"), dir.path().join("1"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(own.join("sessions")).unwrap();
+        let app = Account { dir: Some(own.clone()), source: crate::AccountSource::App("Orca".into()) };
+        let duolo = Account { source: crate::AccountSource::Duolo, ..app.clone() };
+        assert!(apart(&app));
+        assert_eq!(apart(&duolo), cfg!(windows), "linked by Duolo elsewhere");
+        assert!(!apart(&Account::default_account()));
+
+        std::fs::remove_dir(own.join("sessions")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&home, own.join("sessions")).unwrap();
+        #[cfg(windows)]
+        {
+            let link = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&own.join("sessions"), &home])
+                .output()
+                .unwrap();
+            assert!(link.status.success(), "{link:?}");
+        }
+        assert!(!apart(&app) && !apart(&duolo));
     }
 
     #[test]

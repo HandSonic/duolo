@@ -155,6 +155,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_folder_is_shared_only_through_a_link_to_the_default_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, dir) = (tmp.path().join("default"), tmp.path().join("account"));
+        let share = ["sessions/", "archived/", "history.jsonl"].map(String::from);
+        for name in ["sessions", "archived"] {
+            std::fs::create_dir_all(home.join(name)).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("archived")).unwrap();
+        std::os::unix::fs::symlink(home.join("sessions"), dir.join("sessions")).unwrap();
+        assert!(!is_shared(&dir, &home, &share), "one of them is its own");
+        std::fs::remove_dir(dir.join("archived")).unwrap();
+        assert!(!is_shared(&dir, &home, &share), "one of them is missing");
+        std::os::unix::fs::symlink(home.join("archived"), dir.join("archived")).unwrap();
+        assert!(is_shared(&dir, &home, &share));
+        assert!(!is_shared(&dir, &home, &share[2..]), "nothing says that conversations are");
+    }
+
+    #[test]
     fn finds_accounts_and_shares_history() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

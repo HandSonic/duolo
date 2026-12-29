@@ -352,15 +352,24 @@ impl Engine {
         self.account_folders(kind).into_iter().find(|a| a.id() == id)
     }
 
-    /// Account `id` is another app's folder with conversations of its own ([`duolo_agent::Plugin::keeps_apart`]), where
-    /// Duolo's own accounts share them. One that is gone counts as such: what it had isn't with the others.
-    fn is_elsewhere(&self, kind: &AgentKind, id: &str) -> bool {
-        if id.is_empty() || Path::new(id).parent() == Some(self.own_accounts(kind).as_path()) {
-            return false;
-        }
+    /// [`duolo_agent::Plugin::keeps_apart`] of account `id`. Another app's that is gone does: what it had isn't with the
+    /// others.
+    fn keeps_apart(&self, kind: &AgentKind, id: &str) -> bool {
         let Ok(plugin) = self.agents.get(kind) else { return true };
-        let account = Account { dir: Some(id.into()), source: AccountSource::App(String::new()) };
+        let source =
+            if self.is_own_account(kind, id) { AccountSource::Duolo } else { AccountSource::App(String::new()) };
+        let account = if id.is_empty() { Account::default_account() } else { Account { dir: Some(id.into()), source } };
         plugin.keeps_apart(&account, &self.user_env(kind))
+    }
+
+    /// Account `id` was added in Duolo.
+    fn is_own_account(&self, kind: &AgentKind, id: &str) -> bool {
+        Path::new(id).parent() == Some(self.own_accounts(kind).as_path())
+    }
+
+    /// Account `id` is another app's folder with conversations of its own.
+    fn is_elsewhere(&self, kind: &AgentKind, id: &str) -> bool {
+        !id.is_empty() && !self.is_own_account(kind, id) && self.keeps_apart(kind, id)
     }
 
     /// Who account `id` is signed in as, when that can be told, and the folders signed in to as them, itself included:
@@ -827,18 +836,18 @@ impl Engine {
         if !agent.launched {
             return false;
         }
-        let (apart, id) = (plugin.sessions_apart(), account.id());
+        let id = account.id();
         let elsewhere = |id: &str| self.is_elsewhere(&agent.kind, id);
         match &agent.session_account {
-            Some(had) => id != *had && (apart || elsewhere(had) || elsewhere(&id)),
+            Some(had) => id != *had && (self.keeps_apart(&agent.kind, had) || self.keeps_apart(&agent.kind, &id)),
             // Not noted, nor found in an account ([`crate::ops::place_session`]): from before Duolo knew several
             // accounts for this agent, or from a version of the agent that kept every account's conversations with the
             // default one's, whichever it ran as (it may have been updated since). Either way it is in the default
-            // account, unless it runs in another app's folder, which shares with no other. Where only links are missing
-            // it could be in any of Duolo's own.
+            // account, unless it runs in another app's folder that shares with no other. Where only links are missing it
+            // could be in any of Duolo's own.
             None => match self.accounts.used.get(&key).map(Account::id).filter(|used| elsewhere(used)) {
                 Some(used) => id != used,
-                None => elsewhere(&id) || (apart && plugin.own_sessions() && !id.is_empty()),
+                None => elsewhere(&id) || (plugin.own_sessions() && !id.is_empty()),
             },
         }
     }
