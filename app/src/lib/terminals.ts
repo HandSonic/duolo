@@ -160,10 +160,16 @@ onTerminalFontSizeChange(() => {
   }
 });
 
+// xterm halves the target for dim text. A 4.75:1 target also covers ANSI white on the
+// light background, which would otherwise be painted at half opacity.
+const terminalContrast = () => getComputedStyle(document.documentElement).colorScheme === "light" ? 9.5 : 1;
+
 /** Repaints every terminal in the current theme's colors, including the input block's decorations. */
 export function refreshTerminalColors() {
   const theme = terminalTheme();
+  const contrast = terminalContrast();
   for (const entry of pool.values()) {
+    entry.term.options.minimumContrastRatio = contrast;
     entry.term.options.theme = theme;
     entry.input = { key: "", decorations: entry.input.decorations };
     schedulePaint(entry);
@@ -353,6 +359,7 @@ function create(ref: AgentRef): Entry {
     allowProposedApi: true,
     macOptionClickForcesSelection: true,
     theme: terminalTheme(),
+    minimumContrastRatio: terminalContrast(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -850,6 +857,7 @@ function paintInputBlock(entry: Entry, forceAlign = false) {
   const runs = found ? Array.from({ length: bottom - top - 1 }, (_, i) => plainRuns(term, top + 1 + i)) : [];
   const key = found ? `${top}:${bottom}:${term.cols}:${JSON.stringify(runs)}` : "";
   if (key === entry.input.key) return;
+  const webgl = entry.input.key ? null : entry.webgl;
   entry.input.decorations.forEach((d) => d.dispose());
   entry.input = { key, decorations: [] };
   if (!found) return;
@@ -866,6 +874,13 @@ function paintInputBlock(entry: Entry, forceAlign = false) {
   // 中间的行铺上同样的底色，透明背景上的字形渲染才不会带出黑底。只铺默认背景的格子：装饰的底色会盖掉格子
   // 自己的背景色，Claude Code 选择题上的标签（蓝底黑字）就只剩黑字了。
   runs.forEach((row, i) => row.forEach(([x, width]) => add(top + 1 + i, { x, width, backgroundColor: inputBg })));
+  // WebGL can finish drawing before the first decorations (or their new theme colors) are ready.
+  // An idle prompt may receive no further output to repaint it.
+  if (webgl) requestAnimationFrame(() => {
+    if (entry.webgl === webgl && term.element?.isConnected && !document.hidden && !term.modes.synchronizedOutputMode) {
+      term.refresh(0, term.rows - 1);
+    }
+  });
 }
 
 /** 一行里用默认背景的几段（开始的列、列数）。有自己背景色的格子、反色显示的格子不算。 */

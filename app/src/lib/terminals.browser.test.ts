@@ -6,7 +6,7 @@ import { api } from "./api";
 import { remoteTask } from "./hosts";
 import { bindDocuments, type DocumentChoice } from "./documentLinks";
 import { isMac, isWindows } from "./platform";
-import { attach, closeShell, disposeTask, fit, inputBlock, mount, reattachHost, terminalFor } from "./terminals";
+import { attach, closeShell, disposeTask, fit, inputBlock, mount, reattachHost, refreshTerminalColors, terminalFor } from "./terminals";
 
 it("opens OSC 8 targets and wrapped file paths on click but not on drag", async () => {
   const ref = { task: 14, agent: 0 };
@@ -739,5 +739,70 @@ it("gives a server its terminals' sizes again once it is back, but only those on
     disposeTask(shown.task);
     disposeTask(hidden.task);
     host.remove();
+  }
+});
+
+it("repaints an idle WebGL prompt after its input decorations change theme", async () => {
+  const ref = { task: 92, agent: 0 };
+  const host = document.body.appendChild(document.createElement("div"));
+  host.style.cssText = "width: 600px; height: 300px";
+  const unmount = mount(ref, host);
+  const { term } = terminalFor(ref)!;
+  const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+  const rule = "─".repeat(30);
+  try {
+    await new Promise<void>((done) => term.write(`${rule}\r\ninput\r\n${rule}\x1b[A`, done));
+    await frame();
+    await frame();
+    expect(inputBlock(ref)).not.toBeNull();
+    const refresh = vi.spyOn(term, "refresh");
+    refreshTerminalColors();
+    await frame();
+    await frame();
+    expect(refresh).toHaveBeenCalledWith(0, term.rows - 1);
+    refresh.mockClear();
+    refreshTerminalColors();
+    await frame();
+    unmount();
+    await frame();
+    expect(refresh).not.toHaveBeenCalled();
+  } finally {
+    if (host.firstChild) unmount();
+    disposeTask(ref.task);
+    host.remove();
+    vi.restoreAllMocks();
+  }
+});
+
+it("keeps dim hints readable on a light terminal and resets contrast when the theme changes", async () => {
+  const ref = { task: 91, agent: 0 };
+  const host = document.body.appendChild(document.createElement("div"));
+  const style = document.documentElement.style;
+  const original = style.cssText;
+  try {
+    style.colorScheme = "light";
+    style.setProperty("--bg", "#ffffff"); // fixed: light theme fixture
+    style.setProperty("--term-white", "#6e7781"); // fixed: dim ANSI text in the light theme
+    style.setProperty("--term-bright-white", "#8c959f"); // fixed: dim ANSI text in the light theme
+    const { term } = terminalFor(ref)!;
+    // Use xterm's DOM renderer to check the colors painted over an explicit input background.
+    term.open(host);
+    await new Promise<void>((done) => term.write("\x1b[48;2;242;242;242;2;97mHint\x1b[0;2;37mMuted\x1b[0m", done));
+    const hint = () => host.querySelector(".xterm-rows span")!;
+    await expect.poll(() => hint()?.textContent).toBe("Hint");
+    expect(getComputedStyle(hint()).backgroundColor).toBe("rgb(242, 242, 242)"); // fixed: the application's background
+    // Neither hint should retain the faint half-opacity color, with or without the explicit background.
+    for (const span of [hint(), hint().nextElementSibling!]) expect(getComputedStyle(span).color).toMatch(/^rgb\(/);
+    expect(term.options.minimumContrastRatio).toBe(9.5);
+    style.colorScheme = "dark";
+    refreshTerminalColors();
+    expect(term.options.minimumContrastRatio).toBe(1);
+    style.colorScheme = "light";
+    refreshTerminalColors();
+    expect(term.options.minimumContrastRatio).toBe(9.5);
+  } finally {
+    disposeTask(ref.task);
+    host.remove();
+    style.cssText = original;
   }
 });
