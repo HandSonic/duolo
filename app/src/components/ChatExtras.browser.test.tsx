@@ -139,6 +139,18 @@ it("stops one of the things running in the background", async () => {
   expect(stop).toHaveBeenCalledWith({ task: 7, agent: 1 }, "a");
 });
 
+it.each([true, false])("shows a failed chat restart and clears it on retry (session lost: %s)", async (sessionLost) => {
+  const restart = vi.spyOn(api, sessionLost ? "chatNewSession" : "startAgent");
+  restart.mockRejectedValueOnce("Restart failed").mockResolvedValueOnce(undefined);
+  await show(sessionLost ? [said(1, "user", "Help")] : [], { status: "failed", sessionLost });
+  await click(one(".chat-ended button"));
+  expect(one(".chat-ended").textContent).toContain("Restart failed");
+  expect(one(".chat").textContent?.split("Restart failed")).toHaveLength(2);
+  await click(one(".chat-ended button"));
+  expect(one(".chat-ended").textContent).not.toContain("Restart failed");
+  expect(restart).toHaveBeenCalledTimes(2);
+});
+
 it("goes back to before a message, with the files when asked", async () => {
   vi.spyOn(api, "rewindPoints").mockResolvedValue([{ seq: 3, files: true }]);
   const rewind = vi.spyOn(api, "rewindChat").mockResolvedValue(null);
