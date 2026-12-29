@@ -53,7 +53,8 @@ export function OrcaMigration({ onClose }: { onClose(): void }) {
   /** Already in Duolo, or to be added. */
   const kept = (p: OrcaProject) => !p.problem && (p.project !== null || !left.has(p.path));
   const added = projects.filter((p) => p.project === null && kept(p));
-  const resumed = projects.filter(kept).flatMap((p) => p.sessions).filter((s) => s.task === null && !left.has(sessionKey(s)));
+  const resumed = projects.filter(kept).flatMap((p) =>
+    p.sessions.filter((s) => s.task === null && !left.has(sessionKey(s))).map((s) => ({ project: p.path, ...s })));
   const accounts = scan?.accounts ?? [];
   const ready = !!scan && !busy && (added.length + resumed.length > 0 || scan.switches);
 
@@ -64,8 +65,8 @@ export function OrcaMigration({ onClose }: { onClose(): void }) {
     setBusy(true);
     setError(null);
     try {
-      const picks = resumed.map((s) => ({ folder: s.folder, kind: s.kind, session: s.id }));
-      setDone(await api.orcaImport(added.map((p) => p.path), picks));
+      const picks = resumed.map((s) => ({ project: s.project, folder: s.folder, kind: s.kind, session: s.id }));
+      setDone(await api.orcaImport(added.map((p) => ({ path: p.path, setup: p.setup })), picks));
     } catch (err) {
       setError(err);
     }

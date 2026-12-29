@@ -69,6 +69,7 @@
   "error.historyUnavailable": "Impossibile leggere la cronologia delle sessioni. Controlla le impostazioni dell’agente e riprova.",
   "error.sessionUnavailable": "Questa sessione non è disponibile in questa cartella. Aggiorna l’elenco e scegli un’altra sessione.",
   "error.orcaUnreadable": "Impossibile leggere i dati di Orca. Se Orca è aperto, chiudilo e riprova.",
+  "error.orcaChanged": "“{path}” è cambiato in Orca dopo la creazione dell’elenco, quindi non è stato aggiunto. Riapri “Passa da Orca a Duolo” per controllarlo com’è ora.",
   "common.cancel": "Annulla",
   "common.pleaseWait": "Attendi…",
   "common.more": "Altro",

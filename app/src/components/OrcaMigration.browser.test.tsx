@@ -81,10 +81,10 @@ it("moves what is new, less what the user takes off", async () => {
   expect([box("Chat api").checked, box("Chat api").disabled]).toEqual([false, true]);
   await click(button("Move over"));
   expect(moved).toHaveBeenCalledWith({
-    projects: ["/work/shop"],
+    projects: [{ path: "/work/shop", setup: "pnpm install" }],
     sessions: [
-      { folder: "/trees/tax", kind: "writer", session: "tax" },
-      { folder: "/trees/new", kind: "writer", session: "new" },
+      { project: "/work/shop", folder: "/trees/tax", kind: "writer", session: "tax" },
+      { project: "/work/docs", folder: "/trees/new", kind: "writer", session: "new" },
     ],
   });
   expect(document.querySelector("[role=status]")!.textContent).toContain("Projects: 1. Conversations: 1.");

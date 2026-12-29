@@ -69,6 +69,7 @@
   "error.historyUnavailable": "세션 기록을 읽을 수 없습니다. 에이전트 설정을 확인하고 다시 시도하세요.",
   "error.sessionUnavailable": "이 폴더에서는 세션을 재개할 수 없습니다. 목록을 새로 고친 후 다시 선택하세요.",
   "error.orcaUnreadable": "Orca의 데이터를 읽을 수 없습니다. Orca가 열려 있으면 종료한 후 다시 시도하세요.",
+  "error.orcaChanged": "“{path}”은(는) 목록을 만든 뒤 Orca에서 바뀌어 추가하지 않았습니다. “Orca에서 옮겨오기”를 다시 열어 현재 내용을 확인하세요.",
   "common.cancel": "취소",
   "common.pleaseWait": "잠시만 기다려 주세요…",
   "common.more": "더 보기",

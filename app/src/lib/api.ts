@@ -1919,8 +1919,14 @@ export const api = {
   /** Whether Orca was used on this computer. */
   orcaFound: () => invoke<boolean>("orca_found"),
   orcaScan: () => invoke<OrcaScan>("orca_scan"),
-  /** Moves over projects (by their paths in Orca) and sessions; what fails is in the answer, the rest goes on. */
-  orcaImport: (projects: string[], sessions: { folder: string; kind: string; session: string }[]) =>
+  /**
+   * Moves over projects, as they were shown, and sessions with the path of the project each was listed in; what fails is
+   * in the answer, the rest goes on.
+   */
+  orcaImport: (
+    projects: { path: string; setup: string | null }[],
+    sessions: { project: string; folder: string; kind: string; session: string }[],
+  ) =>
     invoke<OrcaImported>("orca_import", { projects, sessions }),
   /** A session's latest turns. */
   sessionPreview: (folder: string, kind: string, session: string, host?: string) =>

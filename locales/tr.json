@@ -69,6 +69,7 @@
   "error.historyUnavailable": "Oturum geçmişi okunamadı. Ajan ayarlarını kontrol edip tekrar deneyin.",
   "error.sessionUnavailable": "Bu oturum bu klasörde kullanılamıyor. Listeyi yenileyip başka bir oturum seçin.",
   "error.orcaUnreadable": "Orca'nın verileri okunamadı. Orca açıksa kapatıp tekrar deneyin.",
+  "error.orcaChanged": "“{path}” liste oluşturulduktan sonra Orca'da değişti, bu yüzden eklenmedi. Şimdiki halini kontrol etmek için “Orca'dan geçiş yap” penceresini yeniden açın.",
   "common.cancel": "Vazgeç",
   "common.pleaseWait": "Lütfen bekleyin…",
   "common.more": "Diğer",

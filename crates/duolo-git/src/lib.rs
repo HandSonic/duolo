@@ -1484,12 +1484,17 @@ fn is_bare(dir: &Path) -> bool {
 
 /// The folders of the worktrees linked to the repository checked out at `root`, from its own records and without
 /// starting git; none when it is a bare one, which [`main_checkout`] doesn't lead back to either. One whose folder was
-/// deleted without telling git is still among them.
+/// deleted without telling git is still among them, unless something else is there now.
 pub fn linked_worktrees(root: &Path) -> Vec<PathBuf> {
     if is_bare(&root.join(".git")) {
         return Vec::new();
     }
     let Ok(records) = std::fs::read_dir(root.join(".git").join("worktrees")) else { return Vec::new() };
+    // The folder's own link leads back to its record; another repository made there since has a link or folder of its own.
+    let is_its = |folder: &PathBuf, record: &Path| {
+        let same = |dir: PathBuf| dir.canonicalize().ok() == record.canonicalize().ok();
+        !folder.exists() || git_dir(folder).is_some_and(same)
+    };
     let mut found: Vec<PathBuf> = records
         .flatten()
         .filter_map(|record| {
@@ -1497,10 +1502,11 @@ pub fn linked_worktrees(root: &Path) -> Vec<PathBuf> {
             let link = std::fs::read_to_string(record.path().join("gitdir")).ok()?;
             let link = PathBuf::from(link.trim());
             let folder = link.parent()?;
-            if folder.is_absolute() {
-                return Some(duolo_core::paths::native(folder.to_path_buf()));
-            }
-            duolo_core::paths::real(&record.path().join(folder))
+            let folder = match folder.is_absolute() {
+                true => duolo_core::paths::native(folder.to_path_buf()),
+                false => duolo_core::paths::real(&record.path().join(folder))?,
+            };
+            Some(folder).filter(|folder| is_its(folder, &record.path()))
         })
         .collect();
     found.sort();

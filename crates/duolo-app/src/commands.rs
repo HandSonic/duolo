@@ -218,7 +218,7 @@ pub async fn orca_scan(app: AppHandle) -> Res<view::OrcaScanView> {
 #[tauri::command]
 pub async fn orca_import(
     app: AppHandle,
-    projects: Vec<String>,
+    projects: Vec<view::OrcaProjectArg>,
     sessions: Vec<view::OrcaPickArg>,
 ) -> Res<view::OrcaImportedView> {
     blocking(app, move |state| host::orca_import(state, projects, sessions)).await

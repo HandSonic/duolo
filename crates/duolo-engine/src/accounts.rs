@@ -417,11 +417,7 @@ impl Engine {
 
     /// Its accounts in the order the user gave them, which is the one they are switched in; the rest as they were added.
     pub fn ordered_accounts(&self, kind: &AgentKind) -> Result<Vec<Account>> {
-        let mut accounts = self.accounts_of(kind)?;
-        if let Some(order) = self.accounts.order.get(&kind.0) {
-            order_by(&mut accounts, order);
-        }
-        Ok(accounts)
+        Ok(self.account_reader(kind)?.read().accounts)
     }
 
     /// What the user set for an account.
@@ -832,8 +828,12 @@ impl Engine {
             // Not noted, nor found in an account ([`crate::ops::place_session`]): from before Duolo knew several
             // accounts for this agent, or from a version of the agent that kept every account's conversations with the
             // default one's, whichever it ran as (it may have been updated since). Either way it is in the default
-            // account. Where only links are missing it could be in any.
-            None => apart && plugin.own_sessions() && !id.is_empty(),
+            // account, unless it runs in another app's folder, which shares with no other. Where only links are missing
+            // it could be in any of Duolo's own.
+            None => match self.accounts.used.get(&key).map(Account::id).filter(|used| elsewhere(used)) {
+                Some(used) => id != used,
+                None => elsewhere(&id) || (apart && plugin.own_sessions() && !id.is_empty()),
+            },
         }
     }
 
@@ -1213,6 +1213,32 @@ mod tests {
         assert!(engine.ran_out(&codex, &other, None).is_none(), "the default folder is the same login");
         // An agent that goes on in the second folder is still known to use it, whatever is chosen.
         assert_eq!(engine.account_at(&codex, &again).map(|a| a.id()), Some(again));
+    }
+
+    /// Listed because it is in use, the second folder of a login has its place in the order: the next one is after it.
+    #[test]
+    fn switching_goes_on_from_a_second_folder_of_a_login() {
+        let (dir, mut engine, _) = crate::engine::tests::engine_with_repo();
+        let codex = AgentKind("codex".into());
+        // The claims {"sub":"alice"}, {"sub":"bob"} and {"sub":"carol"}.
+        let sign_in = |folder: PathBuf, claims: &str| {
+            std::fs::create_dir_all(&folder).unwrap();
+            let auth = format!("{{\"tokens\":{{\"account_id\":\"team\",\"id_token\":\"x.{claims}.y\"}}}}");
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
+            folder.display().to_string()
+        };
+        let own = engine.own_accounts(&codex);
+        let default = sign_in(dir.path().join("codex-home"), "eyJzdWIiOiJhbGljZSJ9");
+        engine.live.home = Home::User.with_vars([("CODEX_HOME".to_string(), default)]);
+        let bob = sign_in(own.join("bob"), "eyJzdWIiOiJib2IifQ");
+        let again = sign_in(own.join("again"), "eyJzdWIiOiJhbGljZSJ9");
+        let carol = sign_in(own.join("carol"), "eyJzdWIiOiJjYXJvbCJ9");
+        engine.set_auto_switch_account(true).unwrap();
+        engine.choose_account(&codex, &again).unwrap();
+        let order = vec![String::new(), bob, again.clone(), carol.clone()];
+        engine.order_accounts(&codex, order.clone(), &engine.listed(&codex)).unwrap();
+        assert_eq!(engine.ordered_accounts(&codex).unwrap().iter().map(Account::id).collect::<Vec<_>>(), order);
+        assert_eq!(engine.ran_out(&codex, &again, None).map(|a| a.id()), Some(carol));
     }
 
     #[test]

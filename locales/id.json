@@ -69,6 +69,7 @@
   "error.historyUnavailable": "Riwayat sesi tidak dapat dibaca. Periksa pengaturan agen dan coba lagi.",
   "error.sessionUnavailable": "Sesi ini tidak tersedia di folder ini. Muat ulang daftar dan pilih sesi lain.",
   "error.orcaUnreadable": "Data Orca tidak bisa dibaca. Jika Orca terbuka, keluar dulu lalu coba lagi.",
+  "error.orcaChanged": "“{path}” berubah di Orca setelah daftar dibuat, jadi tidak ditambahkan. Buka lagi “Pindah dari Orca” untuk memeriksa keadaannya sekarang.",
   "common.cancel": "Batal",
   "common.pleaseWait": "Mohon tunggu…",
   "common.more": "Lainnya",

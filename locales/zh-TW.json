@@ -69,6 +69,7 @@
   "error.historyUnavailable": "無法讀取歷史對話。請檢查 Agent 設定後再試。",
   "error.sessionUnavailable": "無法在這個資料夾中繼續此對話。請重新整理清單後再選擇。",
   "error.orcaUnreadable": "無法讀取 Orca 的資料。如果 Orca 開著，請先結束再重試。",
+  "error.orcaChanged": "「{path}」列出之後在 Orca 裡又有變動，所以沒有加入。請重新開啟「從 Orca 移轉」，確認現在的內容。",
   "common.cancel": "取消",
   "common.pleaseWait": "請稍候…",
   "common.more": "更多",

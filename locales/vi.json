@@ -69,6 +69,7 @@
   "error.historyUnavailable": "Không đọc được lịch sử phiên. Hãy kiểm tra cài đặt tác nhân rồi thử lại.",
   "error.sessionUnavailable": "Phiên này không khả dụng trong thư mục này. Hãy làm mới danh sách và chọn phiên khác.",
   "error.orcaUnreadable": "Không đọc được dữ liệu của Orca. Nếu Orca đang mở, hãy thoát rồi thử lại.",
+  "error.orcaChanged": "“{path}” đã thay đổi trong Orca sau khi lập danh sách nên chưa được thêm. Hãy mở lại “Chuyển từ Orca” để kiểm tra nội dung hiện tại.",
   "common.cancel": "Hủy",
   "common.pleaseWait": "Vui lòng chờ…",
   "common.more": "Thêm",

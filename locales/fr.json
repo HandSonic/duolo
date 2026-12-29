@@ -69,6 +69,7 @@
   "error.historyUnavailable": "Impossible de lire l’historique des sessions. Vérifiez les paramètres de l’agent et réessayez.",
   "error.sessionUnavailable": "Cette session est indisponible dans ce dossier. Actualisez la liste et choisissez une autre session.",
   "error.orcaUnreadable": "Impossible de lire les données d’Orca. Si Orca est ouvert, quittez-le et réessayez.",
+  "error.orcaChanged": "« {path} » a changé dans Orca depuis l’affichage de la liste et n’a donc pas été ajouté. Rouvrez « Migrer depuis Orca » pour vérifier son état actuel.",
   "common.cancel": "Annuler",
   "common.pleaseWait": "Un instant…",
   "common.more": "Plus",

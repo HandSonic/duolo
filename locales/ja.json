@@ -69,6 +69,7 @@
   "error.historyUnavailable": "セッション履歴を読み取れません。エージェントの設定を確認して再試行してください。",
   "error.sessionUnavailable": "このフォルダではセッションを再開できません。一覧を更新して選び直してください。",
   "error.orcaUnreadable": "Orca のデータを読み取れませんでした。Orca が開いている場合は、終了してからもう一度お試しください。",
+  "error.orcaChanged": "「{path}」は一覧の作成後に Orca で変更されたため、追加しませんでした。「Orca から移行」をもう一度開き、現在の内容を確認してください。",
   "common.cancel": "キャンセル",
   "common.pleaseWait": "お待ちください…",
   "common.more": "その他",

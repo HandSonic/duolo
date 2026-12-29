@@ -81,14 +81,14 @@ pub(super) fn readers(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<Vec<Re
 /// [`Plugin::history_everywhere`] over all of `readers`. A session copied from one account to another is there once, as
 /// it went on last; [`find_session`] finds the same one. An account besides the first that can't be read is left out.
 pub(super) fn everywhere(
-    readers: Vec<Reader>,
+    readers: &[Reader],
     folders: &dyn Fn() -> Vec<PathBuf>,
     keep: &dyn Fn(&Path) -> bool,
     limit: usize,
 ) -> Result<(Vec<(PathBuf, HistoricalSession)>, bool)> {
     let (mut found, mut more) = (Vec::new(), false);
-    for (i, reader) in readers.into_iter().enumerate() {
-        match reader.plugin.history_everywhere(folders, keep, limit, &reader.home, reader.remove) {
+    for (i, reader) in readers.iter().enumerate() {
+        match reader.plugin.history_everywhere(folders, keep, limit, &reader.home, reader.remove.clone()) {
             Ok((rows, cut)) => {
                 found.extend(rows);
                 more |= cut;
@@ -235,7 +235,7 @@ pub fn session_history(
         .map(|(_, root, extra)| (root, extra))
         .collect();
     let walked = std::cell::LazyCell::new(|| {
-        static WALKS: std::sync::LazyLock<Walks> = std::sync::LazyLock::new(Walks::default);
+        static WALKS: std::sync::LazyLock<Walks<belongs::Walked>> = std::sync::LazyLock::new(Walks::default);
         let mut walked = WALKS.look(&looked);
         for project in &mut walked {
             project.trees.retain(|tree| !own.iter().any(|o| is_within(&tree.path, o)));
@@ -243,10 +243,9 @@ pub fn session_history(
         walked
     });
     let trees = || walked.iter().flat_map(|project| &project.trees);
-    let scope: Option<Vec<PathBuf>> = project.map(|_| {
-        let grounds = looked.iter().flat_map(|(root, extra)| std::iter::once(root).chain(extra));
-        let elsewhere = trees().flat_map(|tree| tree.paths.iter().cloned());
-        grounds.flat_map(|folder| both(folder)).chain(elsewhere).collect()
+    let scope: Option<Vec<PathBuf>> = project.map(|id| {
+        let elsewhere = trees().flat_map(|tree| tree.paths.iter());
+        projects.grounds(id).chain(elsewhere).cloned().collect()
     });
     let temp = both(&std::env::temp_dir());
     let keep = |dir: &Path| {
@@ -274,7 +273,7 @@ pub fn session_history(
         folders
     };
     let limit = if all { usize::MAX } else { HISTORY_LIMIT };
-    let (found, more) = everywhere(readers, &folders, &keep, limit)?;
+    let (found, more) = everywhere(&readers, &folders, &keep, limit)?;
 
     let mut repo_of: HashMap<PathBuf, bool> = HashMap::new();
     let rows = found
@@ -294,8 +293,9 @@ pub fn session_history(
                 (None, Some(_)) => folder.clone(),
                 (None, None) => PathBuf::new(),
             };
-            // Only folders in a project are looked at on disk: they are the user's own and reachable.
+            // Only folders in a project that answered are looked at on disk: they are the user's own and reachable.
             let repo = (!inside.as_os_str().is_empty()
+                && project.as_ref().is_some_and(|id| projects.reached(id))
                 && *repo_of.entry(folder.clone()).or_insert_with(|| duolo_git::is_repo_root(&folder)))
             .then(|| folder.clone());
             let tasks = taken.get(&session.id).into_iter().flatten();
@@ -331,6 +331,7 @@ pub fn import_session(
         None => projects.of(folder).cloned(),
     };
     let new_root = belongs::project_root(folder);
+    let addable = check_not_broad(&new_root);
     // The repository it changes, for the task to name when that isn't the project itself.
     let own = |repo: &PathBuf| match &chosen {
         Some(id) => projects.is_root(id, repo),
@@ -345,7 +346,7 @@ pub fn import_session(
     let project = match chosen {
         Some(project) => project,
         None => {
-            check_not_broad(&new_root)?;
+            addable?;
             engine.add_project_as(&new_root, false)?.0
         }
     };

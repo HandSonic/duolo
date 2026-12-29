@@ -114,6 +114,9 @@ pub enum UserError {
     SessionUnavailable,
     #[error("Orca's data could not be read")]
     OrcaUnreadable,
+    /// Orca has the project otherwise than it was shown before moving over, or not any more.
+    #[error("{path} changed in Orca since it was listed")]
+    OrcaChanged { path: String },
     #[error("cannot write {path}, which the agent needs to run safely: {detail}")]
     AgentFilesFailed { path: String, detail: String },
     #[error("could not verify that all MCP servers are disabled")]
@@ -529,6 +532,7 @@ impl UserError {
             Self::HistoryUnavailable => "historyUnavailable",
             Self::SessionUnavailable => "sessionUnavailable",
             Self::OrcaUnreadable => "orcaUnreadable",
+            Self::OrcaChanged { .. } => "orcaChanged",
             Self::SessionUnknown => "sessionUnknown",
             Self::AgentFilesFailed { .. } => "agentFilesFailed",
             Self::McpVerificationFailed { servers } if servers.is_empty() => "mcpVerificationFailed",
@@ -827,7 +831,8 @@ impl UserError {
             | Self::FileExists { path }
             | Self::CannotTrashFile { path }
             | Self::ProjectAccessDenied { path }
-            | Self::ProjectTooBroad { path } => {
+            | Self::ProjectTooBroad { path }
+            | Self::OrcaChanged { path } => {
                 params.insert("path", path.clone());
             }
             Self::BranchBesideBase { name, base } => {
@@ -1053,6 +1058,7 @@ mod tests {
             UserError::HistoryUnavailable,
             UserError::SessionUnavailable,
             UserError::OrcaUnreadable,
+            UserError::OrcaChanged { path: "/x".into() },
             UserError::AgentFilesFailed { path: "p".into(), detail: "d".into() },
             UserError::McpVerificationFailed { servers: String::new() },
             UserError::McpVerificationFailed { servers: "example".into() },

@@ -69,6 +69,7 @@
   "error.historyUnavailable": "Não foi possível ler o histórico de sessões. Verifique as configurações do agente e tente novamente.",
   "error.sessionUnavailable": "Esta sessão não está disponível nesta pasta. Atualize a lista e escolha outra sessão.",
   "error.orcaUnreadable": "Não foi possível ler os dados do Orca. Se o Orca estiver aberto, feche-o e tente de novo.",
+  "error.orcaChanged": "“{path}” mudou no Orca depois que a lista foi feita e por isso não foi adicionado. Abra de novo “Migrar do Orca” para conferir como está agora.",
   "common.cancel": "Cancelar",
   "common.pleaseWait": "Aguarde…",
   "common.more": "Mais",

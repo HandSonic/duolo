@@ -69,6 +69,7 @@
   "error.historyUnavailable": "Couldn’t read the session history. Check the agent’s settings and try again.",
   "error.sessionUnavailable": "This session is unavailable in this folder. Refresh the list and choose another session.",
   "error.orcaUnreadable": "Couldn’t read Orca’s data. If Orca is open, quit it and try again.",
+  "error.orcaChanged": "“{path}” has changed in Orca since the list was made, so it wasn’t added. Open “Move over from Orca” again to check it as it is now.",
   "common.cancel": "Cancel",
   "common.pleaseWait": "Please wait…",
   "common.more": "More",

@@ -22,7 +22,8 @@ pub use history::{
 };
 mod migrate;
 pub use migrate::{
-    orca_found, orca_import, orca_scan, OrcaImported, OrcaPick, OrcaScan, OrcaScanProject, OrcaScanSession,
+    orca_found, orca_import, orca_scan, OrcaImported, OrcaPick, OrcaProjectPick, OrcaScan, OrcaScanProject,
+    OrcaScanSession,
 };
 
 // 看改动、合并、提 PR：同样不拿着锁做，见 `changes.rs`。

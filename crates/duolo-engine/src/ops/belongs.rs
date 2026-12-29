@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Result};
@@ -35,9 +35,11 @@ pub(super) fn both(folder: &Path) -> Vec<PathBuf> {
     std::iter::once(folder.to_path_buf()).chain(real).collect()
 }
 
-/// The home folder and a drive's top are too much to add as a project.
+/// The home folder and a drive's top are too much to add as a project, also through a link to them. Follows links: not
+/// under the engine's lock.
 fn too_broad(root: &Path) -> bool {
-    root.parent().is_none() || same_folder(&duolo_core::process::home_dir(), root)
+    let home = both(&duolo_core::process::home_dir());
+    both(root).iter().any(|root| root.parent().is_none() || home.iter().any(|home| same_folder(home, root)))
 }
 
 pub(super) fn check_not_broad(root: &Path) -> Result<()> {
@@ -96,22 +98,26 @@ pub(super) struct Walked {
     pub trees: Vec<Tree>,
 }
 
-#[derive(Default)]
-struct Look {
+struct Look<T> {
     /// What is known so far; None until the folder opened.
-    found: Option<Walked>,
+    found: Option<T>,
     /// When it was all looked through; None while it still is.
     finished: Option<Instant>,
 }
 
-#[derive(Default)]
-struct Walk {
-    look: Mutex<Look>,
+struct Walk<T> {
+    look: Mutex<Look<T>>,
     changed: Condvar,
 }
 
-impl Walk {
-    fn note(&self, found: Option<Walked>, finished: Option<Instant>) {
+impl<T> Default for Walk<T> {
+    fn default() -> Self {
+        Self { look: Mutex::new(Look { found: None, finished: None }), changed: Condvar::new() }
+    }
+}
+
+impl<T: Clone + Default> Walk<T> {
+    fn note(&self, found: Option<T>, finished: Option<Instant>) {
         let mut look = self.look.lock().unwrap_or_else(|p| p.into_inner());
         look.found = found.or(look.found.take());
         look.finished = finished;
@@ -119,7 +125,7 @@ impl Walk {
     }
 
     /// What was found by `opened` when the folder hasn't opened by then, otherwise by `through`.
-    fn wait(&self, opened: Instant, through: Instant) -> Walked {
+    fn wait(&self, opened: Instant, through: Instant) -> T {
         let mut look = self.look.lock().unwrap_or_else(|p| p.into_inner());
         loop {
             let until = if look.found.is_some() { through } else { opened };
@@ -134,14 +140,25 @@ impl Walk {
 
 /// A project's folder and the repositories added to it from elsewhere.
 type Ground = (PathBuf, Vec<PathBuf>);
-/// Looks through one, saying as soon as it opened what is known by then.
-type Looking = fn(&Ground, &dyn Fn(Walked)) -> Walked;
+/// Looks at one, saying as soon as it opened what is known by then.
+type Looking<T> = fn(&Ground, &dyn Fn(T)) -> T;
 
 /// The looks at projects going on or just done, each on its own thread.
-#[derive(Default)]
-pub(super) struct Walks(Mutex<HashMap<Ground, Arc<Walk>>>);
+pub(super) struct Walks<T> {
+    going: Mutex<HashMap<Ground, Arc<Walk<T>>>>,
+    /// How long one that opened is waited for.
+    within: Duration,
+    /// How long one that is done is shared.
+    again: Duration,
+}
 
-impl Walks {
+impl Default for Walks<Walked> {
+    fn default() -> Self {
+        Self { going: Mutex::default(), within: WALK_WITHIN, again: WALK_AGAIN }
+    }
+}
+
+impl Walks<Walked> {
     /// What is in each of `grounds`, in their order; nothing for one that doesn't open in time. All are looked
     /// through at once, and one still being looked through isn't started again.
     pub fn look(&self, grounds: &[Ground]) -> Vec<Walked> {
@@ -154,18 +171,20 @@ impl Walks {
             Walked { folders: folders(&repos), trees: trees(&repos) }
         })
     }
+}
 
-    fn look_with(&self, grounds: &[Ground], walk: Looking) -> Vec<Walked> {
+impl<T: Clone + Default + Send + 'static> Walks<T> {
+    fn look_with(&self, grounds: &[Ground], walk: Looking<T>) -> Vec<T> {
         let now = Instant::now();
-        let started: Vec<Arc<Walk>> = grounds.iter().map(|ground| self.start(ground, walk)).collect();
-        started.into_iter().map(|of| of.wait(now + OPEN_WITHIN, now + WALK_WITHIN)).collect()
+        let started: Vec<Arc<Walk<T>>> = grounds.iter().map(|ground| self.start(ground, walk)).collect();
+        started.into_iter().map(|of| of.wait(now + OPEN_WITHIN, now + self.within)).collect()
     }
 
-    fn start(&self, ground: &Ground, walk: Looking) -> Arc<Walk> {
-        let mut walks = self.0.lock().unwrap_or_else(|p| p.into_inner());
+    fn start(&self, ground: &Ground, walk: Looking<T>) -> Arc<Walk<T>> {
+        let mut walks = self.going.lock().unwrap_or_else(|p| p.into_inner());
         walks.retain(|_, of| {
             let look = of.look.lock().unwrap_or_else(|p| p.into_inner());
-            look.finished.is_none_or(|at| at.elapsed() < WALK_AGAIN)
+            look.finished.is_none_or(|at| at.elapsed() < self.again)
         });
         if let Some(known) = walks.get(ground) {
             return known.clone();
@@ -183,6 +202,29 @@ impl Walks {
     }
 }
 
+/// A project's folder and the repositories added to it, each as [`both`].
+#[derive(Clone, Default)]
+struct Resolved {
+    /// Empty when the folder didn't answer in time.
+    root: Vec<PathBuf>,
+    extra: Vec<Vec<PathBuf>>,
+    /// All of them answered.
+    all: bool,
+}
+
+/// One on a network drive that is away can take minutes to resolve: no longer than a listing waits for a folder to
+/// open, and known by its text then.
+fn resolve(grounds: &[Ground]) -> Vec<Resolved> {
+    static RESOLVING: LazyLock<Walks<Resolved>> =
+        LazyLock::new(|| Walks { going: Mutex::default(), within: OPEN_WITHIN, again: Duration::ZERO });
+    RESOLVING.look_with(grounds, |(root, extra), opened| {
+        let root = both(root);
+        let as_written = extra.iter().map(|repo| vec![repo.clone()]).collect();
+        opened(Resolved { root: root.clone(), extra: as_written, all: false });
+        Resolved { root, extra: extra.iter().map(|repo| both(repo)).collect(), all: true }
+    })
+}
+
 struct Root<Id> {
     id: Id,
     root: PathBuf,
@@ -190,6 +232,8 @@ struct Root<Id> {
     paths: Vec<PathBuf>,
     /// The repositories added from elsewhere, each as [`both`].
     extra: Vec<Vec<PathBuf>>,
+    /// As [`Resolved::all`].
+    reached: bool,
 }
 
 impl<Id> Root<Id> {
@@ -207,13 +251,37 @@ impl<Id: PartialEq> Projects<Id> {
     /// Projects with their folder and the repositories added from elsewhere. Resolves the folders: not under the
     /// engine's lock.
     pub fn new(projects: impl IntoIterator<Item = (Id, PathBuf, Vec<PathBuf>)>) -> Self {
-        let resolved = |(id, root, extra): (Id, PathBuf, Vec<PathBuf>)| Root {
-            id,
-            paths: both(&root),
-            root,
-            extra: extra.iter().map(|repo| both(repo)).collect(),
+        Self::resolved_by(projects, resolve)
+    }
+
+    fn resolved_by(
+        projects: impl IntoIterator<Item = (Id, PathBuf, Vec<PathBuf>)>,
+        resolve: impl Fn(&[Ground]) -> Vec<Resolved>,
+    ) -> Self {
+        let (ids, grounds): (Vec<Id>, Vec<Ground>) =
+            projects.into_iter().map(|(id, root, extra)| (id, (root, extra))).unzip();
+        let resolved = resolve(&grounds);
+        let root = |((id, (root, extra)), found): ((Id, Ground), Resolved)| match found.root.is_empty() {
+            true => Root {
+                id,
+                paths: vec![root.clone()],
+                root,
+                extra: extra.into_iter().map(|repo| vec![repo]).collect(),
+                reached: false,
+            },
+            false => Root { id, root, paths: found.root, extra: found.extra, reached: found.all },
         };
-        Self(projects.into_iter().map(resolved).collect())
+        Self(ids.into_iter().zip(grounds).zip(resolved).map(root).collect())
+    }
+
+    /// The folder of project `id` and the repositories added to it, by their real paths too.
+    pub fn grounds(&self, id: &Id) -> impl Iterator<Item = &PathBuf> {
+        self.0.iter().find(|p| &p.id == id).into_iter().flat_map(|p| p.paths.iter().chain(p.extra.iter().flatten()))
+    }
+
+    /// The folders of project `id` answered: they can be looked at without waiting for a drive that is away.
+    pub fn reached(&self, id: &Id) -> bool {
+        self.0.iter().any(|p| &p.id == id && p.reached)
     }
 
     /// The project whose folder is `root`, by its real path too: one may have been added through a link.
@@ -364,7 +432,7 @@ mod tests {
     fn a_project_that_does_not_open_is_left_out() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static LOOKS: AtomicUsize = AtomicUsize::new(0);
-        let walk: Looking = |(root, _), opened| {
+        let walk: Looking<Walked> = |(root, _), opened| {
             LOOKS.fetch_add(1, Ordering::SeqCst);
             let found = |folders: usize| Walked { folders: vec![root.clone(); folders], trees: vec![] };
             if root.ends_with("away") {
@@ -395,6 +463,45 @@ mod tests {
         let half = Walk::default();
         half.note(Some(Walked { folders: vec!["/slow".into()], trees: vec![] }), None);
         assert_eq!(half.wait(Instant::now(), Instant::now() + Duration::from_millis(50)).folders.len(), 1);
+    }
+
+    /// A project whose folder doesn't answer is known as written, and the others in full.
+    #[test]
+    fn a_project_that_does_not_resolve_holds_up_no_other() {
+        let look: Looking<Resolved> = |(root, _), _| {
+            if root.ends_with("away") {
+                std::thread::sleep(OPEN_WITHIN * 4);
+            }
+            Resolved {
+                root: vec![root.clone(), Path::new("/real").join(root.file_name().unwrap())],
+                extra: vec![],
+                all: true,
+            }
+        };
+        let walks = Walks { going: Mutex::default(), within: OPEN_WITHIN, again: Duration::ZERO };
+        let started = Instant::now();
+        let grounds =
+            ["/links/away", "/links/here"].map(|root| (root, PathBuf::from(root), vec![PathBuf::from("/far")]));
+        let projects = Projects::resolved_by(grounds, |grounds| walks.look_with(grounds, look));
+        assert!(started.elapsed() < OPEN_WITHIN * 3, "{:?}", started.elapsed());
+        let of = |folder: &str| projects.containing(&[folder.into()]).copied();
+        assert_eq!(of("/real/here/src"), Some("/links/here"));
+        assert_eq!((of("/links/away/src"), of("/real/away/src")), (Some("/links/away"), None));
+        assert_eq!(of("/far/src"), Some("/links/away"), "the repositories added to it are known too");
+        assert!(projects.reached(&"/links/here") && !projects.reached(&"/links/away"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_too_broad_is_too_broad() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = |name: &str, to: &Path| {
+            std::os::unix::fs::symlink(to, dir.path().join(name)).unwrap();
+            dir.path().join(name)
+        };
+        assert!(too_broad(&link("drive", Path::new("/"))));
+        assert!(too_broad(&link("home", &duolo_core::process::home_dir())));
+        assert!(!too_broad(&link("other", dir.path())));
     }
 
     #[test]

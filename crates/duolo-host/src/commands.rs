@@ -920,10 +920,12 @@ host_commands! {
     }
 
     /// Moves `projects` (by their paths in Orca) and `sessions` over; what fails is in the answer.
-    fn orca_import(host, projects: Vec<String>, sessions: Vec<view::OrcaPickArg>) -> view::OrcaImportedView {
+    fn orca_import(host, projects: Vec<view::OrcaProjectArg>, sessions: Vec<view::OrcaPickArg>) -> view::OrcaImportedView {
         launches();
-        let projects: Vec<PathBuf> = projects.into_iter().map(PathBuf::from).collect();
+        let project = |p: view::OrcaProjectArg| ops::OrcaProjectPick { path: PathBuf::from(p.path), setup: p.setup };
+        let projects: Vec<ops::OrcaProjectPick> = projects.into_iter().map(project).collect();
         let pick = |s: view::OrcaPickArg| ops::OrcaPick {
+            project: PathBuf::from(s.project),
             folder: PathBuf::from(s.folder),
             kind: AgentKind(s.kind),
             session: s.session,

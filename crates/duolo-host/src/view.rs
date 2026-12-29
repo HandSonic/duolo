@@ -117,9 +117,18 @@ pub struct OrcaSessionView {
     pub task: Option<u64>,
 }
 
+/// A project chosen to be added (`orca_import`), with the setup command the user was shown.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OrcaProjectArg {
+    pub path: String,
+    pub setup: Option<String>,
+}
+
 /// A session chosen to be moved over (`orca_import`).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OrcaPickArg {
+    /// The path of the project it was listed in.
+    pub project: String,
     pub folder: String,
     pub kind: String,
     pub session: String,

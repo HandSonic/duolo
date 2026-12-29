@@ -69,6 +69,7 @@
   "error.historyUnavailable": "Der Sitzungsverlauf konnte nicht gelesen werden. Prüfe die Einstellungen des Agenten und versuche es erneut.",
   "error.sessionUnavailable": "Diese Sitzung ist in diesem Ordner nicht verfügbar. Aktualisiere die Liste und wähle eine andere Sitzung.",
   "error.orcaUnreadable": "Orcas Daten konnten nicht gelesen werden. Falls Orca geöffnet ist, beende es und versuche es erneut.",
+  "error.orcaChanged": "„{path}“ wurde in Orca geändert, seit die Liste erstellt wurde, und daher nicht hinzugefügt. Öffne „Von Orca umziehen“ erneut, um den jetzigen Stand zu prüfen.",
   "common.cancel": "Abbrechen",
   "common.pleaseWait": "Einen Moment …",
   "common.more": "Mehr",

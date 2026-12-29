@@ -69,6 +69,7 @@
   "error.historyUnavailable": "无法读取历史会话。请检查 Agent 设置后重试。",
   "error.sessionUnavailable": "无法在这个文件夹中恢复该会话。请刷新列表后重新选择。",
   "error.orcaUnreadable": "读不了 Orca 的数据。如果 Orca 开着，请先退出再重试。",
+  "error.orcaChanged": "“{path}”在列出之后，在 Orca 里又有改动，所以没有添加。请重新打开“从 Orca 迁移”，确认现在的内容。",
   "common.cancel": "取消",
   "common.pleaseWait": "请稍候…",
   "common.more": "更多",
