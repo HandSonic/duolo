@@ -35,6 +35,9 @@ npm = "@openai/codex"
 [account]
 status_args = ["login", "status"]
 login_args = ["login"]
+# For a sign-in kept in the system's credential store (its `cli_auth_credentials_store`), an entry for each
+# CODEX_HOME (codex-rs/login, auth/storage.rs).
+logout_args = ["logout"]
 # On Windows both come from the Microsoft Store: their folder under Packages (OpenAI's publisher id) says they are
 # installed; ChatGPT can also be started through its app execution alias.
 apps = [
@@ -44,7 +47,8 @@ apps = [
 # 多个账号：每个账号一个 CODEX_HOME。对话记录、配置链接到 ~/.codex，换了账号能接着做。
 home_env = "CODEX_HOME"
 home = "~/.codex"
-share = ["sessions", "archived_sessions", "history.jsonl", "config.toml", "AGENTS.md", "prompts", "skills", "rules"]
+sign_in = ["auth.json"]
+share = ["sessions/", "archived_sessions/", "history.jsonl", "config.toml", "AGENTS.md", "prompts", "skills", "rules"]
 import = [
   { name = "Orca", macos = ["~/Library/Application Support/orca/codex-accounts/*/home"], linux = ["~/.config/orca/codex-accounts/*/home"], windows = ["{APPDATA}/orca/codex-accounts/*/home"] },
 ]

@@ -1271,6 +1271,38 @@ mod tests {
         assert!(!engine.take_notice(bot, "Split the export"), "the user's own");
     }
 
+    /// Its account ran out and the next one can't open its session: it gets this conversation along, not one before it.
+    #[test]
+    fn the_bot_goes_on_with_its_conversation_in_another_accounts_session() {
+        let (dir, mut engine, _project) = engine_with_repo();
+        let bot = engine.open_bot_in(dir.path()).unwrap();
+        let key = engine.writer_key(bot).unwrap();
+        let say = |text: &str| EventKind::Message {
+            transform: None,
+            images: Vec::new(),
+            speaker: Speaker::User,
+            agent: key.agent,
+            text: text.into(),
+        };
+        engine.record(bot, say("Old talk"));
+        engine.record(bot, EventKind::ConversationStarted);
+        engine.record(bot, say("Split the export"));
+        engine
+            .update(|state| {
+                let agent = state.task_mut(bot).unwrap().agent_mut(key.agent).unwrap();
+                agent.kind = duolo_core::AgentKind("devin".into());
+                (agent.launched, agent.session) = (true, Some("abc".into()));
+                Ok(())
+            })
+            .unwrap();
+        let other = duolo_agent::Account { dir: Some("/b".into()), source: duolo_agent::AccountSource::Duolo };
+        let change = engine.session_change(key, false, &other);
+        let handoff = change.handoff.unwrap();
+        assert!(change.leave && handoff.contains("Split the export"), "{handoff}");
+        assert!(!handoff.contains("Old talk") && !handoff.contains("git "), "{handoff}");
+        engine.shutdown();
+    }
+
     #[test]
     fn a_new_conversation_starts_the_bot_fresh_and_keeps_the_last_one_in_a_file() {
         let (dir, mut engine, _project) = engine_with_repo();
@@ -1462,7 +1494,7 @@ mod tests {
         engine.set_bot_agent(AgentKind("aider".into())).unwrap();
         let key = engine.writer_key(bot).unwrap();
         let first = |engine: &Engine, fresh| {
-            let (spec, paste) = engine.session_spec(key, fresh, None).unwrap();
+            let (spec, paste) = engine.session_spec(key, fresh, None, None).unwrap();
             paste.or_else(|| spec.args.last().cloned()).unwrap_or_default()
         };
         assert!(first(&engine, true).starts_with(BOT_BRIEF), "{}", first(&engine, true));

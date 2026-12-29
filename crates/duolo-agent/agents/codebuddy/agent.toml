@@ -18,6 +18,8 @@ update_args = ["update"]
 npm = "@tencent-ai/codebuddy-code"
 
 [account]
+# No command for it: its own /login, as Orca does.
+login_command = "/login"
 # Its desktop app uses the same account: with it installed and this CLI not, Duolo offers to install the CLI.
 # From 5.0 the app is "WorkBuddy Code.app" ("WorkBuddy Code CN.app" for the China edition; same bundle ids,
 # com.tencent.codebuddy / com.tencent.codebuddycn), read from the 5.1.0 downloads. On Windows its product.json

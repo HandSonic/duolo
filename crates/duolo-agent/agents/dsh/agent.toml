@@ -31,7 +31,11 @@ npm = "@deepseek-harness-tui/dsh-tui"
 part = "dsh"
 
 [account]
+# Its own page for signing in and saving API keys, opened in the browser (as Orca does, `dsh web`), through dsh-TUI's
+# pass-through. It keeps serving until the user is done. Checked on dsh 0.3.0-rc.2 (`--profile web --help`).
+login_args = ["dsh", "--profile", "web"]
 usage = "deepseek"
+usage_keys = [{ env = "DEEPSEEK_API_KEY", kind = "api_key" }]
 
 [start]
 # Pins the official engine: dsh-TUI can also drive other agents' backends (experimental) and boots the one it last used.

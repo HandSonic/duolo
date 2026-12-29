@@ -16,6 +16,18 @@ update_args = ["update"]
 [account]
 login_args = ["login"]
 usage = "grok"
+# Several accounts, a GROK_HOME each: the sign-in is in its auth.json (its user guide, 02-authentication; an empty one
+# is signed out on 1.0.116). No limit_errors: its `rate_limit` is also said of a service at capacity (10-hooks), which
+# is no reason to switch.
+home_env = "GROK_HOME"
+home = "~/.grok"
+login_file = { file = "auth.json" }
+sign_in = ["auth.json"]
+share = [
+  "sessions/", "config.toml", "pager.toml", "keybindings.toml", "sandbox.toml", "lsp.json", "trusted_folders.toml",
+  "hooks", "skills", "agents", "roles", "personas", "rules", "workflows", "plugins", "installed-plugins",
+  "plugin-data", "marketplace-cache", "memory", "memory-v2",
+]
 
 [start]
 # Extra rules appended to its system prompt (`grok --help`, 1.0.104).

@@ -28,6 +28,9 @@ export const requestChatLogin = (agent: string, task: number, method: string) =>
 /** 升级到最新版本（不旧也升级）。 */
 export const requestUpdate = (agent: string) => request?.({ agent, step: "update" });
 
+/** Opens the agent as `account`, to use one of its usage-limit resets there. */
+export const requestLimitReset = (agent: string, account: string) => request?.({ agent, account, step: "limitReset" });
+
 /** App 显示窗口。 */
 export function onSetupRequest(listener: (r: SetupRequest) => void) {
   request = listener;
