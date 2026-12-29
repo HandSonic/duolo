@@ -1393,19 +1393,26 @@ impl Plugin {
 
     /// Fast local check that a previously imported session record still exists for `cwd`.
     pub fn session_exists(&self, cwd: &Path, home: &Home, id: &str) -> bool {
-        if !self.supports_history() || !transcript::is_session_id(id) {
-            return false;
-        }
+        self.supports_history()
+            && transcript::is_session_id(id)
+            && self.finds_record(cwd, home, id).unwrap_or_else(|| self.manifest.transcript.is_none())
+    }
+
+    /// The record of session `id` is seen in `home`: false also when this agent's can't be looked for.
+    pub fn holds_session(&self, cwd: &Path, home: &Home, id: &str) -> bool {
+        transcript::is_session_id(id) && self.finds_record(cwd, home, id) == Some(true)
+    }
+
+    /// Whether `home` has a record of session `id`; None when there is no way to look for one.
+    fn finds_record(&self, cwd: &Path, home: &Home, id: &str) -> Option<bool> {
         if let Some(spec) = &self.manifest.transcript {
-            let Some(format) = transcript::format(&spec.format) else { return false };
+            let format = transcript::format(&spec.format)?;
             let data = home.data_dir(&spec.home, &transcript_envs(spec), cwd);
-            return transcript::has_file_session(format, &data, cwd, id);
+            return Some(transcript::has_file_session(format, &data, cwd, id));
         }
-        if let Some(spec) = &self.manifest.history {
-            let data = home.data_dir(&spec.home, &[&spec.home_env], cwd);
-            return transcript::indexed_history(spec.format, &data, cwd, Some(id)).is_ok_and(|rows| !rows.is_empty());
-        }
-        true
+        let spec = self.manifest.history.as_ref()?;
+        let data = home.data_dir(&spec.home, &[&spec.home_env], cwd);
+        Some(transcript::indexed_history(spec.format, &data, cwd, Some(id)).is_ok_and(|rows| !rows.is_empty()))
     }
 
     /// Explicit user request only. The id is looked up again on import, never used as a path from the UI.

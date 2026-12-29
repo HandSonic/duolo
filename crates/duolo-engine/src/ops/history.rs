@@ -605,6 +605,59 @@ mod tests {
         assert!(engine.leaves_session(key), "in a database of its own now");
     }
 
+    /// A task from before Duolo noted the account of a session: the record says which one it is in, whichever is chosen
+    /// by now. Looked for without the engine's lock.
+    #[test]
+    fn a_session_of_an_account_not_noted_is_found_by_its_record() {
+        let (dir, engine, project) = engine_with_repo();
+        let paths = engine.paths().clone();
+        drop(engine);
+        let plugin = paths.agents().join("toy");
+        fs::create_dir_all(&plugin).unwrap();
+        let manifest = "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = 'cat'\n[account]\nhome_env = 'TOY_HOME'\n\
+                        home = '~/.toy'\nown_sessions_since = '0.0.0'\n[transcript]\nformat = 'codex'\nhome = '.toy'\n\
+                        home_env = 'TOY_HOME'\n";
+        fs::write(plugin.join("agent.toml"), manifest).unwrap();
+        let kind = AgentKind("toy".into());
+        let mut engine = Engine::open(paths).unwrap();
+        engine.live.home = Home::With(vec![("HOME".into(), dir.path().join("user-home").into())]);
+        let other = engine.new_account_dir(&kind).unwrap();
+        let opts = TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine
+            .update(|state| {
+                let agent = state.task_mut(task).and_then(|t| t.agent_mut(key.agent)).unwrap();
+                (agent.launched, agent.session) = (true, Some("ses-old".into()));
+                Ok(())
+            })
+            .unwrap();
+        let cwd = engine.state().task(task).unwrap().folder().to_path_buf();
+        let engine = Mutex::new(engine);
+        let noted = || lock(&engine).state().task(task).unwrap().agents[0].session_account.clone();
+        let look = || {
+            let before = crate::held::slow_calls();
+            crate::ops::find_to_restart(&engine, key);
+            assert_eq!(crate::held::slow_calls(), before, "looked for under the engine's lock");
+        };
+        look();
+        assert_eq!(noted(), None, "no record anywhere: nothing is made up");
+
+        let day = other.join("sessions/2020/01/01");
+        fs::create_dir_all(&day).unwrap();
+        let meta =
+            serde_json::json!({"type": "session_meta", "payload": {"id": "ses-old", "cwd": cwd, "source": "cli"}});
+        fs::write(day.join("rollout-2020-ses-old.jsonl"), format!("{meta}\n")).unwrap();
+        look();
+        assert_eq!(noted(), Some(other.display().to_string()));
+        assert!(lock(&engine).leaves_session(key), "the default account can't open it");
+        lock(&engine).choose_account(&kind, &other.display().to_string()).unwrap();
+        assert!(!lock(&engine).leaves_session(key));
+        // One it went on in since is not touched.
+        lock(&engine).place_session(key, "ses-old", "").unwrap();
+        assert_eq!(noted(), Some(other.display().to_string()));
+    }
+
     /// The session is in the account it was read as: with another chosen since, it isn't resumed there.
     #[test]
     fn an_imported_session_belongs_to_the_account_it_was_read_as_even_after_a_start_failure() {

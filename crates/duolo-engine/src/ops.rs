@@ -1274,6 +1274,17 @@ fn find_programs(engine: &Mutex<Engine>, key: AgentKey, either: bool) {
     // Which conversations its account can open depends on it.
     if let Some(plugin) = plugin.filter(|_| !programs.is_empty()) {
         plugin.probe_account_version();
+        place_session(engine, key);
+    }
+}
+
+/// Notes which account the session of `key` is in, when that isn't known: a task from before Duolo noted it. Whether a
+/// start can go on with it depends on that.
+fn place_session(engine: &Mutex<Engine>, key: AgentKey) {
+    let Some(session) = lock(engine).unplaced_session(key) else { return };
+    let Some(account) = session.find() else { return };
+    if let Err(err) = lock(engine).place_session(key, &session.id, &account) {
+        eprintln!("cannot note the account of a session: {err:#}");
     }
 }
 

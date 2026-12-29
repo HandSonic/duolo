@@ -153,7 +153,7 @@ impl AccountReader {
     }
 
     /// Resolve the selected account from the same scan as the fallback.
-    pub(crate) fn selected(&self, id: String) -> (Account, UserEnv) {
+    pub fn selected(&self, id: String) -> (Account, UserEnv) {
         let list = self.read();
         let chosen = list.chosen(id);
         let account = list.accounts.into_iter().find(|a| a.id() == chosen).unwrap_or_else(Account::default_account);
@@ -233,6 +233,26 @@ impl OwnFolder {
             Err(err) => err.to_string(),
         };
         eprintln!("cannot sign a removed {} account out: {failed}", self.plugin.id());
+    }
+}
+
+/// A session that is in one of the agent's accounts, not known which ([`Engine::unplaced_session`]).
+#[derive(Debug)]
+pub(crate) struct UnplacedSession {
+    reader: AccountReader,
+    cwd: PathBuf,
+    pub id: String,
+}
+
+impl UnplacedSession {
+    /// The account that has its record. Scans the account folders: not under the engine's lock.
+    pub fn find(&self) -> Option<String> {
+        let (list, reader) = (self.reader.read(), &self.reader);
+        let holds = |account: &&Account| {
+            let home = reader.plugin.home_for(&reader.home, account, &list.set);
+            reader.plugin.holds_session(&self.cwd, &home, &self.id)
+        };
+        list.accounts.iter().find(holds).map(Account::id)
     }
 }
 
@@ -744,11 +764,35 @@ impl Engine {
         }
         match &agent.session_account {
             Some(had) => account.id() != *had,
-            // Not noted: from before Duolo knew several accounts for this agent, or from a version of the agent that
-            // kept every account's conversations with the default one's, whichever it ran as (it may have been updated
-            // since). Either way it is in the default account.
+            // Not noted, nor found in an account ([`crate::ops::place_session`]): from before Duolo knew several
+            // accounts for this agent, or from a version of the agent that kept every account's conversations with the
+            // default one's, whichever it ran as (it may have been updated since). Either way it is in the default
+            // account. Where only links are missing it could be in any.
             None => plugin.own_sessions() && !account.id().is_empty(),
         }
+    }
+
+    /// The session of `key`, when it is in one account only and which isn't noted.
+    pub(crate) fn unplaced_session(&self, key: AgentKey) -> Option<UnplacedSession> {
+        let task = self.state.task(key.task)?;
+        let agent = task.agent(key.agent).filter(|a| a.launched && a.session_account.is_none())?;
+        self.plugin_of(key).ok().filter(|p| p.sessions_apart())?;
+        Some(UnplacedSession {
+            reader: self.account_reader(&agent.kind).ok()?,
+            cwd: task.folder().to_path_buf(),
+            id: agent.session.clone()?,
+        })
+    }
+
+    /// Notes that session `id` of `key` is in `account`, unless it went on in another meanwhile.
+    pub(crate) fn place_session(&mut self, key: AgentKey, id: &str, account: &str) -> Result<()> {
+        self.update(|state| {
+            let agent = state.task_mut(key.task).and_then(|t| t.agent_mut(key.agent));
+            if let Some(agent) = agent.filter(|a| a.session_account.is_none() && a.session.as_deref() == Some(id)) {
+                agent.session_account = Some(account.to_string());
+            }
+            Ok(())
+        })
     }
 
     /// Prepare a new conversation for an account that cannot resume the old one. The previous conversation must
@@ -1172,6 +1216,49 @@ mod tests {
         assert!(copy.join("data.db").is_file() && !copy.join("credentials.toml").exists());
     }
 
+    /// Nothing is signed out when there is nowhere to move the folder to; when only the move fails, the user hears that
+    /// the account is still there and may be signed out.
+    #[cfg(unix)]
+    #[test]
+    fn an_account_that_cannot_be_moved_stays_and_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = duolo_core::Paths::at(dir.path().join("home"));
+        let (plugin, program, log) = (paths.agents().join("toy"), dir.path().join("toy"), dir.path().join("log"));
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(&program, format!("#!/bin/sh\necho out >> {:?}\n", log.display().to_string())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let manifest = format!(
+            "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\nhome = '~/.toy'\n\
+             logout_args = ['logout']\n",
+            program.display().to_string()
+        );
+        std::fs::write(plugin.join("agent.toml"), manifest).unwrap();
+        let kind = AgentKind("toy".into());
+        let engine = Engine::open(paths).unwrap();
+        let account = engine.new_account_dir(&kind).unwrap();
+        std::fs::write(account.join("history.db"), "x").unwrap();
+        let engine = std::sync::Mutex::new(engine);
+        let remove = || crate::ops::remove_account(&engine, &kind, &account.display().to_string());
+        let removed = dir.path().join("home/removed-accounts");
+
+        std::fs::write(&removed, "in the way").unwrap();
+        remove().unwrap_err();
+        assert!(!log.exists(), "signed out, though it could not be removed");
+
+        std::fs::remove_file(&removed).unwrap();
+        std::fs::create_dir_all(removed.join("toy")).unwrap();
+        std::fs::set_permissions(removed.join("toy"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = remove().unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::AccountNotMoved { .. })), "{err:#}");
+        assert!(log.exists() && account.join("history.db").exists());
+        assert_eq!(crate::held::lock(&engine).accounts_of(&kind).unwrap().len(), 2);
+
+        std::fs::set_permissions(removed.join("toy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        remove().unwrap();
+        assert!(!account.exists());
+    }
+
     /// A sign-in in the system's credential store goes by the account's folder: the agent signs out while that is still
     /// there, with what the user set for it, and without the engine's lock. The account goes even when that fails.
     #[cfg(unix)]
@@ -1216,49 +1303,6 @@ mod tests {
             assert!(kept.path().join("history.db").is_file() && !kept.path().join("auth.json").exists());
         }
     }
-    /// Nothing is signed out when there is nowhere to move the folder to; when only the move fails, the user hears that
-    /// the account is still there and may be signed out.
-    #[cfg(unix)]
-    #[test]
-    fn an_account_that_cannot_be_moved_stays_and_says_so() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let paths = duolo_core::Paths::at(dir.path().join("home"));
-        let (plugin, program, log) = (paths.agents().join("toy"), dir.path().join("toy"), dir.path().join("log"));
-        std::fs::create_dir_all(&plugin).unwrap();
-        std::fs::write(&program, format!("#!/bin/sh\necho out >> {:?}\n", log.display().to_string())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let manifest = format!(
-            "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\nhome = '~/.toy'\n\
-             logout_args = ['logout']\n",
-            program.display().to_string()
-        );
-        std::fs::write(plugin.join("agent.toml"), manifest).unwrap();
-        let kind = AgentKind("toy".into());
-        let engine = Engine::open(paths).unwrap();
-        let account = engine.new_account_dir(&kind).unwrap();
-        std::fs::write(account.join("history.db"), "x").unwrap();
-        let engine = std::sync::Mutex::new(engine);
-        let remove = || crate::ops::remove_account(&engine, &kind, &account.display().to_string());
-        let removed = dir.path().join("home/removed-accounts");
-
-        std::fs::write(&removed, "in the way").unwrap();
-        remove().unwrap_err();
-        assert!(!log.exists(), "signed out, though it could not be removed");
-
-        std::fs::remove_file(&removed).unwrap();
-        std::fs::create_dir_all(removed.join("toy")).unwrap();
-        std::fs::set_permissions(removed.join("toy"), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let err = remove().unwrap_err();
-        assert!(matches!(err.downcast_ref(), Some(UserError::AccountNotMoved { .. })), "{err:#}");
-        assert!(log.exists() && account.join("history.db").exists());
-        assert_eq!(crate::held::lock(&engine).accounts_of(&kind).unwrap().len(), 2);
-
-        std::fs::set_permissions(removed.join("toy"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        remove().unwrap();
-        assert!(!account.exists());
-    }
-
 
     /// The folder is put away without the engine: what the user chose meanwhile stays chosen.
     #[test]

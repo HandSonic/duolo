@@ -442,7 +442,9 @@ Where links aren't how the conversations are shared:
   agent starts with another account than its session is in (`AgentSpec::session_account`) then starts a new session with
   a handoff (`Engine::session_change`). So does every agent whose conversations are shared by links, on Windows.
   OpenCode 2 sets `OPENCODE_DB` to the account's own database, overriding any inherited path. A session without a noted
-  account is from before there were several (or from OpenCode 1.x): it is in the default one's.
+  account is from before Duolo noted it: `ops::place_session` looks before a start which account has its record, without
+  the engine's lock. With none found it counts as the default one's (OpenCode 1.x kept them all there); on Windows, for the
+  agents that share by links, it goes on as if the account had it.
 - `not_windows`: its folder can't be moved there, so it has only the default account.
 
 An OpenCode account's folder is its `XDG_DATA_HOME`. The commands it runs would inherit that, so the hook plugin puts the
