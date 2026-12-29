@@ -1623,6 +1623,7 @@
   "changes.truncated": "diff 太长，后面的没有显示。",
   "changes.noContent": "只改了名字或权限，内容没变。",
   "changes.commentHint": "在这一行留言（按住 ⇧ 点可以选几行）",
+  "changes.reselectLine": "差异已更新。请点击行号，重新选择要添加批注的行。",
   "changes.commentPlaceholder": "这里要 Agent 怎么改？（⌘↵ 添加）",
   "changes.addComment": "添加留言",
   "changes.deleteComment": "删除留言",

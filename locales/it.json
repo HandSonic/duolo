@@ -1623,6 +1623,7 @@
   "changes.truncated": "Il diff è troppo lungo; il resto non è mostrato.",
   "changes.noContent": "Sono cambiati solo il nome o i permessi; il contenuto è lo stesso.",
   "changes.commentHint": "Commenta questa riga (⇧-clic per selezionare più righe)",
+  "changes.reselectLine": "Le differenze sono cambiate. Fai clic su un numero di riga per associarvi il commento.",
   "changes.commentPlaceholder": "Cosa deve cambiare qui l'agente? (⌘↵ per aggiungere)",
   "changes.addComment": "Aggiungi commento",
   "changes.deleteComment": "Elimina commento",

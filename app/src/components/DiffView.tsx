@@ -5,7 +5,7 @@ import type { DiffLine, FileChange, FileDiff, LineComment } from "../lib/api";
 import { composing, matches } from "../lib/platform";
 
 /** A flattened diff row for range selection. */
-type Row = { kind: "hunk"; section: string; at: string } | { kind: "line"; line: DiffLine };
+type Row = { kind: "hunk"; section: string; at: string; oldStart: number } | { kind: "line"; line: DiffLine };
 
 const KIND_LABEL = {
   added: "changes.kind.added",
@@ -69,6 +69,35 @@ function selection(rows: Row[], a: number, b: number) {
   };
 }
 
+type Picked = { rows: Row[]; a: number; b: number };
+
+/** An addition has no old line. Tie it to the preceding old line, or the start of its hunk. */
+function origin(rows: Row[], i: number) {
+  let old: number | null = null;
+  for (; i >= 0; i--) {
+    const row = rows[i];
+    if (row.kind === "hunk") return `${old ?? "start" + row.oldStart}:${row.section}`;
+    old ??= row.line.old;
+  }
+}
+
+/** Follow the selected code through a refresh only when the range is unique in both diffs. */
+function follow({ rows: before, a, b }: Picked, rows: Row[]): Picked | "detached" {
+  // Patch rows are single lines. Include both boundaries so a prefix or suffix never counts as a match.
+  const encode = (list: Row[]) => "\n" + list.map((r) =>
+    r.kind === "hunk" ? r.at + r.section : r.line.kind + ":" + r.line.text).join("\n") + "\n";
+  const old = encode(before);
+  const next = encode(rows);
+  if (old === next) return { rows, a, b };
+  const lo = Math.min(a, b);
+  const range = encode(before.slice(lo, Math.max(a, b) + 1));
+  const at = next.indexOf(range);
+  if (at < 0 || at !== next.lastIndexOf(range) || old.indexOf(range) !== old.lastIndexOf(range)) return "detached";
+  const shift = next.slice(0, at).split("\n").length - 1 - lo;
+  if (origin(before, lo) !== origin(rows, lo + shift)) return "detached";
+  return { rows, a: a + shift, b: b + shift };
+}
+
 /** Format hunk headers in unified diff notation. */
 function hunkHeader(h: FileDiff["hunks"][number]) {
   const old = h.lines.filter((l) => l.kind !== "added").length;
@@ -97,22 +126,27 @@ export function DiffView({
   const rows = useMemo<Row[]>(
     () =>
       diff?.hunks.flatMap((h) => [
-        { kind: "hunk" as const, section: h.section, at: hunkHeader(h) },
+        { kind: "hunk" as const, section: h.section, at: hunkHeader(h), oldStart: h.oldStart },
         ...h.lines.map((line) => ({ kind: "line" as const, line })),
       ]) ?? [],
     [diff],
   );
   // Row range under the open comment editor.
-  const [picked, setPicked] = useState<{ a: number; b: number } | null>(null);
+  const [draft, setDraft] = useState<Picked | "detached" | null>(null);
   const [text, setText] = useState("");
 
+  const picked = draft === "detached" ? null : draft;
+  if (diff && picked && picked.rows !== rows) {
+    setDraft(follow(picked, rows));
+    return null;
+  }
   const pick = (i: number, extend: boolean) => {
-    setPicked((p) => (extend && p ? { a: p.a, b: i } : { a: i, b: i }));
+    setDraft({ rows, a: extend && picked ? picked.a : i, b: i });
   };
   const save = () => {
     if (!picked || !text.trim()) return;
     onAdd({ path: file.path, ...selection(rows, picked.a, picked.b), body: text.trim() });
-    setPicked(null);
+    setDraft(null);
     setText("");
   };
   // Attach each comment after the last line in its selection.
@@ -124,6 +158,36 @@ export function DiffView({
   if (!diff) return <p className="review-note changes-empty">{t("changes.loading")}</p>;
   const lo = picked ? Math.min(picked.a, picked.b) : -1;
   const hi = picked ? Math.max(picked.a, picked.b) : -1;
+  const composer = (
+    <tr className="diff-comment-row">
+      <td colSpan={3}>
+        <div className="diff-compose">
+          {draft === "detached" && <span role="status">{t("changes.reselectLine")}</span>}
+          <textarea
+            className="text-input"
+            autoFocus
+            rows={3}
+            value={text}
+            placeholder={placeholder ?? t("changes.commentPlaceholder")}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (composing(e.nativeEvent)) return;
+              if (e.key === "Escape") setDraft(null);
+              if (matches(e.nativeEvent, "⌘↵")) save();
+            }}
+          />
+          <div className="diff-compose-actions">
+            <button className="btn" onClick={() => setDraft(null)}>
+              {t("common.cancel")}
+            </button>
+            <button className="btn primary" disabled={!picked || !text.trim()} onClick={save}>
+              {t("changes.addComment")}
+            </button>
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
   return (
     <div className="diff">
       <div className="diff-file-head">
@@ -137,6 +201,7 @@ export function DiffView({
       {!diff.binary && !diff.tooLarge && rows.length === 0 && <p className="diff-note">{t("changes.noContent")}</p>}
       <table className="diff-table">
         <tbody>
+          {draft === "detached" && composer}
           {rows.map((row, i) =>
             row.kind === "hunk" ? (
               <tr key={i} className="diff-hunk">
@@ -179,35 +244,7 @@ export function DiffView({
                     </td>
                   </tr>
                 ))}
-                {i === hi && (
-                  <tr className="diff-comment-row">
-                    <td colSpan={3}>
-                      <div className="diff-compose">
-                        <textarea
-                          className="text-input"
-                          autoFocus
-                          rows={3}
-                          value={text}
-                          placeholder={placeholder ?? t("changes.commentPlaceholder")}
-                          onChange={(e) => setText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (composing(e.nativeEvent)) return;
-                            if (e.key === "Escape") setPicked(null);
-                            if (matches(e.nativeEvent, "⌘↵")) save();
-                          }}
-                        />
-                        <div className="diff-compose-actions">
-                          <button className="btn" onClick={() => setPicked(null)}>
-                            {t("common.cancel")}
-                          </button>
-                          <button className="btn primary" disabled={!text.trim()} onClick={save}>
-                            {t("changes.addComment")}
-                          </button>
-                        </div>
-                      </div>
-                    </td>
-                  </tr>
-                )}
+                {i === hi && composer}
               </Fragment>
             ),
           )}

@@ -1623,6 +1623,7 @@
   "changes.truncated": "Diff terlalu panjang; sisanya tidak ditampilkan.",
   "changes.noContent": "Hanya nama atau izin yang berubah; isinya sama.",
   "changes.commentHint": "Komentari baris ini (⇧ + klik untuk memilih beberapa baris)",
+  "changes.reselectLine": "Perbedaan kode telah berubah. Klik nomor baris untuk menautkan komentar Anda.",
   "changes.commentPlaceholder": "Apa yang perlu diubah agen di sini? (⌘↵ untuk menambahkan)",
   "changes.addComment": "Tambah komentar",
   "changes.deleteComment": "Hapus komentar",

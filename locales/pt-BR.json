@@ -1623,6 +1623,7 @@
   "changes.truncated": "O diff é longo demais; o restante não é exibido.",
   "changes.noContent": "Só o nome ou as permissões mudaram; o conteúdo é o mesmo.",
   "changes.commentHint": "Comentar nesta linha (⇧ + clique para selecionar várias linhas)",
+  "changes.reselectLine": "As diferenças mudaram. Clique no número de uma linha para vincular seu comentário a ela.",
   "changes.commentPlaceholder": "O que o agente deve mudar aqui? (⌘↵ para adicionar)",
   "changes.addComment": "Adicionar comentário",
   "changes.deleteComment": "Excluir comentário",

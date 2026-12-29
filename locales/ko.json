@@ -1623,6 +1623,7 @@
   "changes.truncated": "diff가 너무 길어 나머지는 표시하지 않습니다.",
   "changes.noContent": "이름이나 권한만 바뀌었고 내용은 같습니다.",
   "changes.commentHint": "이 줄에 댓글 달기(⇧를 누른 채 클릭하면 여러 줄 선택)",
+  "changes.reselectLine": "변경 내용이 업데이트되었습니다. 줄 번호를 클릭하여 댓글을 달 줄을 선택하세요.",
   "changes.commentPlaceholder": "여기를 Agent가 어떻게 고치면 될까요? (⌘↵로 추가)",
   "changes.addComment": "댓글 추가",
   "changes.deleteComment": "댓글 삭제",

@@ -1623,6 +1623,7 @@
   "changes.truncated": "Le diff est trop long ; la suite n'est pas affichée.",
   "changes.noContent": "Seuls le nom ou les permissions ont changé ; le contenu est identique.",
   "changes.commentHint": "Commenter cette ligne (⇧-clic pour sélectionner plusieurs lignes)",
+  "changes.reselectLine": "Les modifications ont changé. Cliquez sur un numéro de ligne pour y joindre votre commentaire.",
   "changes.commentPlaceholder": "Que doit changer l'agent ici ? (⌘↵ pour ajouter)",
   "changes.addComment": "Ajouter le commentaire",
   "changes.deleteComment": "Supprimer le commentaire",
