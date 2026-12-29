@@ -146,6 +146,28 @@ it("deletes a note for good, with what was typed last", async () => {
   expect(errors).toEqual([]);
 });
 
+it("keeps an older file in the list when first edited after it fell out of the latest twenty", async () => {
+  const paths = Array.from({ length: 20 }, (_, i) => `/etc/item-${i}.conf`);
+  const last = paths[19];
+  disk[last] = "old file";
+  localStorage.setItem("duolo.notes.files", JSON.stringify(paths));
+  requestNotes({ do: "open", path: "/etc/app.conf" });
+  await act(async () => root.render(<Page />));
+  await shows("port=1\n");
+  const older = () => host.querySelector<HTMLButtonElement>(`.notes-file-open[title="${last}"]`);
+  await act(async () => older()!.click());
+  await shows("old file");
+  await type(" draft");
+  await act(async () => host.querySelector<HTMLButtonElement>(".notes-row-open")!.click());
+  await shows("# Ideas\nfirst\n");
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Page />));
+  expect(older()).not.toBeNull();
+  await act(async () => older()!.click());
+  await shows("old file draft");
+  expect(disk[last]).toBe("old file");
+});
+
 it("opens any other file, which is saved only when asked", async () => {
   requestNotes({ do: "open", path: "/etc/app.conf" });
   await act(async () => root.render(<Page />));

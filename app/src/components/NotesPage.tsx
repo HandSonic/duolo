@@ -171,6 +171,10 @@ export function NotesPage({
     prefs,
     setPrefs,
     autosave: !!shown?.note,
+    // A file still in the sidebar may have aged out of the saved list before its first edit.
+    onEdited: () => {
+      if (shown && !shown.note) saveOpenedFiles(files);
+    },
     onSaved: () => void load(),
     onError,
   });
