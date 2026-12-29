@@ -469,11 +469,16 @@ function BasePicker({ task, onChanged, onError }: { task: Task; onChanged(): voi
   const [branches, setBranches] = useState<string[] | null>(null);
   useEffect(() => {
     if (!open) return;
+    let active = true;
     setBranches(null);
-    api.taskBranches(task.id).then(setBranches, (err) => {
+    api.taskBranches(task.id).then((list) => {
+      if (active) setBranches(list);
+    }, (err) => {
+      if (!active) return;
       setBranches([]);
       onError(err);
     });
+    return () => { active = false; };
   }, [open, task.id]);
   const pick = (base: string) => {
     setOpen(false);
