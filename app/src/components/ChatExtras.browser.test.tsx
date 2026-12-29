@@ -1,10 +1,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { api, type Agent, type Task, type TaskEvent, type ToolDetail } from "../lib/api";
-import { isMac } from "../lib/platform";
+import { dropImages } from "../lib/images";
+import { imageUrl, isMac } from "../lib/platform";
 import type { Voice } from "../lib/voice";
 import { ChatView, keepItem } from "./ChatView";
 import { findText } from "./ChatFind";
@@ -66,7 +67,12 @@ const type = (value: string) =>
 const press = (el: Element, key: string) =>
   act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
 
-it.each(["on switch", "while away", "after returning"])("returns a failed send to its own task (%s)", async (when) => {
+it.each(["on switch", "while away", "after returning"])("restores a failed send with its image to the original task (%s)", async (when) => {
+  mockConvertFileSrc("macos");
+  const image = { id: "diagram", mime: "image/png", width: 32, height: 24 };
+  const next = { ...image, id: "sketch" };
+  vi.spyOn(api, "saveImageFile").mockResolvedValueOnce(image).mockResolvedValueOnce(next);
+  const discard = vi.spyOn(api, "discardImage").mockImplementation(() => {});
   let fail!: () => void;
   const send = vi.spyOn(api, "execute").mockReturnValue(new Promise((resolve) => {
     fail = () => resolve({ ok: false });
@@ -74,13 +80,19 @@ it.each(["on switch", "while away", "after returning"])("returns a failed send t
   const draft = () => (one(".chat-input textarea") as HTMLTextAreaElement).value;
   await show([]);
   await type("Original");
+  await act(async () => { dropImages(["diagram.png"]); });
   await click(one(".chat-send"));
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ images: [image] }));
+  expect(document.querySelector(".draft-image")).toBeNull();
   expect(draft()).toBe("");
   await type("Follow-up");
   if (when !== "on switch") {
     await show([], {}, 8);
     await type("Other task");
-    if (when === "after returning") await show([]);
+    if (when === "after returning") {
+      await show([]);
+      await act(async () => { dropImages(["sketch.png"]); });
+    }
   }
 
   const other = document.body.appendChild(document.createElement("input"));
@@ -90,10 +102,19 @@ it.each(["on switch", "while away", "after returning"])("returns a failed send t
     fail();
   });
   expect(document.activeElement).toBe(other);
-  if (when === "while away") expect(draft()).toBe("Other task");
+  if (when === "while away") {
+    expect(draft()).toBe("Other task");
+    expect(document.querySelector(".draft-image")).toBeNull();
+  }
   if (when !== "after returning") await show([]);
   expect(draft()).toBe("Original\nFollow-up");
+  const images = [...document.querySelectorAll<HTMLImageElement>(".draft-image img")];
+  const expected = when === "after returning" ? [image, next] : [image];
+  expect(images.map((img) => img.src)).toEqual(expected.map(imageUrl));
+  expect(discard).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledOnce();
+  await click(one(".draft-image-remove"));
+  expect(discard).toHaveBeenCalledWith(image.id);
 });
 
 it("opens a call into what it gave back, and a turn into the files it changed", async () => {

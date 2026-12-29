@@ -32,33 +32,27 @@ export function forgetDrafts() {
 
 /** A message taken back or one that failed to send. A late failure should not move focus. */
 type Returned = { text: string; images: Image[]; focus?: boolean };
-/** The open chat input of each task. */
-const composers = new Map<number, (message: Returned) => void>();
-/** Taken back while the task's chat was closed: for its input when it opens again. */
+const composers = new Map<number, () => void>();
 const returned = new Map<number, Returned[]>();
 
-/** Puts a message taken back into the task's chat input, also when that was closed before the agent gave it back. */
+/** Queue first so a task switch in the same update cannot give images to an input that is closing. */
 export function returnToInput(task: number, message: Returned) {
-  const composer = composers.get(task);
-  if (composer) composer(message);
-  else returned.set(task, [...(returned.get(task) ?? []), message]);
+  returned.set(task, [...(returned.get(task) ?? []), message]);
+  composers.get(task)?.();
 }
 
-/** This chat input takes the messages of `task` taken back (`returnToInput`). */
 export function useReturned(task: number, take: (message: Returned) => void) {
-  const latest = useRef(take);
-  latest.current = take;
-  useEffect(() => {
-    const composer = (message: Returned) => latest.current(message);
-    composers.set(task, composer);
-    const waiting = returned.get(task) ?? [];
+  const [revision, notify] = useReducer((n: number) => n + 1, 0);
+  useLayoutEffect(() => {
+    composers.set(task, notify);
+    const waiting = returned.get(task);
     returned.delete(task);
     // The last one first: each goes before what is there.
-    waiting.reverse().forEach(composer);
+    waiting?.reverse().forEach(take);
     return () => {
-      if (composers.get(task) === composer) composers.delete(task);
+      if (composers.get(task) === notify) composers.delete(task);
     };
-  }, [task]);
+  }, [task, revision]);
 }
 
 export function mentionAt(text: string, caret: number) {
