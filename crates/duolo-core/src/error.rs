@@ -120,6 +120,10 @@ pub enum UserError {
     McpVerificationFailed { servers: String },
     #[error("the account is gone")]
     AccountNotFound,
+    #[error("cannot move the account's folder {path}, so the account stays, maybe signed out: {detail}")]
+    AccountNotMoved { path: String, detail: String },
+    #[error("{agent} couldn't start after switching accounts, and no account is left that it may switch to by itself")]
+    ChooseAccount { agent: String },
     #[error("the model does not support that reasoning effort")]
     UnsupportedEffort,
     #[error("not a model name")]
@@ -136,6 +140,8 @@ pub enum UserError {
     UsageResetNothing,
     #[error("no usage-limit resets are left")]
     UsageResetNoCredit,
+    #[error("the system's credential store failed: {detail}")]
+    CredentialStoreFailed { detail: String },
     #[error("the earlier session can no longer be resumed")]
     EarlierSessionGone,
     #[error("the agent is no longer waiting for this answer")]
@@ -528,6 +534,8 @@ impl UserError {
             Self::McpVerificationFailed { servers } if servers.is_empty() => "mcpVerificationFailed",
             Self::McpVerificationFailed { .. } => "mcpServerVerificationFailed",
             Self::AccountNotFound => "accountNotFound",
+            Self::AccountNotMoved { .. } => "accountNotMoved",
+            Self::ChooseAccount { .. } => "chooseAccount",
             Self::UnsupportedEffort => "unsupportedEffort",
             Self::ModelInvalid => "modelInvalid",
             Self::ModelRestartUnsafe => "modelRestartUnsafe",
@@ -536,6 +544,7 @@ impl UserError {
             Self::UsageResetFailed => "usageResetFailed",
             Self::UsageResetNothing => "usageResetNothing",
             Self::UsageResetNoCredit => "usageResetNoCredit",
+            Self::CredentialStoreFailed { .. } => "credentialStoreFailed",
             Self::EarlierSessionGone => "earlierSessionGone",
             Self::PromptChanged => "promptChanged",
             Self::CommandExpired => "commandExpired",
@@ -703,6 +712,9 @@ impl UserError {
                 params.insert("repo", repo.clone());
                 params.insert("detail", detail.clone());
             }
+            Self::CredentialStoreFailed { detail } => {
+                params.insert("detail", detail.clone());
+            }
             Self::CommandNotFound { program } => {
                 params.insert("program", program.clone());
             }
@@ -727,7 +739,7 @@ impl UserError {
             Self::VoiceNotConfigured | Self::LinkNotConfigured | Self::ReviewNotConfigured => {
                 params.insert("config", data_path(|paths| paths.config_file()));
             }
-            Self::AgentFilesFailed { path, detail } => {
+            Self::AgentFilesFailed { path, detail } | Self::AccountNotMoved { path, detail } => {
                 params.insert("path", path.clone());
                 params.insert("detail", detail.clone());
             }
@@ -742,7 +754,7 @@ impl UserError {
                 params.insert("location", location.clone());
                 params.insert("detail", detail.clone());
             }
-            Self::AcpNoBuild { agent } | Self::AcpNotListed { agent } => {
+            Self::AcpNoBuild { agent } | Self::AcpNotListed { agent } | Self::ChooseAccount { agent } => {
                 params.insert("agent", agent.clone());
             }
             Self::AcpBadBuild { agent, detail } => {
@@ -1045,6 +1057,8 @@ mod tests {
             UserError::McpVerificationFailed { servers: String::new() },
             UserError::McpVerificationFailed { servers: "example".into() },
             UserError::AccountNotFound,
+            UserError::AccountNotMoved { path: "/x".into(), detail: "busy".into() },
+            UserError::ChooseAccount { agent: "a".into() },
             UserError::UnsupportedEffort,
             UserError::ModelInvalid,
             UserError::ModelRestartUnsafe,
@@ -1053,6 +1067,7 @@ mod tests {
             UserError::UsageResetFailed,
             UserError::UsageResetNothing,
             UserError::UsageResetNoCredit,
+            UserError::CredentialStoreFailed { detail: "x".into() },
             UserError::EarlierSessionGone,
             UserError::TaskNotFound,
             UserError::TaskClosing,

@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{ensure, Result};
-use duolo_agent::{Account, Entry, HistoricalSession, Home, Plugin};
+use duolo_agent::{Account, AccountSource, Entry, HistoricalSession, Home, Plugin};
 use duolo_core::{
     paths::{is_within, same_folder},
-    AgentKey, AgentKind, EventKind, ProjectId, Settings, Speaker, State, Surface, Task, TaskId, UserError,
+    AgentKey, AgentKind, EventKind, ProjectId, Speaker, State, Surface, Task, TaskId, UserError,
 };
 
 use super::belongs::{self, both, check_not_broad, Projects, Walks};
@@ -31,38 +31,103 @@ pub(super) fn owner(state: &State, folder: &Path, kind: &AgentKind, id: &str) ->
         .map(|t| t.id)
 }
 
-/// The agent `kind` and the home it reads its sessions from (the account chosen for it, the user's variables).
-pub(super) fn reader(engine: &Engine, kind: &AgentKind) -> Result<(Plugin, Home, Vec<String>)> {
-    reader_as(engine, kind, &engine.chosen_account(kind))
+/// The account, its history folder and the command that will resume it must all come from the same choice.
+pub(super) struct Reader {
+    plugin: Plugin,
+    account: Account,
+    /// The variables the user gave the agent in Settings.
+    set: duolo_core::UserEnv,
+    home: Home,
+    remove: Vec<String>,
 }
 
-/// [`reader`] with `account` in place of the one chosen.
-pub(super) fn reader_as(engine: &Engine, kind: &AgentKind, account: &Account) -> Result<(Plugin, Home, Vec<String>)> {
-    let plugin = engine.available_agent(kind)?.clone();
-    ensure!(plugin.supports_history(), UserError::SessionUnavailable);
-    let settings = Settings::load(&engine.paths().settings_file()).unwrap_or_default();
-    let home = engine.live.home.with_vars(plugin.start_env().into_iter().chain(settings.env_for(&kind.0)));
-    let home = plugin.home_for(&home, account);
-    Ok((plugin, home, engine.agents().env_remove()))
-}
-
-/// [`reader`] (with `account`: [`reader_as`]) for a session in `folder`, as importing checks it: the folder is there and the agent's version can
-/// resume sessions. The agent is checked without holding the engine (it may run the agent for its version).
-fn usable_reader(
-    engine: &Mutex<Engine>,
-    folder: &Path,
-    kind: &AgentKind,
-    account: Option<&Account>,
-) -> Result<(Plugin, Home, Vec<String>)> {
-    let found = {
+/// The agent `kind` with each of its accounts that may have conversations the others don't: the one chosen for new
+/// tasks first, which stands for all that share theirs, then those that keep them apart (another app's always do).
+/// Never empty.
+pub(super) fn readers(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<Vec<Reader>> {
+    let (plugin, accounts, chosen, home, remove) = {
         let engine = lock(engine);
-        match account {
-            Some(account) => reader_as(&engine, kind, account)?,
-            None => reader(&engine, kind)?,
-        }
+        let plugin = engine.available_agent(kind)?;
+        ensure!(plugin.supports_history(), UserError::SessionUnavailable);
+        (
+            plugin.clone(),
+            engine.account_reader(kind)?,
+            engine.chosen_account_id(kind),
+            engine.live.home.clone(),
+            engine.agents().env_remove(),
+        )
     };
-    ensure!(folder.is_dir() && crate::env::agent_usable(&found.0), UserError::SessionUnavailable);
-    Ok(found)
+    // Which conversations the account can open depends on its version.
+    plugin.probe_account_version();
+    let (account, set) = accounts.selected(chosen);
+    let apart = plugin.sessions_apart();
+    let shares = |a: &Account| !apart && !matches!(a.source, AccountSource::App(_));
+    let (first, mut shared) = (account.id(), shares(&account));
+    let others = accounts.folders().into_iter().filter(|a| {
+        // Of those that share theirs, one is enough.
+        a.id() != first && (!shares(a) || !std::mem::replace(&mut shared, true))
+    });
+    let all = std::iter::once(account).chain(others);
+    let reader = |account: Account| Reader {
+        home: plugin.home_for(&home, &account, &set),
+        plugin: plugin.clone(),
+        account,
+        set: set.clone(),
+        remove: remove.clone(),
+    };
+    Ok(all.map(reader).collect())
+}
+
+/// [`Plugin::history_everywhere`] over all of `readers`. A session copied from one account to another is there once, as
+/// it went on last; [`find_session`] finds the same one. An account besides the first that can't be read is left out.
+pub(super) fn everywhere(
+    readers: Vec<Reader>,
+    folders: &dyn Fn() -> Vec<PathBuf>,
+    keep: &dyn Fn(&Path) -> bool,
+    limit: usize,
+) -> Result<(Vec<(PathBuf, HistoricalSession)>, bool)> {
+    let (mut found, mut more) = (Vec::new(), false);
+    for (i, reader) in readers.into_iter().enumerate() {
+        match reader.plugin.history_everywhere(folders, keep, limit, &reader.home, reader.remove) {
+            Ok((rows, cut)) => {
+                found.extend(rows);
+                more |= cut;
+            }
+            Err(err) if i == 0 => return Err(err),
+            Err(err) => eprintln!("cannot read the conversations of an account of {}: {err:#}", reader.plugin.id()),
+        }
+    }
+    // Stable: of two that are as new, the first account's.
+    found.sort_by_key(|(_, session)| std::cmp::Reverse(session.updated));
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|(folder, session)| seen.insert((folder.clone(), session.id.clone())));
+    more |= found.len() > limit;
+    found.truncate(limit);
+    Ok((found, more))
+}
+
+/// [`readers`] for a session in `folder`: the folder is there and the agent's version can resume sessions. Not under
+/// the engine's lock: it may run the agent for its version.
+fn usable_readers(engine: &Mutex<Engine>, folder: &Path, kind: &AgentKind) -> Result<Vec<Reader>> {
+    let readers = readers(engine, kind)?;
+    ensure!(folder.is_dir() && crate::env::agent_usable(&readers[0].plugin), UserError::SessionUnavailable);
+    Ok(readers)
+}
+
+/// Session `id` in `folder` and which of `readers` has it: the one where it went on last, as in [`everywhere`].
+fn find_session(readers: &[Reader], folder: &Path, id: &str) -> Result<(usize, HistoricalSession)> {
+    let mut found: Option<(usize, HistoricalSession)> = None;
+    let mut failed = None;
+    for (i, reader) in readers.iter().enumerate() {
+        match reader.plugin.history(folder, &reader.home, reader.remove.clone(), Some(id)) {
+            Ok(mut rows) => {
+                let row = rows.pop().filter(|row| found.as_ref().is_none_or(|(_, had)| had.updated < row.updated));
+                found = row.map(|row| (i, row)).or(found);
+            }
+            Err(err) => failed = failed.or(Some(err)),
+        }
+    }
+    found.ok_or_else(|| failed.unwrap_or_else(|| UserError::SessionUnavailable.into()))
 }
 
 /// Folders Duolo keeps (task worktrees, review copies, the bot's project): what runs there is Duolo's own.
@@ -137,10 +202,10 @@ pub fn session_history(
     kind: &AgentKind,
     all: bool,
 ) -> Result<History> {
-    let (plugin, home, remove, own, taken) = {
+    let readers = readers(engine, kind)?;
+    let (own, taken) = {
         let engine = lock(engine);
         let state = engine.state();
-        let (plugin, home, remove) = reader(&engine, kind)?;
         if let Some(id) = project {
             state.project(id).ok_or(UserError::ProjectNotFound)?;
         }
@@ -154,9 +219,9 @@ pub fn session_history(
                 }
             }
         }
-        (plugin, home, remove, own, taken)
+        (own, taken)
     };
-    ensure!(crate::env::agent_usable(&plugin), UserError::SessionUnavailable);
+    ensure!(crate::env::agent_usable(&readers[0].plugin), UserError::SessionUnavailable);
 
     // Folders are told apart by their text, each project folder resolved once (see `both`).
     let all_projects = grounds(engine);
@@ -209,7 +274,7 @@ pub fn session_history(
         folders
     };
     let limit = if all { usize::MAX } else { HISTORY_LIMIT };
-    let (found, more) = plugin.history_everywhere(&folders, &keep, limit, &home, remove)?;
+    let (found, more) = everywhere(readers, &folders, &keep, limit)?;
 
     let mut repo_of: HashMap<PathBuf, bool> = HashMap::new();
     let rows = found
@@ -252,19 +317,9 @@ pub fn import_session(
     kind: &AgentKind,
     id: &str,
 ) -> Result<TaskId> {
-    import_session_as(engine, project, folder, kind, id, None)
-}
-
-/// [`import_session`] of one kept with `account`, which its task then uses: another one may not have the session.
-pub(super) fn import_session_as(
-    engine: &Mutex<Engine>,
-    project: Option<&ProjectId>,
-    folder: &Path,
-    kind: &AgentKind,
-    id: &str,
-    account: Option<&Account>,
-) -> Result<TaskId> {
-    let (plugin, home, remove) = usable_reader(engine, folder, kind, account)?;
+    let mut readers = usable_readers(engine, folder, kind)?;
+    let (at, row) = find_session(&readers, folder, id)?;
+    let Reader { plugin, account, .. } = readers.swap_remove(at);
     // Folders are resolved and git asked before taking the engine: either can take a while.
     let projects = user_projects(engine);
     let chosen = match project {
@@ -275,7 +330,6 @@ pub(super) fn import_session_as(
         }
         None => projects.of(folder).cloned(),
     };
-    let row = plugin.history(folder, &home, remove, Some(id))?.pop().ok_or(UserError::SessionUnavailable)?;
     let new_root = belongs::project_root(folder);
     // The repository it changes, for the task to name when that isn't the project itself.
     let own = |repo: &PathBuf| match &chosen {
@@ -299,11 +353,14 @@ pub(super) fn import_session_as(
     let opts = TaskOptions { title: Some(duolo_core::text::derive_title(&row.title)), ..Default::default() };
     let mut task = engine.prepare_in_place(folder.to_path_buf(), &project, "", kind.clone(), None, &opts)?.task;
     task.repo = repo;
-    task.account = account.map(|account| duolo_core::TaskAccount { agent: kind.clone(), id: account.id() });
+    // Kept with an account new tasks don't use, which couldn't open it: the task goes on with that one.
+    task.account = (at > 0).then(|| duolo_core::TaskAccount { agent: kind.clone(), id: account.id() });
     let writer = &mut task.agents[0];
     writer.launched = true;
     writer.imported = true;
     writer.session = Some(row.id);
+    let apart = plugin.sessions_apart() || matches!(account.source, AccountSource::App(_));
+    writer.session_account = apart.then(|| account.id());
     writer.surface = Surface::Terminal;
     let task_id = task.id;
     let added = engine.update(|state| {
@@ -337,21 +394,17 @@ pub fn session_preview(
     kind: &AgentKind,
     id: &str,
 ) -> Result<Vec<(bool, String)>> {
-    let (plugin, home, remove) = usable_reader(engine, folder, kind, None)?;
-    turns(&plugin, folder, &home, remove, id)
+    Ok(said(find_session(&usable_readers(engine, folder, kind)?, folder, id)?.1))
 }
 
-fn turns(plugin: &Plugin, folder: &Path, home: &Home, remove: Vec<String>, id: &str) -> Result<Vec<(bool, String)>> {
-    let row = plugin.history(folder, home, remove, Some(id))?.pop().ok_or(UserError::SessionUnavailable)?;
-    Ok(row
-        .messages
-        .into_iter()
-        .filter_map(|entry| match entry {
-            Entry::User(text) => Some((true, text)),
-            Entry::Agent(text) => Some((false, text)),
-            Entry::Tool { .. } => None,
-        })
-        .collect())
+/// What `row` has of the conversation, as (said by the user, text).
+fn said(row: HistoricalSession) -> Vec<(bool, String)> {
+    let messages = row.messages.into_iter().filter_map(|entry| match entry {
+        Entry::User(text) => Some((true, text)),
+        Entry::Agent(text) => Some((false, text)),
+        Entry::Tool { .. } => None,
+    });
+    messages.collect()
 }
 
 /// The latest turns of an agent's current session, as [`session_preview`], when the task's own record lacks what was
@@ -365,7 +418,8 @@ pub fn unrecorded_turns(engine: &Mutex<Engine>, key: AgentKey) -> Result<Option<
         let Some(session) = session.filter(|_| plugin.keeps_conversation()) else { return Ok(None) };
         (plugin, engine.home_of(key), engine.agents().env_remove(), task.folder().to_path_buf(), session)
     };
-    turns(&plugin, &folder, &home, remove, &session).map(Some)
+    let row = plugin.history(&folder, &home, remove, Some(&session))?.pop().ok_or(UserError::SessionUnavailable)?;
+    Ok(Some(said(row)))
 }
 
 /// Whether the agent still has to download what it needs on its first start (`[first_start]`): why its terminal may
@@ -381,15 +435,20 @@ pub fn first_start_pending(engine: &Mutex<Engine>, key: AgentKey) -> Result<bool
 
 /// A command line that resumes session `id` in `folder`, for the user's own terminal.
 pub fn resume_command(engine: &Mutex<Engine>, folder: &Path, kind: &AgentKind, id: &str) -> Result<String> {
-    let (plugin, _, _) = usable_reader(engine, folder, kind, None)?;
+    let mut readers = usable_readers(engine, folder, kind)?;
+    // Not found, the agent says so itself.
+    let at = if readers.len() > 1 { find_session(&readers, folder, id).map_or(0, |(at, _)| at) } else { 0 };
+    let Reader { plugin, account, set, .. } = readers.swap_remove(at);
     let argv = plugin.resume_command(id).ok_or(UserError::SessionUnavailable)?;
-    Ok(command_line(&folder.display().to_string(), &argv, cfg!(windows)))
+    // The account and the place it was found in: another may not have it.
+    let command = plugin.run_as(&account, &plugin.data_vars(&set)).command(argv.into());
+    Ok(command_line(&folder.display().to_string(), &command.env, &command.argv, cfg!(windows)))
 }
 
-/// `argv` run in `folder`, as a line to paste into a terminal: PowerShell's on Windows (the shell its terminals
-/// open by default; Windows PowerShell 5.1 has no `&&`), a POSIX shell's elsewhere. The agent is not started when
-/// the folder can't be entered.
-fn command_line(folder: &str, argv: &[String], powershell: bool) -> String {
+/// `argv` run in `folder` with the variables `env`, as a line to paste into a terminal: PowerShell's on Windows (the
+/// shell its terminals open by default; Windows PowerShell 5.1 has no `&&`), a POSIX shell's elsewhere. The agent is not
+/// started when the folder can't be entered.
+fn command_line(folder: &str, env: &[(String, String)], argv: &[String], powershell: bool) -> String {
     let quote = |arg: &str| {
         let plain = if powershell { "-_./=:\\" } else { "-_./=:@%+," };
         if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || plain.contains(c)) {
@@ -403,9 +462,27 @@ fn command_line(folder: &str, argv: &[String], powershell: bool) -> String {
     let command: Vec<String> = argv.iter().map(|a| quote(a)).collect();
     if powershell {
         // A failing `cd` with `Stop` ends the whole pasted line; `&` runs a command whose name may be quoted.
-        format!("cd -LiteralPath {} -ErrorAction Stop; & {}", quote(folder), command.join(" "))
+        let cd = format!("cd -LiteralPath {} -ErrorAction Stop", quote(folder));
+        let run = format!("& {}", command.join(" "));
+        if env.is_empty() {
+            return format!("{cd}; {run}");
+        }
+        // A script block scopes the saved values, but environment variables are process-wide. Restore absent
+        // variables as well, including after a failing command or Ctrl+C.
+        let mut save = String::new();
+        let mut set = String::new();
+        let mut restore = String::new();
+        for (i, (k, v)) in env.iter().enumerate() {
+            save.push_str(&format!("$old{i}=$env:{k}; "));
+            set.push_str(&format!("$env:{k}='{}'; ", v.replace('\'', "''")));
+            restore.push_str(&format!("$env:{k}=$old{i}; "));
+        }
+        format!("{cd}; & {{ {save}try {{ {set}{run} }} finally {{ {restore}}} }}")
     } else {
-        format!("cd {} && {}", quote(folder), command.join(" "))
+        // `env` works the same in bash, zsh and fish.
+        let sets: String = env.iter().map(|(k, v)| format!("{k}={} ", quote(v))).collect();
+        let sets = if env.is_empty() { sets } else { format!("env {sets}") };
+        format!("cd {} && {sets}{}", quote(folder), command.join(" "))
     }
 }
 
@@ -419,18 +496,56 @@ mod command_line_tests {
 
     #[test]
     fn a_posix_shell_line_enters_the_folder_first() {
-        let line = command_line("/work/it's here", &argv(&["claude", "--resume", "s-1"]), false);
+        let line = command_line("/work/it's here", &[], &argv(&["claude", "--resume", "s-1"]), false);
         assert_eq!(line, r"cd '/work/it'\''s here' && claude --resume s-1");
     }
 
     #[test]
+    fn the_account_a_session_is_in_goes_with_the_line() {
+        let env = [("X_HOME".to_string(), "/my accounts/2".to_string())];
+        let args = argv(&["x", "--resume", "s-1"]);
+        assert_eq!(command_line("/w", &env, &args, false), "cd /w && env X_HOME='/my accounts/2' x --resume s-1");
+        assert_eq!(
+            command_line("/w", &env, &args, true),
+            "cd -LiteralPath /w -ErrorAction Stop; & { $old0=$env:X_HOME; try { $env:X_HOME='/my accounts/2'; & x --resume s-1 } finally { $env:X_HOME=$old0; } }"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_restores_both_set_and_unset_variables_after_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = [("XDG_DATA_HOME".into(), "other's data".into()), ("OPENCODE_DB".into(), "other.db".into())];
+        let line = command_line(&dir.path().display().to_string(), &env, &argv(&["Test-Account"]), true);
+        let script = format!(
+            r#"
+            function Test-Account {{
+                if ($env:XDG_DATA_HOME -ne "other's data" -or $env:OPENCODE_DB -ne 'other.db') {{ exit 1 }}
+                throw 'interrupted'
+            }}
+            try {{ {line} }} catch {{ if ($_.Exception.Message -ne 'interrupted') {{ exit 2 }} }}
+            if ($env:XDG_DATA_HOME -ne 'original' -or (Test-Path Env:OPENCODE_DB)) {{ exit 3 }}
+            exit 0
+        "#
+        );
+        let status = duolo_core::process::command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("XDG_DATA_HOME", "original")
+            .env_remove("OPENCODE_DB")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
     fn a_powershell_line_works_without_and_and() {
-        let line = command_line(r"C:\Users\o'neil\shop", &argv(&[r"C:\bin\goose.exe", "session", "--resume"]), true);
+        let line =
+            command_line(r"C:\Users\o'neil\shop", &[], &argv(&[r"C:\bin\goose.exe", "session", "--resume"]), true);
         assert_eq!(
             line,
             r"cd -LiteralPath 'C:\Users\o''neil\shop' -ErrorAction Stop; & C:\bin\goose.exe session --resume"
         );
-        let spaced = command_line(r"D:\my work", &argv(&["codex", "-c", "a b"]), true);
+        let spaced = command_line(r"D:\my work", &[], &argv(&["codex", "-c", "a b"]), true);
         assert_eq!(spaced, r"cd -LiteralPath 'D:\my work' -ErrorAction Stop; & codex -c 'a b'");
     }
 }
@@ -500,6 +615,255 @@ mod tests {
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("package-lock.json"), r#"{"packages":{"node_modules/@opencode-ai/plugin":{}}}"#).unwrap();
         assert!(!first_start_pending(&engine, opencode).unwrap());
+    }
+
+    #[test]
+    fn review_imported_pi() {
+        let (dir, engine, project) = engine_with_repo();
+        let root = engine.state().project(&project).unwrap().root.clone();
+        let paths = engine.paths().clone();
+        drop(engine);
+        fs::write(
+            paths.root().join("config.toml"),
+            "[agents.pi]\ncommand = \"sh\"\nargs = [\"-c\", \"cat\", \"agent\"]\n",
+        )
+        .unwrap();
+        let other = paths.root().join("accounts/pi/2");
+        let folder = root.display().to_string();
+        let name = format!("--{}--", folder.trim_start_matches(['/', '\\']).replace(['/', '\\', ':'], "-"));
+        let records = other.join("sessions").join(name);
+        fs::create_dir_all(&records).unwrap();
+        let head = serde_json::json!({"type":"session","id":"billing","cwd":root});
+        let msg = serde_json::json!({"type":"message","message":{"role":"user","content":"Billing"}});
+        fs::write(records.join("1700_billing.jsonl"), format!("{head}\n{msg}\n")).unwrap();
+        let open = || {
+            let mut engine = Engine::open(paths.clone()).unwrap();
+            engine.live.home = Home::With(vec![("PI_CODING_AGENT_DIR".into(), dir.path().join("empty").into())]);
+            engine
+        };
+        let pi = AgentKind("pi".into());
+        let mut engine = open();
+        engine.choose_account(&pi, &other.display().to_string()).unwrap();
+        let id = import_session(&Mutex::new(engine), Some(&project), &root, &pi, "billing").unwrap();
+        let mut engine = open();
+        let key = engine.writer_key(id).unwrap();
+        engine.start_agent(key).unwrap();
+        assert_eq!(engine.started_account(key), Some(other.display().to_string()));
+        engine.stop_agent(key);
+    }
+
+    #[test]
+    fn upgrade_v1_v2() {
+        // Every way of starting the agent, the command line's too, which has the engine to itself.
+        for shared_engine in [true, false] {
+            upgrade_with_legacy_session(false, shared_engine);
+            upgrade_with_legacy_session(true, shared_engine);
+        }
+    }
+
+    /// A session from before accounts were noted is in the default one: resumed there, left behind in another.
+    fn upgrade_with_legacy_session(another_account: bool, shared_engine: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, project) = engine_with_repo();
+        let paths = engine.paths().clone();
+        drop(engine);
+        let program = dir.path().join("opencode");
+        fs::write(&program, "#!/bin/sh\necho \"$*\" > args; cat\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let command = program.display().to_string();
+        fs::write(paths.root().join("config.toml"), format!("[agents.opencode]\ncommand = {command:?}\n")).unwrap();
+        let kind = AgentKind("opencode".into());
+        let other = paths.root().join("accounts/opencode/2");
+        fs::create_dir_all(&other).unwrap();
+        let open = |version: &str| {
+            duolo_core::process::remember(&command, &["--version".into()], version);
+            let mut engine = Engine::open(paths.clone()).unwrap();
+            engine.live.home = Home::With(vec![("HOME".into(), dir.path().join("user-home").into())]);
+            engine
+        };
+        let mut engine = open("1.19.6");
+        let opts = TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        engine.set_session(key, "ses_old".into());
+        engine.stop_agent(key);
+        assert!(engine.state().task(task).unwrap().agents[0].session_account.is_none());
+        drop(engine);
+        let mut engine = open("2.0.0");
+        if another_account {
+            engine.choose_account(&kind, &other.display().to_string()).unwrap();
+        }
+        if shared_engine {
+            let shared = Mutex::new(engine);
+            let before = crate::held::slow_calls();
+            super::super::start_agent(&shared, key).unwrap();
+            assert_eq!(crate::held::slow_calls(), before);
+            engine = shared.into_inner().unwrap();
+        } else {
+            engine.start_agent(key).unwrap();
+        }
+        let agent = &engine.state().task(task).unwrap().agents[0];
+        if another_account {
+            assert_ne!(agent.session.as_deref(), Some("ses_old"));
+            assert!(agent.prompt.as_deref().unwrap().contains("new session"));
+        } else {
+            assert_eq!(agent.session.as_deref(), Some("ses_old"));
+            assert_eq!(agent.session_account.as_deref(), Some(""));
+        }
+        engine.stop_agent(key);
+    }
+
+    /// Found where the user's own variable says, so resumed there too; their key is not in the line.
+    #[test]
+    fn a_copied_command_line_resumes_where_the_user_keeps_the_sessions() {
+        let (dir, engine, _) = engine_with_repo();
+        let paths = engine.paths().clone();
+        drop(engine);
+        let program = dir.path().join("opencode");
+        std::os::unix::fs::symlink("/bin/cat", &program).unwrap();
+        let command = program.display().to_string();
+        fs::write(paths.root().join("config.toml"), format!("[agents.opencode]\ncommand = {command:?}\n")).unwrap();
+        duolo_core::process::remember(&command, &["--version".into()], "1.19.6");
+        let kind = AgentKind("opencode".into());
+        let other = paths.root().join("accounts/opencode/2");
+        fs::create_dir_all(&other).unwrap();
+        duolo_core::Settings::update(&paths.settings_file(), |settings| {
+            let set = [("OPENCODE_DB", "/data/oc.db"), ("OPENAI_API_KEY", "sk-secret")];
+            settings.agent_env.insert(kind.0.clone(), set.map(|(k, v)| (k.into(), v.into())).into());
+        })
+        .unwrap();
+        let mut engine = Engine::open(paths).unwrap();
+        engine.live.home = Home::With(vec![("HOME".into(), dir.path().join("user-home").into())]);
+        engine.choose_account(&kind, &other.display().to_string()).unwrap();
+        let line = resume_command(&Mutex::new(engine), dir.path(), &kind, "ses_1").unwrap();
+        assert!(line.contains("OPENCODE_DB=/data/oc.db") && line.matches("OPENCODE_DB").count() == 1, "{line}");
+        assert!(line.contains(&other.display().to_string()) && !line.contains("sk-secret"), "{line}");
+    }
+
+    /// Updated while Duolo runs: the account the agent last ran as had its conversations with the default one's.
+    #[test]
+    fn an_update_under_a_running_duolo_leaves_the_shared_session_behind() {
+        let (dir, engine, project) = engine_with_repo();
+        let paths = engine.paths().clone();
+        drop(engine);
+        let command = "cat".to_string();
+        fs::write(paths.root().join("config.toml"), format!("[agents.opencode]\ncommand = {command:?}\n")).unwrap();
+        let kind = AgentKind("opencode".into());
+        let other = paths.root().join("accounts/opencode/2");
+        fs::create_dir_all(&other).unwrap();
+        let version = |version: &str| duolo_core::process::remember(&command, &["--version".into()], version);
+        version("1.19.6");
+        let mut engine = Engine::open(paths).unwrap();
+        engine.live.home = Home::With(vec![("HOME".into(), dir.path().join("user-home").into())]);
+        engine.choose_account(&kind, &other.display().to_string()).unwrap();
+        let opts = TaskOptions { writer: Some(kind), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        engine.set_session(key, "ses_old".into());
+        engine.stop_agent(key);
+        assert!(!engine.leaves_session(key), "1.x: the same database");
+        version("2.0.0");
+        assert!(engine.leaves_session(key), "in a database of its own now");
+    }
+
+    /// A task from before Duolo noted the account of a session: the record says which one it is in, whichever is chosen
+    /// by now. Looked for without the engine's lock.
+    #[test]
+    fn a_session_of_an_account_not_noted_is_found_by_its_record() {
+        let (dir, engine, project) = engine_with_repo();
+        let paths = engine.paths().clone();
+        drop(engine);
+        let plugin = paths.agents().join("toy");
+        fs::create_dir_all(&plugin).unwrap();
+        let manifest = "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = 'cat'\n[account]\nhome_env = 'TOY_HOME'\n\
+                        home = '~/.toy'\nown_sessions_since = '0.0.0'\n[transcript]\nformat = 'codex'\nhome = '.toy'\n\
+                        home_env = 'TOY_HOME'\n";
+        fs::write(plugin.join("agent.toml"), manifest).unwrap();
+        let kind = AgentKind("toy".into());
+        let mut engine = Engine::open(paths).unwrap();
+        engine.live.home = Home::With(vec![("HOME".into(), dir.path().join("user-home").into())]);
+        let other = engine.new_account_dir(&kind).unwrap();
+        let opts = TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine
+            .update(|state| {
+                let agent = state.task_mut(task).and_then(|t| t.agent_mut(key.agent)).unwrap();
+                (agent.launched, agent.session) = (true, Some("ses-old".into()));
+                Ok(())
+            })
+            .unwrap();
+        let cwd = engine.state().task(task).unwrap().folder().to_path_buf();
+        let engine = Mutex::new(engine);
+        let noted = || lock(&engine).state().task(task).unwrap().agents[0].session_account.clone();
+        let look = || {
+            let before = crate::held::slow_calls();
+            crate::ops::find_to_restart(&engine, key);
+            assert_eq!(crate::held::slow_calls(), before, "looked for under the engine's lock");
+        };
+        look();
+        assert_eq!(noted(), None, "no record anywhere: nothing is made up");
+
+        let day = other.join("sessions/2020/01/01");
+        fs::create_dir_all(&day).unwrap();
+        let meta =
+            serde_json::json!({"type": "session_meta", "payload": {"id": "ses-old", "cwd": cwd, "source": "cli"}});
+        fs::write(day.join("rollout-2020-ses-old.jsonl"), format!("{meta}\n")).unwrap();
+        look();
+        assert_eq!(noted(), Some(other.display().to_string()));
+        assert!(lock(&engine).leaves_session(key), "the default account can't open it");
+        lock(&engine).choose_account(&kind, &other.display().to_string()).unwrap();
+        assert!(!lock(&engine).leaves_session(key));
+        // One it went on in since is not touched.
+        lock(&engine).place_session(key, "ses-old", "").unwrap();
+        assert_eq!(noted(), Some(other.display().to_string()));
+    }
+
+    /// The session is in the account it was read as: with another chosen since, it isn't resumed there.
+    #[test]
+    fn an_imported_session_belongs_to_the_account_it_was_read_as_even_after_a_start_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, project) = engine_with_repo();
+        let root = engine.state().project(&project).unwrap().root.clone();
+        let paths = engine.paths().clone();
+        drop(engine);
+        let opencode = dir.path().join("opencode");
+        let list = serde_json::json!([{"id": "ses_old", "directory": root, "title": "Fix tax", "created": 1000}]);
+        let script = format!("#!/bin/sh\ncase \"$*\" in *list*) echo '{list}';; *) echo \"args:$*\"; cat;; esac\n");
+        fs::write(&opencode, script).unwrap();
+        fs::set_permissions(&opencode, fs::Permissions::from_mode(0o755)).unwrap();
+        let command = opencode.display().to_string();
+        fs::write(dir.path().join("home/config.toml"), format!("[agents.opencode]\ncommand = {command:?}\n")).unwrap();
+        duolo_core::process::remember(&command, &["--version".to_string()], "2.0.0");
+        let mut engine = Engine::open(paths).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let kind = AgentKind("opencode".into());
+        let second = dir.path().join("home/accounts/opencode/1");
+        fs::create_dir_all(&second).unwrap();
+        engine.choose_account(&kind, &second.display().to_string()).unwrap();
+        let engine = Mutex::new(engine);
+        let id = import_session(&engine, Some(&project), &root, &kind, "ses_old").unwrap();
+        let mut engine = lock(&engine);
+        let agent = |engine: &Engine| engine.state().task(id).unwrap().agents[0].clone();
+        assert_eq!(agent(&engine).session_account, Some(second.display().to_string()));
+        let key = engine.writer_key(id).unwrap();
+        assert!(!engine.leaves_session(key));
+        engine.choose_account(&kind, "").unwrap();
+        assert!(engine.leaves_session(key));
+        // A failed start in the new account must leave the imported session intact, including after reopening.
+        fs::rename(&opencode, dir.path().join("offline")).unwrap();
+        assert!(engine.start_agent(key).is_err());
+        let old = agent(&engine);
+        assert_eq!((old.session.as_deref(), old.imported, old.launched), (Some("ses_old"), true, true));
+        assert_eq!(old.session_account, Some(second.display().to_string()));
+        fs::rename(dir.path().join("offline"), &opencode).unwrap();
+        engine.start_agent(key).unwrap();
+        let now = agent(&engine);
+        assert!(!now.imported && now.session.as_deref() != Some("ses_old"), "a new session: {now:?}");
+        assert_eq!(now.session_account.as_deref(), Some(""));
+        engine.stop_agent(key);
     }
 
     #[test]
@@ -1066,7 +1430,7 @@ session_id_args = []
         let meta = serde_json::json!({"type":"session_meta","payload":{"id":"v1","cwd":root,"source":"cli"}});
         fs::write(day.join("rollout-2020-v1.jsonl"), format!("{meta}\n")).unwrap();
 
-        let checks = crate::check_environment(engine.config(), engine.agents());
+        let checks = crate::check_environment(engine.config(), engine.agents(), &engine.chosen_accounts().read());
         assert!(!checks.iter().find(|c| c.agent == "codex").unwrap().ok);
 
         let engine = Mutex::new(engine);

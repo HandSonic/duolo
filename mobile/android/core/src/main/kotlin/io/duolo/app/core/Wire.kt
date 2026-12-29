@@ -578,6 +578,12 @@ data class AccountOverview(
     val id: String,
     /** `default`, `duolo`, or the other app's name. */
     val source: String = "",
+    /** The name the user gave it on the computer, shown instead of the email; empty for none. */
+    val name: String = "",
+    /** Its number when neither is known ("Account 2"); null from an older computer: its place in the list then. */
+    val number: Int? = null,
+    /** The user left it out of switching automatically. */
+    val paused: Boolean = false,
     val email: String = "",
     val signedIn: Boolean? = null,
     val chosen: Boolean = false,

@@ -10,15 +10,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Result;
-use duolo_agent::{Account, AccountSource, HistoricalSession, Home, Plugin};
+use duolo_agent::{Account, AccountSource, HistoricalSession, Plugin};
 use duolo_core::{
     paths::{is_within, same_folder},
     AgentKind, ProjectId, TaskId, UserError,
 };
 
 use super::belongs::{self, both, check_not_broad, Projects};
-use super::history::{import_session_as, own_folders, reader_as, user_projects};
-use super::{history_agents, lock, Engine, HISTORY_LIMIT};
+use super::history::{everywhere, own_folders, readers, user_projects};
+use super::{history_agents, import_session, lock, Engine, HISTORY_LIMIT};
 use crate::orca::{self, OrcaData, OrcaProject};
 
 /// What can be moved over ([`orca_scan`]).
@@ -188,7 +188,7 @@ pub fn orca_scan(engine: &Mutex<Engine>) -> Result<OrcaScan> {
             sessions: Vec::new(),
         });
     }
-    let (sessions, failed) = last_sessions(engine, &places, &own, &used);
+    let (sessions, failed) = last_sessions(engine, &places, &own);
     scan.failed = failed;
     for (place, session) in sessions {
         scan.projects[places[place].project].sessions.push(session);
@@ -202,13 +202,12 @@ pub fn orca_scan(engine: &Mutex<Engine>) -> Result<OrcaScan> {
 }
 
 /// The last session the user said something in and whose folder is still there (or it can't be resumed), of any agent,
-/// in each of `places` (by its number), and the names of the agents that could not be read. Like a listing, it looks at each agent's newest [`HISTORY_LIMIT`]. Read with the
-/// accounts Orca uses (`accounts`): each may keep sessions of its own.
+/// in each of `places` (by its number), and the names of the agents that could not be read. Like a listing, it looks at
+/// each agent's newest [`HISTORY_LIMIT`], in every account: Orca may have used another one before.
 fn last_sessions(
     engine: &Mutex<Engine>,
     places: &[Place],
     own: &[PathBuf],
-    accounts: &[(AgentKind, Account)],
 ) -> (Vec<(usize, OrcaScanSession)>, Vec<String>) {
     if places.is_empty() {
         return (Vec::new(), Vec::new());
@@ -222,14 +221,7 @@ fn last_sessions(
     let keep = |folder: &Path| place_of(folder).is_some() && !own.iter().any(|o| is_within(folder, o));
     let folders = || places.iter().map(|place| place.paths[0].clone()).collect();
     let agents = history_agents(engine);
-    let read = |kind: &AgentKind| {
-        let (plugin, home, remove): (Plugin, Home, Vec<String>) = {
-            let engine = lock(engine);
-            let next = accounts.iter().find(|(of, _)| of == kind).map(|(_, account)| account.clone());
-            reader_as(&engine, kind, &next.unwrap_or_else(|| engine.chosen_account(kind)))?
-        };
-        plugin.history_everywhere(&folders, &keep, HISTORY_LIMIT, &home, remove)
-    };
+    let read = |kind: &AgentKind| everywhere(readers(engine, kind)?, &folders, &keep, HISTORY_LIMIT);
     let found: Vec<_> = std::thread::scope(|scope| {
         let reads: Vec<_> = agents
             .iter()
@@ -319,7 +311,7 @@ fn choose_accounts(engine: &Mutex<Engine>, used: &[(AgentKind, Account)]) {
 }
 
 /// Adds the projects at `projects` (as [`orca_scan`] names them) with their settings, resumes `sessions` in tasks of
-/// their own, each with the account Orca uses. What fails is reported and the rest goes on.
+/// their own, each with the account it is in. What fails is reported and the rest goes on.
 pub fn orca_import(engine: &Mutex<Engine>, projects: &[PathBuf], sessions: &[OrcaPick]) -> Result<OrcaImported> {
     let data = orca::read(&data_dir(engine))?.unwrap_or_default();
     let mut done = OrcaImported::default();
@@ -332,12 +324,10 @@ pub fn orca_import(engine: &Mutex<Engine>, projects: &[PathBuf], sessions: &[Orc
         }
     }
     // Before the sessions: afterwards their agents have tasks here.
-    let used = accounts_used(engine, &data);
-    choose_accounts(engine, &used);
+    choose_accounts(engine, &accounts_used(engine, &data));
     // The newest last, so that it is on top.
     for pick in sessions.iter().rev() {
-        let account = used.iter().find(|(kind, _)| kind == &pick.kind).map(|(_, account)| account);
-        match import_session_as(engine, None, &pick.folder, &pick.kind, &pick.session, account) {
+        match import_session(engine, None, &pick.folder, &pick.kind, &pick.session) {
             Ok(task) => done.tasks.push(task),
             Err(err) => done.failed.push((pick.folder.clone(), err)),
         }
@@ -376,10 +366,9 @@ fn add_project(engine: &Mutex<Engine>, found: &OrcaProject) -> Result<ProjectId>
 mod tests {
     use std::fs;
 
+    use duolo_agent::Home;
     use duolo_core::Paths;
     use serde_json::json;
-
-    use crate::ops::import_session;
 
     use super::*;
 
@@ -625,42 +614,69 @@ mod tests {
         assert_eq!(named.len(), 2, "{named:?}");
     }
 
+    /// Orca's Codex accounts each have conversations of their own: the last one of a checkout may be in any of them, or
+    /// in the default account's.
     #[test]
-    fn reads_the_conversations_of_the_account_it_goes_on_with() {
+    fn a_conversation_goes_on_with_the_account_it_is_in() {
         let desk = Desk::new();
-        let shop = desk.repo("shop");
-        desk.session("default", &shop, 200, Some("Said with the default account"));
-        // An account with sessions of its own, as Orca's Codex accounts have.
-        let codex = AgentKind("codex".into());
-        let home = lock(&desk.engine).own_accounts(&codex).join("orcas");
-        fs::create_dir_all(&home).unwrap();
-        desk.session("orcas", &shop, 100, Some("Said with Orca's account"));
-        let day = home.join("sessions/2021/02/03");
-        fs::create_dir_all(&day).unwrap();
-        let name = "rollout-2021-orcas.jsonl";
-        fs::rename(desk.at(".codex/sessions/2021/02/03").join(name), day.join(name)).unwrap();
-
-        // A test's home has one account only: the user's, with Codex' folder set.
-        let default = desk.at(".codex").display().to_string();
-        lock(&desk.engine).live.home = Home::User.with_vars([("CODEX_HOME".to_string(), default)]);
-        let listed = |account: &Account| {
-            let (plugin, home, remove) = reader_as(&lock(&desk.engine), &codex, account).unwrap();
-            let keep = |folder: &Path| same_folder(folder, &shop);
-            let (found, _) = plugin.history_everywhere(&Vec::new, &keep, HISTORY_LIMIT, &home, remove).unwrap();
-            found.into_iter().map(|(_, session)| session.id).collect::<Vec<_>>()
+        let (shop, docs, api) = (desk.repo("shop"), desk.repo("docs"), desk.repo("api"));
+        // Codex with Orca's folder, and its own, in the test's.
+        let manifest = include_str!("../../../duolo-agent/agents/codex/agent.toml");
+        let orca_data = desk.at("orca").display().to_string();
+        let manifest = ["~/Library/Application Support/orca", "~/.config/orca"]
+            .iter()
+            .fold(manifest.to_string(), |text, dir| text.replace(dir, &orca_data));
+        let agent = desk.at("home/agents/codex");
+        fs::create_dir_all(&agent).unwrap();
+        fs::write(agent.join("agent.toml"), manifest).unwrap();
+        let into = |account: &str, id: &str| {
+            let day = desk.at("orca/codex-accounts").join(account).join("home/sessions/2021/02/03");
+            fs::create_dir_all(&day).unwrap();
+            let name = format!("rollout-2021-{id}.jsonl");
+            fs::rename(desk.at(".codex/sessions/2021/02/03").join(&name), day.join(&name)).unwrap();
         };
-        assert_eq!(listed(&Account::default_account()), ["default"]);
-        let account = Account { dir: Some(home), source: AccountSource::App(orca::NAME.into()) };
-        assert_eq!(listed(&account), ["orcas"]);
+        desk.session("before-orca", &shop, 200, Some("Said in Codex itself"));
+        desk.session("then-a", &docs, 300, Some("Said with the account used before"));
+        desk.session("then-b", &docs, 250, Some("Older, with the one in use"));
+        desk.session("now-b", &api, 100, Some("Said with the one in use"));
+        into("a", "then-a");
+        into("b", "then-b");
+        into("b", "now-b");
+        let settings = json!({"agent_env": {"codex": {"CODEX_HOME": desk.at(".codex")}}});
+        fs::write(desk.at("home/settings.json"), settings.to_string()).unwrap();
+        // Only the user's own home has other apps' accounts: this test asks about Codex alone, whose folders are its own.
+        let mut engine = Engine::open(Paths::at(desk.at("home"))).unwrap();
+        engine.live.home = Home::User;
+        *lock(&desk.engine) = engine;
+        let codex = AgentKind("codex".into());
+        let account = |name: &str| desk.at("orca/codex-accounts").join(name).join("home").display().to_string();
+        let known: Vec<_> = readers(&desk.engine, &codex).unwrap();
+        assert_eq!(known.len(), 3, "the default one and Orca's two");
 
-        // An agent new to Duolo starts with Orca's account; one with tasks here goes on with the account they have.
+        let (found, _) = everywhere(known, &Vec::new, &|_| true, HISTORY_LIMIT).unwrap();
+        let ids: Vec<_> = found.iter().map(|(_, session)| session.id.as_str()).collect();
+        assert_eq!(ids, ["then-a", "then-b", "before-orca", "now-b"], "newest first, whichever account");
+
+        // New to Duolo, Codex starts with the account Orca uses; once it has tasks here, it stays as it is.
+        let b = lock(&desk.engine).account_at(&codex, &account("b")).unwrap();
         assert!(starts_with_orcas(&lock(&desk.engine), &codex));
-        let mine = import_session(&desk.engine, None, &shop, &codex, "default").unwrap();
+        choose_accounts(&desk.engine, &[(codex.clone(), b)]);
+        let import = |folder: &Path, id: &str| import_session(&desk.engine, None, folder, &codex, id).unwrap();
+        let tasks = [import(&shop, "before-orca"), import(&docs, "then-a"), import(&api, "now-b")];
         assert!(!starts_with_orcas(&lock(&desk.engine), &codex));
-        choose_accounts(&desk.engine, &[(codex.clone(), account.clone())]);
-        let moved = import_session_as(&desk.engine, None, &shop, &codex, "orcas", Some(&account)).unwrap();
         let engine = lock(&desk.engine);
-        let next = |task| engine.next_writer_account(task).unwrap();
-        assert_eq!((next(mine), next(moved)), (String::new(), account.id()));
+        let next = tasks.map(|task| engine.next_writer_account(task).unwrap());
+        assert_eq!(next, [String::new(), account("a"), account("b")]);
+        // Only where new tasks use another one is it the task's own: that one is waited for when it runs out.
+        let own = tasks.map(|task| engine.state().task(task).unwrap().account.is_some());
+        assert_eq!(own, [true, true, false]);
+        // Switched all the same, it can't open the conversation: a new one, told what was done.
+        let key = engine.writer_key(tasks[2]).unwrap();
+        assert!(engine.leaves_for(key, &Account::default_account()));
+        assert!(!engine.leaves_for(key, &engine.account_at(&codex, &account("b")).unwrap()));
+        drop(engine);
+        // The earlier ones are where the dialog says: in the history.
+        let listed = crate::ops::session_history(&desk.engine, None, &codex, false).unwrap();
+        assert!(listed.rows.iter().any(|row| row.session.id == "then-b"));
     }
 }

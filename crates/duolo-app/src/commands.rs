@@ -50,14 +50,14 @@ pub fn startup_notices(state: State<'_, AppState>) -> Vec<crate::Error> {
 /// 检查 git、Agent CLI 和语音。会运行几个 `--version`，放到后台线程执行。
 #[tauri::command]
 pub async fn environment(state: State<'_, AppState>) -> Res<Vec<CheckView>> {
-    let (config, agents) = {
+    let (config, agents, accounts) = {
         let engine = state.engine();
-        (engine.config().clone(), engine.available_agents())
+        (engine.config().clone(), engine.available_agents(), engine.chosen_accounts())
     };
     let checks = tauri::async_runtime::spawn_blocking(move || {
         // Finds what was installed since (the registry's PATH on Windows; quick).
         duolo_host::agent_path::refresh_quick();
-        check_environment(&config, &agents)
+        check_environment(&config, &agents, &accounts.read())
     })
     .await
     .or_internal()?;
@@ -2309,10 +2309,58 @@ pub fn choose_account(state: State<'_, AppState>, agent: String, id: String) -> 
     Ok(host::choose_account(&state.host, agent, id)?)
 }
 
-/// 删掉在 Duolo 里添加的账号。
+/// Names an account; an empty name goes back to who is signed in.
 #[tauri::command]
-pub fn remove_account(state: State<'_, AppState>, agent: String, id: String) -> Res<()> {
-    Ok(host::remove_account(&state.host, agent, id)?)
+pub fn rename_account(state: State<'_, AppState>, agent: String, id: String, name: String) -> Res<()> {
+    Ok(host::rename_account(&state.host, agent, id, name)?)
+}
+
+/// Leaves an account out when switching automatically, or no longer.
+#[tauri::command]
+pub fn pause_account(state: State<'_, AppState>, agent: String, id: String, paused: bool) -> Res<()> {
+    Ok(host::pause_account(&state.host, agent, id, paused)?)
+}
+
+/// Puts an agent's accounts in this order, which is also the one they are switched in.
+#[tauri::command]
+pub fn order_accounts(state: State<'_, AppState>, agent: String, ids: Vec<String>) -> Res<()> {
+    Ok(host::order_accounts(&state.host, agent, ids)?)
+}
+
+/// Removes an account: one added in Duolo is deleted, another sign-in only taken off the list. Moves its folder, and
+/// the credential store may ask the user first.
+#[tauri::command]
+pub async fn remove_account(app: AppHandle, agent: String, id: String) -> Res<()> {
+    blocking(app, move |state| host::remove_account(&state.host, agent, id)).await
+}
+
+/// Saves values for reading an account's usage in the system's credential store, which may ask the user first.
+#[tauri::command]
+pub async fn set_usage_keys(
+    app: AppHandle,
+    agent: String,
+    id: String,
+    keys: std::collections::BTreeMap<String, Option<String>>,
+) -> Res<()> {
+    blocking(app, move |state| host::set_usage_keys(&state.host, agent, id, keys)).await
+}
+
+/// How many of an agent's accounts were taken off the list and can be brought back.
+#[tauri::command]
+pub fn removed_accounts(state: State<'_, AppState>, agent: String) -> Res<usize> {
+    Ok(host::removed_accounts(&state.host, agent)?)
+}
+
+/// Lists the accounts taken off the list again.
+#[tauri::command]
+pub fn restore_accounts(state: State<'_, AppState>, agent: String) -> Res<()> {
+    Ok(host::restore_accounts(&state.host, agent)?)
+}
+
+/// A usage-limit reset may have been used in the agent itself: reads the account's usage, so what waits for it goes on.
+#[tauri::command]
+pub async fn limit_reset_used(app: AppHandle, agent: String, id: String) -> Res<bool> {
+    blocking(app, move |state| host::limit_reset_used(&state.host, agent, id)).await
 }
 
 /// The models an agent offers with an account (the new-task panel's model menu); listing them again takes seconds.

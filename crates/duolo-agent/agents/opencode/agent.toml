@@ -13,10 +13,36 @@ update_args = ["upgrade"]
 # 查最新版本用（设置的"关于"）；不管用什么方式装的，版本号都和 npm 上的一致。
 npm = "opencode-ai"
 
-# 登录是选一家模型服务、填它的账号或密钥；没有查登录状态的命令，装好后直接接着登录。
+# Signing in is picking a model provider and giving its account or key. No command says whether it is signed in: the
+# file does, up to 2.0, which keeps the sign-in in its database.
 [account]
 login_args = ["auth", "login"]
 usage = "opencode"
+# Only OpenCode Go's usage is read, with the key in its sign-in; saved instead: a Go API key, or the console's cookie,
+# which also gives the prepaid balance.
+usage_keys = [
+  { env = "OPENCODE_API_KEY", kind = "api_key" },
+  { env = "OPENCODE_COOKIE", kind = "cookie" },
+  { env = "OPENCODE_WORKSPACE", kind = "workspace" },
+]
+login_file = { file = "opencode/auth.json", until = "2.0.0" }
+# Several accounts: a data folder each, as Orca does. The sign-in is in it; the conversations are in a database that
+# OPENCODE_DB points back at the default one's (checked on 1.19.6: `session list` is the same, `auth list` its own).
+# From 2.0 the database holds the sign-in too, so each account has its own, and its own state folder, where the
+# server they would otherwise share is noted. The hook plugin below gives the commands it runs the user's folder back.
+home_env = "XDG_DATA_HOME"
+home = "~/.local/share"
+# OPENCODE_AUTH_CONTENT holds a whole sign-in and goes before the account's own: emptied, as Orca does.
+home_vars = { DUOLO_USER_DATA_HOME = "{default}", OPENCODE_AUTH_CONTENT = "" }
+shared_vars = { OPENCODE_DB = "{default}/opencode/opencode.db" }
+own_vars = { XDG_STATE_HOME = "{home}/state", OPENCODE_DB = "{home}/opencode/opencode.db" }
+own_sessions_since = "2.0.0"
+sign_in = ["opencode/auth.json"]
+share = ["opencode/snapshot", "opencode/storage", "opencode/worktree", "opencode/mcp-auth.json"]
+# What it says when OpenCode Go's usage ran out: 1.x while it waits to try again, 2.0 as the turn's error (its types
+# from Orca, not yet seen here). `free_tier_limit` is left out: that
+# one is of the free models, not of an account.
+limit_errors = ["account_rate_limit", "provider.go-limit", "provider.quota", "provider.chatgpt-limit"]
 
 [start]
 # Over ACP it read this from a working directory outside a git repository and followed it (checked on 1.19.6).
@@ -82,6 +108,7 @@ format = "opencode"
 home = ".local/share"
 home_env = "XDG_DATA_HOME"
 file = "opencode/opencode.db"
+file_env = "OPENCODE_DB"
 
 # 聊天模式：`opencode acp` 用 ACP 对话（1.19.6 实测：握手、开会话、接回会话、工具调用、请求授权）。
 # 和终端里是同一套会话，编号一样，两种模式可以来回切换。
@@ -91,6 +118,8 @@ protocol = "acp"
 registry = ["opencode", "opencode-v2"]
 args = ["acp"]
 env = { OPENCODE_DISABLE_AUTOUPDATE = "true" }
+# Over ACP a spent usage looks like a turn that doesn't end.
+hooks = true
 
 # Choosing the model a task runs on (docs/agents.md). `opencode models` prints a `provider/model` id per line.
 # OpenCode 2.0 dropped --model from its TUI (only `opencode run` keeps it) and exits on it, so from 2.0 the
@@ -110,7 +139,7 @@ env = "XDG_CONFIG_HOME"
 env_file = "opencode/plugins/duolo-hooks.js"
 private_server = { flag = "--standalone", since = "2.0.0", server_flag = "--server" }
 # OpenCode documents the default object entrypoint for V1 starting at 1.18.29.
-events = { SessionStart = "1.18.29", PermissionRequest = "1.18.29", StopFailure = "1.18.29", PreToolUse = "1.18.29", PostToolUse = "1.18.29" }
+events = { SessionStart = "1.18.29", PermissionRequest = "1.18.29", StopFailure = "1.18.29", UsageBack = "1.18.29", PreToolUse = "1.18.29", PostToolUse = "1.18.29" }
 matchers = { PreToolUse = "^question$", PostToolUse = "^question$" }
 
 # V1 installs an npm package into its config folder when its lock file doesn't list it, and shows nothing until that is

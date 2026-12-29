@@ -128,7 +128,8 @@ mod tests {
         let registry = crate::Registry::builtin();
         let plugin = registry.get(&AgentKind("opencode".into())).unwrap();
         let home = crate::Home::At(dir.path().into());
-        let install = |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, dir.path()).unwrap();
+        let install =
+            |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, None, dir.path()).unwrap();
         assert!(!install("1.18.28"));
         std::fs::write(dir.path().join(".config/opencode/package-lock.json"), OPENCODE_LOCK).unwrap();
         assert!(install("1.19.6"));
@@ -159,7 +160,11 @@ mod tests {
             json!({"hook_event_name":"PostToolUse", "session_id":"s", "tool_name":"question", "tool_use_id":"t"}),
         ];
         let events = hook::take_events(dir.path());
-        assert_eq!(events, [expected.as_slice(), expected.as_slice()].concat());
+        // Only V1 says it waits for the usage to come back.
+        let mut v1 = expected.to_vec();
+        v1.insert(3, json!({"hook_event_name":"StopFailure", "session_id":"s", "error":"account_rate_limit"}));
+        v1.insert(4, json!({"hook_event_name":"UsageBack", "session_id":"s"}));
+        assert_eq!(events, [expected.as_slice(), v1.as_slice()].concat());
     }
 
     const OPENCODE_LOCK: &str = r#"{"packages": {"node_modules/@opencode-ai/plugin": {"version": "1.19.6"}}}"#;
@@ -173,7 +178,8 @@ mod tests {
         let registry = crate::Registry::builtin();
         let plugin = registry.get(&duolo_core::AgentKind("opencode".into())).unwrap();
         let home = crate::Home::At(dir.path().into());
-        let install = |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, dir.path()).unwrap();
+        let install =
+            |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, None, dir.path()).unwrap();
         let pending = |version| plugin.first_start_pending(Some(version), &home, dir.path());
 
         assert!(pending("1.19.6") && !install("1.19.6") && !file.exists());
@@ -228,7 +234,12 @@ mod tests {
             Some(HookEvent::Approval { tool: "external_directory".into(), target: "/a/* /b/*".into() })
         );
         let failed = json!({"hook_event_name": "StopFailure", "session_id": "s", "error": "ProviderAuthError"});
-        assert_eq!(OPENCODE.parse(&failed), Some(HookEvent::Failed("ProviderAuthError".into())));
+        assert_eq!(
+            OPENCODE.parse(&failed),
+            Some(HookEvent::Failed { error: "ProviderAuthError".into(), session: "s".into() })
+        );
+        let back = json!({"hook_event_name": "UsageBack", "session_id": "s"});
+        assert_eq!(OPENCODE.parse(&back), Some(HookEvent::UsageBack { session: "s".into() }));
         let questions = json!({"questions": [{"question": "Which color do you prefer?", "header": "Color", "options": [{"label": "Red", "description": "Red"}, {"label": "Blue", "description": "Blue"}]}]});
         let ask = json!({"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "question", "tool_use_id": "chatcmpl-tool-9e9e3fb889083bc9", "tool_input": questions});
         let started = HookEvent::ToolStarted {
