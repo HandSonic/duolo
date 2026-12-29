@@ -1,0 +1,639 @@
+//! Moving over from Orca: its projects, the last conversation in each of their checkouts, and the accounts it uses.
+//!
+//! Nothing is copied or moved. Conversations and memory are the agents' own files, resumed where they are
+//! ([`super::import_session`]); accounts are used from Orca's folders (`[account].import`). Orca's data is only read
+//! ([`crate::orca`]), and doing it again adds only what is new and changes nothing the user set since.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use anyhow::Result;
+use duolo_agent::{Account, AccountSource, HistoricalSession, Home, Plugin};
+use duolo_core::{
+    paths::{is_within, same_folder},
+    AgentKind, ProjectId, TaskId, UserError,
+};
+
+use super::belongs::{self, both, check_not_broad, Projects};
+use super::history::{own_folders, reader_as, user_projects};
+use super::{history_agents, import_session, lock, Engine, HISTORY_LIMIT};
+use crate::orca::{self, OrcaData, OrcaProject};
+
+/// What can be moved over ([`orca_scan`]).
+#[derive(Debug, Default)]
+pub struct OrcaScan {
+    pub projects: Vec<OrcaScanProject>,
+    /// How many of its projects are on other computers, which are left out.
+    pub remote: usize,
+    /// Agents with accounts signed in to in Orca: the name and how many.
+    pub accounts: Vec<(String, usize)>,
+    /// Agents whose sessions could not be read, by name.
+    pub failed: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct OrcaScanProject {
+    /// As Orca has it, which [`orca_import`] takes.
+    pub path: PathBuf,
+    pub name: String,
+    /// The Duolo project it already is.
+    pub project: Option<ProjectId>,
+    /// Why it can't be added: its folder is gone, or too much for a project.
+    pub problem: Option<UserError>,
+    pub base: Option<String>,
+    pub setup: Option<String>,
+    /// The last session in each of its checkouts, newest first.
+    pub sessions: Vec<OrcaScanSession>,
+}
+
+#[derive(Debug)]
+pub struct OrcaScanSession {
+    pub session: HistoricalSession,
+    pub kind: AgentKind,
+    /// The folder it works in.
+    pub folder: PathBuf,
+    /// The task already resuming it.
+    pub task: Option<TaskId>,
+}
+
+/// A session chosen to be moved over.
+#[derive(Debug, Clone)]
+pub struct OrcaPick {
+    pub folder: PathBuf,
+    pub kind: AgentKind,
+    pub session: String,
+}
+
+/// What [`orca_import`] did.
+#[derive(Debug, Default)]
+pub struct OrcaImported {
+    /// The projects asked for, added now or there already.
+    pub projects: Vec<ProjectId>,
+    pub tasks: Vec<TaskId>,
+    /// What could not be moved (a project's path or a session's folder) and why.
+    pub failed: Vec<(PathBuf, anyhow::Error)>,
+}
+
+fn data_dir(engine: &Mutex<Engine>) -> PathBuf {
+    lock(engine).live.home.app_data(orca::FOLDER)
+}
+
+/// Whether Orca was used on this computer: only then is moving over offered.
+pub fn orca_found(engine: &Mutex<Engine>) -> bool {
+    let dir = data_dir(engine);
+    orca::is_there(&dir)
+}
+
+/// A project's folder as Duolo adds it: the repository's own checkout, or the folder itself.
+fn root_of(project: &OrcaProject) -> Result<PathBuf> {
+    let path = || project.path.display().to_string();
+    if !project.path.is_dir() {
+        return Err(UserError::FolderGone { path: path() }.into());
+    }
+    if std::fs::read_dir(&project.path).is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) {
+        return Err(UserError::ProjectAccessDenied { path: path() }.into());
+    }
+    let root = match project.plain {
+        true => project.path.clone(),
+        false => belongs::project_root(&project.path),
+    };
+    check_not_broad(&root)?;
+    Ok(root)
+}
+
+/// Orca's projects with their folders here, in its order. A repository and one of its worktrees added on their own are
+/// one project here: the repository's entry, whose name and settings are meant for it.
+fn distinct(projects: &[OrcaProject]) -> Vec<(&OrcaProject, Result<PathBuf>)> {
+    let at = |path: &Path, root: &Path| both(path).iter().any(|a| both(root).iter().any(|b| same_folder(a, b)));
+    let mut kept: Vec<(&OrcaProject, Result<PathBuf>)> = Vec::new();
+    for found in projects {
+        let root = root_of(found);
+        let same = |had: &&mut (&OrcaProject, Result<PathBuf>)| match (&had.1, &root) {
+            (Ok(had), Ok(root)) => at(had, root),
+            _ => false,
+        };
+        match kept.iter_mut().find(same) {
+            Some(had) => {
+                if root.as_ref().is_ok_and(|root| at(&found.path, root) && !at(&had.0.path, root)) {
+                    *had = (found, root);
+                }
+            }
+            None => kept.push((found, root)),
+        }
+    }
+    kept
+}
+
+/// A checkout of one of the projects: the repository's own, or a worktree.
+struct Place {
+    /// Which project, by its number in the scan.
+    project: usize,
+    paths: Vec<PathBuf>,
+}
+
+/// The checkouts of the projects at `roots`, less Duolo's own (`own`).
+fn places(roots: &[(usize, PathBuf)], own: &[PathBuf]) -> Vec<Place> {
+    let projects = Projects::new(roots.iter().cloned());
+    let mut places: Vec<Place> =
+        roots.iter().map(|(project, root)| Place { project: *project, paths: both(root) }).collect();
+    for tree in roots.iter().flat_map(|(_, root)| belongs::trees(&crate::repos_in(root))) {
+        let known = places.iter().any(|place| place.paths.iter().any(|path| same_folder(path, &tree.path)));
+        let duolos = tree.paths.iter().any(|path| own.iter().any(|o| is_within(path, o)));
+        if known || duolos || !tree.path.is_dir() {
+            continue;
+        }
+        if let Some(project) = projects.of_tree(&tree) {
+            places.push(Place { project: *project, paths: tree.paths });
+        }
+    }
+    places
+}
+
+/// What Orca has on this computer. Reads every agent's sessions: takes a moment.
+pub fn orca_scan(engine: &Mutex<Engine>) -> Result<OrcaScan> {
+    let Some(data) = orca::read(&data_dir(engine))? else { return Ok(OrcaScan::default()) };
+    let known = user_projects(engine);
+    let own: Vec<PathBuf> = {
+        let own = own_folders(&lock(engine));
+        own.iter().flat_map(|dir| both(dir)).collect()
+    };
+    let mut scan = OrcaScan { remote: data.remote, accounts: account_counts(engine), ..Default::default() };
+    let found = distinct(&data.projects);
+    let roots: Vec<(usize, PathBuf)> =
+        found.iter().enumerate().filter_map(|(i, (_, root))| Some((i, root.as_ref().ok()?.clone()))).collect();
+    let places = places(&roots, &own);
+    for (found, root) in found {
+        let folder = root.as_deref().unwrap_or(&found.path);
+        let folder_name = || folder.file_name().map(|n| n.to_string_lossy().into_owned());
+        scan.projects.push(OrcaScanProject {
+            path: found.path.clone(),
+            name: found.name.clone().or_else(folder_name).unwrap_or_else(|| found.path.display().to_string()),
+            project: root.as_ref().ok().and_then(|root| known.at(root)).cloned(),
+            problem: root.err().map(|err| match err.downcast::<UserError>() {
+                Ok(problem) => problem,
+                Err(_) => UserError::NotAFolder { path: found.path.display().to_string() },
+            }),
+            base: found.base.clone(),
+            setup: found.setup.clone(),
+            sessions: Vec::new(),
+        });
+    }
+    let (sessions, failed) = last_sessions(engine, &places, &own, &accounts_to_choose(engine, &data));
+    scan.failed = failed;
+    for (place, session) in sessions {
+        scan.projects[places[place].project].sessions.push(session);
+    }
+    for project in &mut scan.projects {
+        project.sessions.sort_by_key(|s| std::cmp::Reverse(s.session.updated));
+    }
+    // What can be moved first; otherwise in Orca's order.
+    scan.projects.sort_by_key(|project| project.problem.is_some());
+    Ok(scan)
+}
+
+/// The last session the user said something in and whose folder is still there (or it can't be resumed), of any agent,
+/// in each of `places` (by its number), and the names of the agents that could not be read. Like a listing, it looks at each agent's newest [`HISTORY_LIMIT`]. Read with the
+/// accounts moving over goes on with (`accounts`): each may keep sessions of its own, and those are the ones it resumes.
+fn last_sessions(
+    engine: &Mutex<Engine>,
+    places: &[Place],
+    own: &[PathBuf],
+    accounts: &[(AgentKind, Account)],
+) -> (Vec<(usize, OrcaScanSession)>, Vec<String>) {
+    if places.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    // The deepest one: a worktree may be inside the repository's folder.
+    let place_of = |folder: &Path| {
+        let holding = places.iter().enumerate().flat_map(|(i, place)| place.paths.iter().map(move |path| (i, path)));
+        let holding = holding.filter(|(_, path)| is_within(folder, path));
+        holding.max_by_key(|(_, path)| path.components().count()).map(|(i, _)| i)
+    };
+    let keep = |folder: &Path| place_of(folder).is_some() && !own.iter().any(|o| is_within(folder, o));
+    let folders = || places.iter().map(|place| place.paths[0].clone()).collect();
+    let agents = history_agents(engine);
+    let read = |kind: &AgentKind| {
+        let (plugin, home, remove): (Plugin, Home, Vec<String>) = {
+            let engine = lock(engine);
+            let next = accounts.iter().find(|(of, _)| of == kind).map(|(_, account)| account.clone());
+            reader_as(&engine, kind, &next.unwrap_or_else(|| engine.chosen_account(kind)))?
+        };
+        plugin.history_everywhere(&folders, &keep, HISTORY_LIMIT, &home, remove)
+    };
+    let found: Vec<_> = std::thread::scope(|scope| {
+        let reads: Vec<_> = agents
+            .iter()
+            .map(|(id, name)| (AgentKind(id.clone()), name))
+            .map(|(kind, name)| (name, kind.clone(), scope.spawn(move || read(&kind))))
+            .collect();
+        reads.into_iter().map(|(name, kind, handle)| (name, kind, handle.join().ok().and_then(Result::ok))).collect()
+    });
+    let mut last: HashMap<usize, OrcaScanSession> = HashMap::new();
+    let mut failed = Vec::new();
+    for (name, kind, rows) in found {
+        let Some((rows, _)) = rows else {
+            failed.push(name.clone());
+            continue;
+        };
+        for (folder, session) in rows.into_iter().filter(|(_, session)| !session.empty) {
+            let Some(place) = place_of(&folder) else { continue };
+            if last.get(&place).is_none_or(|had| had.session.updated < session.updated) && folder.is_dir() {
+                last.insert(place, OrcaScanSession { session, kind: kind.clone(), folder, task: None });
+            }
+        }
+    }
+    let engine = lock(engine);
+    for found in last.values_mut() {
+        found.task = super::history::owner(engine.state(), &found.folder, &found.kind, &found.session.id);
+    }
+    (last.into_iter().collect(), failed)
+}
+
+/// Each installed agent's accounts signed in to in Orca, with the agent's plugin. Every folder, also one whose login
+/// Duolo has from elsewhere: Orca's conversations with it are in that folder.
+fn orca_accounts(engine: &Mutex<Engine>) -> Vec<(Plugin, Vec<Account>)> {
+    let (agents, home) = {
+        let engine = lock(engine);
+        let agents = engine.available_agents();
+        let own = |plugin: &Plugin| engine.own_accounts(&AgentKind(plugin.id().into()));
+        let agents: Vec<(Plugin, PathBuf)> = agents.iter().map(|plugin| (plugin.clone(), own(plugin))).collect();
+        (agents, engine.live.home.clone())
+    };
+    let from_orca = |account: &Account| matches!(&account.source, AccountSource::App(name) if name == orca::NAME);
+    agents
+        .into_iter()
+        .filter(|(plugin, _)| plugin.import_choice(orca::NAME).is_some())
+        .map(|(plugin, own)| {
+            let accounts = plugin.account_folders(&own, &home).into_iter().filter(from_orca).collect();
+            (plugin, accounts)
+        })
+        .filter(|(_, accounts): &(Plugin, Vec<Account>)| !accounts.is_empty())
+        .collect()
+}
+
+fn account_counts(engine: &Mutex<Engine>) -> Vec<(String, usize)> {
+    orca_accounts(engine).into_iter().map(|(plugin, accounts)| (plugin.name().into(), accounts.len())).collect()
+}
+
+/// The one Orca calls `id`: its folder has the id in it, where the plugin's path has the `*`.
+fn account_named<'a>(accounts: &'a [Account], id: &str) -> Option<&'a Account> {
+    let named = |dir: &PathBuf| dir.components().any(|part| part.as_os_str() == id);
+    accounts.iter().find(|account| account.dir.as_ref().is_some_and(named))
+}
+
+/// Agents whose account was never chosen in Duolo, with the one Orca uses: they go on with it.
+fn accounts_to_choose(engine: &Mutex<Engine>, data: &OrcaData) -> Vec<(AgentKind, Account)> {
+    let found = orca_accounts(engine);
+    let engine = lock(engine);
+    let used = found.into_iter().filter_map(|(plugin, accounts)| {
+        let chosen = data.chosen_account(plugin.import_choice(orca::NAME)?)?;
+        Some((AgentKind(plugin.id().into()), account_named(&accounts, chosen)?.clone()))
+    });
+    used.filter(|(kind, _)| !engine.account_was_chosen(kind)).collect()
+}
+
+fn choose_accounts(engine: &Mutex<Engine>, data: &OrcaData) {
+    for (kind, account) in accounts_to_choose(engine, data) {
+        let mut engine = lock(engine);
+        // Chosen by the user in the meantime: theirs stays.
+        if !engine.account_was_chosen(&kind) {
+            if let Err(err) = engine.choose_account(&kind, &account.id()) {
+                eprintln!("cannot go on with Orca's account of {}: {err:#}", kind.0);
+            }
+        }
+    }
+}
+
+/// Adds the projects at `projects` (as [`orca_scan`] names them) with their settings, resumes `sessions` in tasks of
+/// their own, and goes on with Orca's accounts. What fails is reported and the rest goes on.
+pub fn orca_import(engine: &Mutex<Engine>, projects: &[PathBuf], sessions: &[OrcaPick]) -> Result<OrcaImported> {
+    let data = orca::read(&data_dir(engine))?.unwrap_or_default();
+    let mut done = OrcaImported::default();
+    // A project added goes to the top of the list: from the last to the first, they end up in Orca's order.
+    for found in data.projects.iter().rev().filter(|found| projects.contains(&found.path)) {
+        match add_project(engine, found) {
+            Ok(id) if done.projects.contains(&id) => {}
+            Ok(id) => done.projects.insert(0, id),
+            Err(err) => done.failed.push((found.path.clone(), err)),
+        }
+    }
+    // Before the sessions: those are looked for with the account in use.
+    choose_accounts(engine, &data);
+    // The newest last, so that it is on top.
+    for pick in sessions.iter().rev() {
+        match import_session(engine, None, &pick.folder, &pick.kind, &pick.session) {
+            Ok(task) => done.tasks.push(task),
+            Err(err) => done.failed.push((pick.folder.clone(), err)),
+        }
+    }
+    Ok(done)
+}
+
+/// Adds the project with its settings; one Duolo already has stays as it is.
+fn add_project(engine: &Mutex<Engine>, found: &OrcaProject) -> Result<ProjectId> {
+    let root = root_of(found)?;
+    // Only a branch that is there, as in the project settings.
+    let there = |base: &&str| duolo_git::branch_exists(&root, base) || duolo_git::tracking_name(&root, base).is_some();
+    let base = found.base.as_deref().filter(there).map(String::from);
+    let known = user_projects(engine).at(&root).cloned();
+    let mut engine = lock(engine);
+    if let Some(id) = known.filter(|id| engine.state().project(id).is_some()) {
+        return Ok(id);
+    }
+    let (id, new) = engine.add_project_as(&root, false)?;
+    if new {
+        engine.update(|state| {
+            let project = state.project_mut(&id).ok_or(UserError::ProjectNotFound)?;
+            if let Some(name) = found.name.clone() {
+                project.name = name;
+            }
+            project.setup = found.setup.clone();
+            project.repo_bases.extend(base.map(|base| (project.root.clone(), base)));
+            Ok(())
+        })?;
+    }
+    Ok(id)
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::fs;
+
+    use duolo_core::Paths;
+    use serde_json::json;
+
+    use super::*;
+
+    struct Desk {
+        dir: tempfile::TempDir,
+        engine: Mutex<Engine>,
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir_all(dir.path().join("home")).unwrap();
+            let config = "[agents.codex]\ncommand = \"sh\"\nargs = [\"-c\", \"cat\", \"agent\"]\n";
+            fs::write(dir.path().join("home/config.toml"), config).unwrap();
+            let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+            engine.set_agent_home(dir.path().to_owned());
+            Self { dir, engine: Mutex::new(engine) }
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.dir.path().canonicalize().unwrap().join(name)
+        }
+
+        fn repo(&self, name: &str) -> PathBuf {
+            let repo = self.at(name);
+            fs::create_dir_all(&repo).unwrap();
+            duolo_git::init_repo(&repo).unwrap();
+            repo
+        }
+
+        fn tree(&self, repo: &Path, name: &str) -> PathBuf {
+            let tree = self.at("orca/workspaces").join(name);
+            duolo_git::add_worktree(repo, &tree, name, &duolo_git::current_branch(repo).unwrap()).unwrap();
+            tree
+        }
+
+        /// A Codex session in `folder`, last written at `at`; `said` is what the user said in it.
+        fn session(&self, id: &str, folder: &Path, at: u64, said: Option<&str>) {
+            let day = self.at(".codex/sessions/2021/02/03");
+            fs::create_dir_all(&day).unwrap();
+            let mut log = json!({"type":"session_meta","payload":{"id":id,"cwd":folder,"source":"cli"}}).to_string();
+            if let Some(said) = said {
+                let content = json!([{"text": said}]);
+                let line = json!({"type":"response_item","payload":{"type":"message","role":"user","content":content}});
+                log = format!("{log}\n{line}");
+            }
+            let file = day.join(format!("rollout-2021-{id}.jsonl"));
+            fs::write(&file, log + "\n").unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+            fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+        }
+
+        fn orca(&self, repos: serde_json::Value) {
+            crate::orca::tests::write_database(&data_dir(&self.engine), &repos, &json!({}));
+        }
+
+        fn scan(&self) -> OrcaScan {
+            orca_scan(&self.engine).unwrap()
+        }
+    }
+
+    fn picks(scan: &OrcaScan) -> (Vec<PathBuf>, Vec<OrcaPick>) {
+        let projects = scan.projects.iter().filter(|p| p.problem.is_none());
+        let sessions = projects.clone().flat_map(|p| &p.sessions).map(|s| OrcaPick {
+            folder: s.folder.clone(),
+            kind: s.kind.clone(),
+            session: s.session.id.clone(),
+        });
+        (projects.clone().map(|p| p.path.clone()).collect(), sessions.collect())
+    }
+
+    #[test]
+    fn moves_projects_and_the_last_conversation_of_each_checkout() {
+        let desk = Desk::new();
+        assert!(!orca_found(&desk.engine) && desk.scan().projects.is_empty());
+        let (shop, docs) = (desk.repo("shop"), desk.repo("docs"));
+        let (tax, quiet) = (desk.tree(&shop, "tax"), desk.tree(&shop, "quiet"));
+        desk.session("old", &shop, 1000, Some("Old question"));
+        desk.session("last", &shop, 2000, Some("Export orders"));
+        desk.session("tax-1", &tax.join("src"), 3000, Some("Fix tax"));
+        desk.session("quiet-1", &quiet, 4000, None);
+        desk.session("elsewhere", &desk.at("other"), 5000, Some("Not Orca's"));
+        fs::create_dir_all(tax.join("src")).unwrap();
+        let branch = duolo_git::current_branch(&docs).unwrap();
+        desk.orca(json!([
+            {"path": shop, "displayName": "Web shop", "worktreeBaseRef": "origin/gone",
+             "hookSettings": {"scripts": {"setup": "pnpm install"}}},
+            {"path": docs, "worktreeBaseRef": branch},
+            {"path": tax, "displayName": "One of its worktrees"},
+            {"path": desk.at("deleted")},
+            {"path": "/"},
+            {"path": "/srv/api", "connectionId": "ssh-1"},
+        ]));
+
+        assert!(orca_found(&desk.engine));
+        let scan = desk.scan();
+        let names: Vec<_> = scan.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!((names.as_slice(), scan.remote), (["Web shop", "docs", "deleted", "/"].as_slice(), 1));
+        let ids = |p: &OrcaScanProject| p.sessions.iter().map(|s| s.session.id.clone()).collect::<Vec<_>>();
+        // One a checkout, newest first; none where the user said nothing.
+        assert_eq!(ids(&scan.projects[0]), ["tax-1", "last"]);
+        // Other agents installed on this computer may not list theirs in a test's folder.
+        assert!(scan.projects[1].sessions.is_empty() && !scan.failed.iter().any(|name| name == "Codex"));
+        assert!(matches!(scan.projects[2].problem, Some(UserError::FolderGone { .. })));
+        assert!(matches!(scan.projects[3].problem, Some(UserError::ProjectTooBroad { .. })));
+
+        let (projects, sessions) = picks(&scan);
+        let done = orca_import(&desk.engine, &projects, &sessions).unwrap();
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        {
+            let engine = lock(&desk.engine);
+            let state = engine.state();
+            let added: Vec<_> = state.projects.iter().map(|p| (&p.id, p.name.as_str())).collect();
+            assert_eq!(added, [(&done.projects[0], "Web shop"), (&done.projects[1], "docs")]);
+            let (first, second) = (&state.projects[0], &state.projects[1]);
+            assert_eq!(first.setup.as_deref(), Some("pnpm install"));
+            assert!(first.repo_bases.is_empty(), "a branch that is gone isn't taken");
+            assert_eq!(second.repo_bases.values().collect::<Vec<_>>(), [&branch]);
+            assert_eq!(state.tasks.len(), 2);
+            assert!(state.tasks.iter().all(|t| t.project == first.id && t.in_place));
+        }
+        // Orca's own files and worktrees stay.
+        assert!(tax.join(".git").exists() && orca_found(&desk.engine));
+    }
+
+    /// The last session of a checkout is the last one that can be resumed: one whose folder was deleted can't.
+    #[test]
+    fn a_conversation_whose_folder_is_gone_does_not_hide_the_one_before() {
+        let desk = Desk::new();
+        let shop = desk.repo("shop");
+        desk.session("usable", &shop, 1000, Some("Export orders"));
+        desk.session("gone", &shop.join("tmp/deleted"), 2000, Some("Try something"));
+        desk.orca(json!([{"path": shop}]));
+        let scan = desk.scan();
+        let found: Vec<_> = scan.projects[0].sessions.iter().map(|s| s.session.id.as_str()).collect();
+        assert_eq!(found, ["usable"]);
+        let (projects, sessions) = picks(&scan);
+        assert!(orca_import(&desk.engine, &projects, &sessions).unwrap().failed.is_empty());
+    }
+
+    #[test]
+    fn a_repository_listed_after_its_worktree_keeps_its_own_settings() {
+        let desk = Desk::new();
+        let shop = desk.repo("shop");
+        let tax = desk.tree(&shop, "tax");
+        let branch = duolo_git::current_branch(&shop).unwrap();
+        desk.orca(json!([
+            {"path": tax, "displayName": "tax"},
+            {"path": shop, "displayName": "Web shop", "worktreeBaseRef": branch,
+             "hookSettings": {"scripts": {"setup": "pnpm install"}}},
+        ]));
+        let (projects, sessions) = picks(&desk.scan());
+        assert_eq!(projects, [shop]);
+        orca_import(&desk.engine, &projects, &sessions).unwrap();
+        let engine = lock(&desk.engine);
+        let [project] = engine.state().projects.as_slice() else { panic!("one project") };
+        assert_eq!((project.name.as_str(), project.setup.as_deref()), ("Web shop", Some("pnpm install")));
+        assert_eq!(project.repo_bases.values().collect::<Vec<_>>(), [&branch]);
+    }
+
+    #[test]
+    fn a_plain_folder_stays_one_inside_a_repository() {
+        let desk = Desk::new();
+        // As with dotfiles kept in the home folder.
+        let around = desk.repo("around");
+        let notes = around.join("notes");
+        fs::create_dir_all(&notes).unwrap();
+        desk.session("n-1", &notes, 1000, Some("Tidy up"));
+        desk.orca(json!([{"path": notes, "displayName": "My notes", "kind": "folder"}]));
+        let (projects, sessions) = picks(&desk.scan());
+        assert_eq!((projects.as_slice(), sessions.len()), ([notes.clone()].as_slice(), 1));
+        let done = orca_import(&desk.engine, &projects, &sessions).unwrap();
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        let engine = lock(&desk.engine);
+        let [project] = engine.state().projects.as_slice() else { panic!("one project") };
+        assert!(same_folder(&project.root, &notes));
+        assert_eq!(engine.state().tasks[0].project, project.id);
+    }
+
+    #[test]
+    fn doing_it_again_changes_nothing_the_user_set() {
+        let desk = Desk::new();
+        let shop = desk.repo("shop");
+        desk.session("last", &shop, 2000, Some("Export orders"));
+        let setup = json!({"scripts": {"setup": "pnpm install"}});
+        desk.orca(json!([{"path": shop, "displayName": "Web shop", "hookSettings": setup}]));
+        let mine = lock(&desk.engine).add_project(&shop).unwrap();
+        lock(&desk.engine).set_project_setup(&mine, Some("make deps")).unwrap();
+
+        assert_eq!(desk.scan().projects[0].project.as_ref(), Some(&mine));
+        for _ in 0..2 {
+            let (projects, sessions) = picks(&desk.scan());
+            let done = orca_import(&desk.engine, &projects, &sessions).unwrap();
+            assert_eq!(done.projects.iter().collect::<Vec<_>>(), [&mine]);
+            assert_eq!(desk.scan().projects[0].sessions[0].task, Some(done.tasks[0]));
+        }
+        let engine = lock(&desk.engine);
+        assert_eq!((engine.state().projects.len(), engine.state().tasks.len()), (1, 1));
+        let project = &engine.state().projects[0];
+        assert_eq!((project.name.as_str(), project.setup.as_deref()), ("shop", Some("make deps")));
+    }
+
+    #[test]
+    fn one_that_fails_does_not_stop_the_others() {
+        let desk = Desk::new();
+        let shop = desk.repo("shop");
+        desk.session("last", &shop, 2000, Some("Export orders"));
+        desk.orca(json!([{"path": desk.at("deleted")}, {"path": shop}]));
+        let pick = |id: &str| OrcaPick { folder: shop.clone(), kind: AgentKind("codex".into()), session: id.into() };
+        // A path Orca doesn't have is not added on anyone's word.
+        let asked = [desk.at("deleted"), shop.clone(), desk.at("unknown")];
+        let done = orca_import(&desk.engine, &asked, &[pick("gone"), pick("last")]).unwrap();
+        assert_eq!((done.projects.len(), done.tasks.len()), (1, 1));
+        let failed: Vec<_> = done.failed.iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(failed, [desk.at("deleted"), shop.clone()]);
+    }
+
+    #[test]
+    fn moving_over_runs_nothing_slow_under_the_lock() {
+        let desk = Desk::new();
+        let shop = desk.repo("shop");
+        let tax = desk.tree(&shop, "tax");
+        desk.session("last", &shop, 2000, Some("Export orders"));
+        desk.session("tax-1", &tax, 3000, Some("Fix tax"));
+        desk.orca(json!([{"path": shop, "worktreeBaseRef": duolo_git::current_branch(&shop).unwrap()}]));
+        let before = crate::held::slow_calls();
+        let (projects, sessions) = picks(&desk.scan());
+        let done = orca_import(&desk.engine, &projects, &sessions).unwrap();
+        assert_eq!((done.projects.len(), done.tasks.len()), (1, 2));
+        assert_eq!(crate::held::slow_calls() - before, 0);
+    }
+
+    #[test]
+    fn goes_on_with_the_account_orca_uses() {
+        let account = |dir: &str| Account { dir: Some(dir.into()), source: AccountSource::App(orca::NAME.into()) };
+        let accounts = [account("/data/orca/profiles/a-1/home"), account("/data/orca/profiles/a-10/home")];
+        assert_eq!(account_named(&accounts, "a-10"), Some(&accounts[1]));
+        assert_eq!(account_named(&accounts, "a-2"), None);
+        // Every agent whose accounts in Orca Duolo knows says which one is in use.
+        let desk = Desk::new();
+        let agents = lock(&desk.engine).available_agents();
+        let named: Vec<_> = agents.iter().filter_map(|p| p.import_choice(orca::NAME)).collect();
+        assert_eq!(named.len(), 2, "{named:?}");
+    }
+
+    #[test]
+    fn reads_the_conversations_of_the_account_it_goes_on_with() {
+        let desk = Desk::new();
+        let shop = desk.repo("shop");
+        desk.session("default", &shop, 200, Some("Said with the default account"));
+        // An account with sessions of its own, as Orca's Codex accounts have.
+        let home = desk.at("orca/codex-accounts/a-1/home");
+        fs::create_dir_all(&home).unwrap();
+        desk.session("orcas", &shop, 100, Some("Said with Orca's account"));
+        let day = home.join("sessions/2021/02/03");
+        fs::create_dir_all(&day).unwrap();
+        let name = "rollout-2021-orcas.jsonl";
+        fs::rename(desk.at(".codex/sessions/2021/02/03").join(name), day.join(name)).unwrap();
+
+        // A test's home has one account only: the user's, with Codex' folder set.
+        let default = desk.at(".codex").display().to_string();
+        lock(&desk.engine).live.home = Home::User.with_vars([("CODEX_HOME".to_string(), default)]);
+        let codex = AgentKind("codex".into());
+        let listed = |account: &Account| {
+            let (plugin, home, remove) = reader_as(&lock(&desk.engine), &codex, account).unwrap();
+            let keep = |folder: &Path| same_folder(folder, &shop);
+            let (found, _) = plugin.history_everywhere(&Vec::new, &keep, HISTORY_LIMIT, &home, remove).unwrap();
+            found.into_iter().map(|(_, session)| session.id).collect::<Vec<_>>()
+        };
+        assert_eq!(listed(&Account::default_account()), ["default"]);
+        let account = Account { dir: Some(home), source: AccountSource::App(orca::NAME.into()) };
+        assert_eq!(listed(&account), ["orcas"]);
+    }
+}

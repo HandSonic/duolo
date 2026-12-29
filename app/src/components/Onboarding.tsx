@@ -14,6 +14,7 @@ import { hasSeenAccess, markAccessSeen } from "../lib/systemAccess";
 import { AccessRows } from "./SystemAccess";
 import { AddProject } from "./AddProject";
 import { AgentIcon } from "./AgentIcon";
+import { OrcaMigration, useOrcaFound } from "./OrcaMigration";
 import { DuoloMark } from "./DuoloMark";
 
 type Step = "agent" | "access" | "project" | "bot" | "phone";
@@ -326,10 +327,24 @@ function AgentStep({
 function ProjectStep({ snap, dragging, adder }: { snap: Snapshot; dragging: boolean; adder: ProjectAdder }) {
   const t = useT();
   const projects = userProjects(snap);
+  const orca = useOrcaFound();
+  const [moving, setMoving] = useState(false);
   return (
     <>
       <h1>{t("onboard.projectTitle")}</h1>
       <p className="onboard-lead">{t("onboard.projectBody")}</p>
+      {orca && (
+        <div className="onboard-list">
+          <div className="onboard-patrol">
+            <span className="grow">
+              <span className="onboard-agent-name">{t("orca.title")}</span>
+              <span className="onboard-agent-status">{t("orca.hint")}</span>
+            </span>
+            <button className="btn small" onClick={() => setMoving(true)}>{t("orca.open")}</button>
+          </div>
+        </div>
+      )}
+      {moving && <OrcaMigration onClose={() => setMoving(false)} />}
       {projects.length > 0 && (
         <div className="onboard-list">
           {projects.map((p) => (

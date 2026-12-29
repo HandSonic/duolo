@@ -843,12 +843,67 @@ host_commands! {
         Ok(task.0)
     }
 
+    /// Whether Orca was used on this host: only then is moving over from it offered.
+    fn orca_found(host) -> bool {
+        Ok(ops::orca_found(&host.engine))
+    }
+
+    /// The projects, conversations and accounts that can be moved over from Orca.
+    fn orca_scan(host) -> view::OrcaScanView {
+        launches();
+        let scan = ops::orca_scan(&host.engine)?;
+        let session = |s: ops::OrcaScanSession| view::OrcaSessionView {
+            id: s.session.id,
+            title: s.session.title,
+            updated: s.session.updated,
+            kind: s.kind.0,
+            folder: s.folder.display().to_string(),
+            task: s.task.map(|task| task.0),
+        };
+        let project = |p: ops::OrcaScanProject| view::OrcaProjectView {
+            path: p.path.display().to_string(),
+            name: p.name,
+            project: p.project.map(|id| id.0),
+            problem: p.problem.map(Into::into),
+            base: p.base,
+            setup: p.setup,
+            sessions: p.sessions.into_iter().map(session).collect(),
+        };
+        Ok(view::OrcaScanView {
+            projects: scan.projects.into_iter().map(project).collect(),
+            remote: scan.remote,
+            accounts: scan.accounts,
+            failed: scan.failed,
+        })
+    }
+
+    /// Moves `projects` (by their paths in Orca) and `sessions` over; what fails is in the answer.
+    fn orca_import(host, projects: Vec<String>, sessions: Vec<view::OrcaPickArg>) -> view::OrcaImportedView {
+        launches();
+        let projects: Vec<PathBuf> = projects.into_iter().map(PathBuf::from).collect();
+        let pick = |s: view::OrcaPickArg| ops::OrcaPick {
+            folder: PathBuf::from(s.folder),
+            kind: AgentKind(s.kind),
+            session: s.session,
+        };
+        let sessions: Vec<ops::OrcaPick> = sessions.into_iter().map(pick).collect();
+        let done = ops::orca_import(&host.engine, &projects, &sessions)?;
+        let failed = done.failed.into_iter().map(|(path, err)| (path.display().to_string(), err.into()));
+        Ok(view::OrcaImportedView { projects: done.projects.len(), tasks: done.tasks.len(), failed: failed.collect() })
+    }
+
     /// A session's latest turns, to look at before resuming it.
     fn session_preview(host, folder: String, kind: String, session: String) -> Vec<view::TurnView> {
         check_project_access(Path::new(&folder))?;
         launches();
         let turns = ops::session_preview(&host.engine, Path::new(&folder), &AgentKind(kind), &session)?;
         Ok(turns.into_iter().map(|(user, text)| view::TurnView { user, text }).collect())
+    }
+
+    /// A terminal agent's latest turns when the task's events don't have them, for a terminal that is still empty.
+    fn unrecorded_turns(host, task: u64, agent: u32) -> Option<Vec<view::TurnView>> {
+        let turns = ops::unrecorded_turns(&host.engine, key(task, agent))?;
+        Ok(turns.map(|turns| turns.into_iter().map(|(user, text)| view::TurnView { user, text }).collect()))
     }
 
     /// A command line that resumes a session in its folder, to run in a terminal of the user's own.
@@ -951,6 +1006,11 @@ host_commands! {
     /// Moves a message waiting in the agent's chat before `before`, or behind all; false when it was read meanwhile.
     fn move_waiting(host, task: u64, agent: u32, message: u64, before: Option<u64>) -> bool {
         Ok(host.engine().move_waiting(key(task, agent), message, before))
+    }
+
+    /// Whether the agent still downloads what it needs on its first start, for a terminal that stays empty.
+    fn first_start_pending(host, task: u64, agent: u32) -> bool {
+        ops::first_start_pending(&host.engine, key(task, agent))
     }
 
     /// The commands and skills the agent takes in chat mode; may wait for it to tell.

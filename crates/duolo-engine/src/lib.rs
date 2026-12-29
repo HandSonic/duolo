@@ -33,6 +33,7 @@ mod live;
 pub mod models;
 mod notes;
 pub mod ops;
+mod orca;
 pub mod patrol;
 mod permissions;
 mod prompt;

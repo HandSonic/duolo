@@ -63,12 +63,22 @@ impl Engine {
 
     /// 这种 Agent 能用的账号，第一个是默认的。只看文件夹，很快。
     pub fn accounts_of(&self, kind: &AgentKind) -> Result<Vec<Account>> {
-        Ok(self.agents.get(kind)?.accounts(&self.own_accounts(kind), &self.live.home))
+        let in_use = |account: &Account| {
+            let id = account.id();
+            let of_task = |t: &duolo_core::Task| t.account.as_ref().is_some_and(|a| a.agent == *kind && a.id == id);
+            self.chosen_account_id(kind) == id || self.state.tasks.iter().any(of_task)
+        };
+        Ok(self.agents.get(kind)?.accounts(&self.own_accounts(kind), &self.live.home, &in_use))
     }
 
     /// The id of the account chosen for `kind` (the default's is empty), as remembered: nothing is read.
     pub fn chosen_account_id(&self, kind: &AgentKind) -> String {
         self.accounts.chosen.get(&kind.0).cloned().unwrap_or_default()
+    }
+
+    /// Whether the user ever chose an account for `kind`, the default one included.
+    pub(crate) fn account_was_chosen(&self, kind: &AgentKind) -> bool {
+        self.accounts.chosen.contains_key(&kind.0)
     }
 
     /// 现在选的账号；选过的文件夹没了时用默认的。
@@ -82,8 +92,10 @@ impl Engine {
     }
 
     /// 选账号（`id` 见 [`Account::id`]）：之后启动的用它，正在运行的不受影响。
+    /// Any folder signed in from will do, also one not listed because its login is listed already.
     pub fn choose_account(&mut self, kind: &AgentKind, id: &str) -> Result<()> {
-        if !self.accounts_of(kind)?.iter().any(|a| a.id() == id) {
+        let folders = self.agents.get(kind)?.account_folders(&self.own_accounts(kind), &self.live.home);
+        if !folders.iter().any(|a| a.id() == id) {
             return Err(UserError::AccountNotFound.into());
         }
         let mut chosen = self.accounts.chosen.clone();
@@ -456,7 +468,13 @@ impl Engine {
                 return Some((chosen, true));
             }
         }
-        let accounts = self.accounts_of(kind).ok()?;
+        let mut accounts = self.accounts_of(kind).ok()?;
+        // The same login in another folder has run out with it.
+        let plugin = self.agents.get(kind).ok()?;
+        let login = |a: &Account| plugin.login(&self.live.home, a);
+        if let Some(out) = accounts.iter().find(|a| a.id() == used).and_then(login) {
+            accounts.retain(|a| a.id() == used || login(a).as_ref() != Some(&out));
+        }
         let next = next_account(&accounts, used, &exhausted_for)?;
         let mut chosen = self.accounts.chosen.clone();
         chosen.insert(kind.0.clone(), next.id());
@@ -711,6 +729,38 @@ mod tests {
         assert!(engine.set_fresh_session_on_switch(false).is_err());
         assert_eq!((engine.auto_switch_account(), engine.accounts_rev()), (Some(false), rev + 1));
         assert!(engine.fresh_session_on_switch());
+    }
+
+    /// Signed in to again elsewhere (in Orca), a login has a second folder with conversations of its own: chosen, it is
+    /// used and listed, and running out there isn't answered by going on with the same login.
+    #[test]
+    fn a_second_folder_of_one_login_can_be_chosen() {
+        let (dir, mut engine, _) = crate::engine::tests::engine_with_repo();
+        let codex = AgentKind("codex".into());
+        // The claims {"sub":"alice"} and {"sub":"bob"}.
+        let sign_in = |folder: &std::path::Path, claims: &str| {
+            std::fs::create_dir_all(folder).unwrap();
+            let auth = format!("{{\"tokens\":{{\"account_id\":\"team\",\"id_token\":\"x.{claims}.y\"}}}}");
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
+        };
+        let default = dir.path().join("codex-home");
+        sign_in(&default, "eyJzdWIiOiJhbGljZSJ9");
+        engine.live.home = Home::User.with_vars([("CODEX_HOME".to_string(), default.display().to_string())]);
+        let again = engine.own_accounts(&codex).join("again");
+        sign_in(&again, "eyJzdWIiOiJhbGljZSJ9");
+        let again = again.display().to_string();
+        let ids = |engine: &Engine| engine.accounts_of(&codex).unwrap().iter().map(Account::id).collect::<Vec<_>>();
+        assert_eq!(ids(&engine), [""]);
+
+        engine.choose_account(&codex, &again).unwrap();
+        assert_eq!(engine.chosen_account(&codex).id(), again);
+        assert_eq!(ids(&engine), ["", again.as_str()]);
+        engine.set_auto_switch_account(true).unwrap();
+        assert!(engine.ran_out(&codex, &again).is_none(), "the same login has run out too");
+        let other = engine.own_accounts(&codex).join("other");
+        sign_in(&other, "eyJzdWIiOiJib2IifQ");
+        assert_eq!(engine.ran_out(&codex, &again).map(|(a, _)| a.id()), Some(other.display().to_string()));
+        assert!(engine.choose_account(&codex, "/nowhere").is_err());
     }
 
     /// The chosen account's folder went away: phones see the default one in use, and switching from it works.

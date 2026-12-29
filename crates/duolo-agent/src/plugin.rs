@@ -11,8 +11,8 @@ use duolo_core::text::{is_older, version_in};
 use crate::accounts::{self, Account};
 use crate::hooks::{self, HookEvent};
 use crate::manifest::{
-    AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, PromptVia, Screen, TrustScope, TrustSpec, EFFORT, INSTRUCTIONS,
-    INSTRUCTIONS_JSON, SESSION, SETTINGS,
+    AskSpec, ChatEffort, FirstStart, HeadlessSpec, Keys, Manifest, PromptVia, Screen, TrustScope, TrustSpec, EFFORT,
+    INSTRUCTIONS, INSTRUCTIONS_JSON, SESSION, SETTINGS,
 };
 use crate::transcript::{self, Home, Sessions, Watch};
 use crate::trust;
@@ -179,7 +179,9 @@ impl Plugin {
 
     /// Its hooks go into its own hooks file (`hooks.file`): merges Duolo's in, running `program` (and records them
     /// as approved, `hooks.approve`). `home` is the agent's, with the variables it starts with (another account's
-    /// config folder). False when it takes them otherwise, or as for `hook_targets`.
+    /// config folder). False when it takes them otherwise, or as for `hook_targets`, or before its first start
+    /// (`[first_start]`): with them there it would show nothing until its download is done. Only that once, and
+    /// hooks already there stay: a download that never ends must not cost the hooks for good.
     pub fn install_hooks(
         &self,
         program: &Path,
@@ -192,6 +194,10 @@ impl Plugin {
         let Some(events) = self.hook_targets(version) else { return Ok(false) };
         let Some(format) = hooks::format(&spec.format) else { return Ok(false) };
         let path = home.config_file(file, spec.env.as_deref(), spec.env_file.as_deref(), worktree);
+        let started = |(dir, first): (PathBuf, &FirstStart)| dir.join(&first.started).exists();
+        if !path.exists() && !self.first_start(version, home, worktree).is_none_or(started) {
+            return Ok(false);
+        }
         let placed = format.install(&path, &hooks::shared_command(program), &events)?;
         if let Some(approval) = spec.approve.as_deref().and_then(hooks::approval) {
             let folder = path.parent().unwrap_or(Path::new("."));
@@ -199,6 +205,20 @@ impl Plugin {
             approval.approve(folder, &path, record.as_deref(), &placed)?;
         }
         Ok(true)
+    }
+
+    /// What it downloads on its first start (`[first_start]`) and the folder it goes into; None when `version` doesn't.
+    fn first_start(&self, version: Option<&str>, home: &Home, worktree: &Path) -> Option<(PathBuf, &FirstStart)> {
+        let first = self.manifest.first_start.as_ref()?;
+        if version.zip(first.until.as_deref()).is_some_and(|(version, until)| !is_older(version, until)) {
+            return None;
+        }
+        Some((home.config_file(&first.dir, first.env.as_deref(), first.env_dir.as_deref(), worktree), first))
+    }
+
+    /// It has yet to download what it needs on its first start (`[first_start]`), or is doing so. Looks on the disk.
+    pub fn first_start_pending(&self, version: Option<&str>, home: &Home, worktree: &Path) -> bool {
+        self.first_start(version, home, worktree).is_some_and(|(dir, first)| !dir.join(&first.done).exists())
     }
 
     /// What Duolo uses from a hook event. An approval asked for a tool of `[ask]` (Qwen Code asks one before its
@@ -357,20 +377,28 @@ impl Plugin {
         self.manifest.account.as_ref()?.home_env.as_deref()
     }
 
+    /// The setting of the app `app` that names the account it uses for this agent (`[account].import`, `chosen`).
+    pub fn import_choice(&self, app: &str) -> Option<&str> {
+        self.manifest.account.as_ref()?.import.iter().find(|spec| spec.name == app)?.chosen.as_deref()
+    }
+
     /// 能用的账号：默认的、在 Duolo 里添加的（`own_root` 下）、别的软件里登录好的（`home` 是用户的家目录时）。
     /// 不支持多个账号时只有默认的。只看文件夹，很快。
-    pub fn accounts(&self, own_root: &Path, home: &Home) -> Vec<Account> {
+    pub fn accounts(&self, own_root: &Path, home: &Home, in_use: &dyn Fn(&Account) -> bool) -> Vec<Account> {
         let mut found = self.account_folders(own_root, home);
         // The same login in another folder (the default one, signed in to again in Orca) is the same account with the
-        // same quota: listed once, as the first found (the default, then Duolo's, then other apps').
-        if let Some(source) = self.usage_source().and_then(crate::usage_source) {
-            let mut logins = std::collections::HashSet::new();
-            found.retain(|a| match self.usage_location(home, a).and_then(|at| source.login(&at)) {
-                Some(login) => logins.insert(login),
-                None => true,
-            });
-        }
+        // same quota: listed once, as the first found (the default, then Duolo's, then other apps'). Its other folder
+        // is listed too while it is in use: the conversations kept there go on only from there.
+        let mut logins = std::collections::HashSet::new();
+        found.retain(|a| self.login(home, a).is_none_or(|login| logins.insert(login)) || in_use(a));
         found
+    }
+
+    /// Who `account` is signed in as: the same in two folders with one login, which share its quota. None when not
+    /// signed in or its provider can't tell.
+    pub fn login(&self, home: &Home, account: &Account) -> Option<String> {
+        let source = self.usage_source().and_then(crate::usage_source)?;
+        source.login(&self.usage_location(home, account)?)
     }
 
     /// Every folder it is signed in from, the default first, each once: unlike [`Plugin::accounts`], one login in
@@ -524,6 +552,11 @@ impl Plugin {
     pub fn reads_conversation(&self) -> bool {
         let format = self.manifest.transcript.as_ref().and_then(|t| transcript::format(&t.format));
         format.is_some_and(|f| f.has_entries())
+    }
+
+    /// Its conversation isn't followed as it goes, but its database has it ([`Self::history`] gives a session's).
+    pub fn keeps_conversation(&self) -> bool {
+        !self.reads_conversation() && self.manifest.session_list.as_ref().is_some_and(|list| list.database.is_some())
     }
 
     /// 能恢复上一次会话：知道会话编号时按编号，否则看有没有"恢复这个目录里最近一次"的参数。
@@ -2539,10 +2572,14 @@ disable = ["--disable", "{feature}"]
             "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"x\"\n[account]\nhome_env = \"DUOLO_TEST_NO_HOME\"\n\
                     home = \"{DUOLO_TEST_LOGINS}/default\"\nusage = \"codex\"\n";
         let p = Plugin::new(Manifest::parse(text).unwrap(), None);
-        let ids: Vec<String> = p.accounts(&own, &Home::User).iter().map(Account::id).collect();
+        let ids = |in_use: &dyn Fn(&Account) -> bool| -> Vec<String> {
+            p.accounts(&own, &Home::User, in_use).iter().map(Account::id).collect()
+        };
         // Alice's second folder goes; Bob's and the one not signed in stay.
         let folder = |n: &str| own.join(n).display().to_string();
-        assert_eq!(ids, ["".to_string(), folder("2"), folder("3")]);
+        assert_eq!(ids(&|_| false), ["".to_string(), folder("2"), folder("3")]);
+        // Unless it is the one in use.
+        assert_eq!(ids(&|a| a.id() == folder("1")), ["".to_string(), folder("1"), folder("2"), folder("3")]);
     }
 
     #[test]

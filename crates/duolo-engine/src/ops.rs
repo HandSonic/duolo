@@ -14,10 +14,15 @@ use duolo_core::{
 
 use crate::engine::{Closed, Engine, NewTask, TaskOptions};
 
+mod belongs;
 mod history;
 pub use history::{
-    history_agents, import_session, resume_command, session_history, session_preview, History, HistoryRow,
-    HISTORY_LIMIT,
+    first_start_pending, history_agents, import_session, resume_command, session_history, session_preview,
+    unrecorded_turns, History, HistoryRow, HISTORY_LIMIT,
+};
+mod migrate;
+pub use migrate::{
+    orca_found, orca_import, orca_scan, OrcaImported, OrcaPick, OrcaScan, OrcaScanProject, OrcaScanSession,
 };
 
 // 看改动、合并、提 PR：同样不拿着锁做，见 `changes.rs`。

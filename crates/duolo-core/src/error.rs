@@ -112,6 +112,8 @@ pub enum UserError {
     HistoryUnavailable,
     #[error("the session cannot be imported from this folder")]
     SessionUnavailable,
+    #[error("Orca's data could not be read")]
+    OrcaUnreadable,
     #[error("cannot write {path}, which the agent needs to run safely: {detail}")]
     AgentFilesFailed { path: String, detail: String },
     #[error("could not verify that all MCP servers are disabled")]
@@ -520,6 +522,7 @@ impl UserError {
             Self::SessionNotKnownYet => "sessionNotKnownYet",
             Self::HistoryUnavailable => "historyUnavailable",
             Self::SessionUnavailable => "sessionUnavailable",
+            Self::OrcaUnreadable => "orcaUnreadable",
             Self::SessionUnknown => "sessionUnknown",
             Self::AgentFilesFailed { .. } => "agentFilesFailed",
             Self::McpVerificationFailed { servers } if servers.is_empty() => "mcpVerificationFailed",
@@ -1037,6 +1040,7 @@ mod tests {
             UserError::SessionUnknown,
             UserError::HistoryUnavailable,
             UserError::SessionUnavailable,
+            UserError::OrcaUnreadable,
             UserError::AgentFilesFailed { path: "p".into(), detail: "d".into() },
             UserError::McpVerificationFailed { servers: String::new() },
             UserError::McpVerificationFailed { servers: "example".into() },

@@ -56,7 +56,8 @@ pub struct SessionView {
     pub folder: String,
     /// The project that folder is in; None: resuming adds one.
     pub project: Option<String>,
-    /// The folder inside that project's root; empty at the root or in no project.
+    /// The folder inside that project's root; empty at the root or in no project. The whole path in a worktree of the
+    /// project's repository that is elsewhere.
     pub inside: String,
     /// The nested repository it works in.
     pub repo: Option<String>,
@@ -70,6 +71,63 @@ pub struct SessionHistoryView {
     pub sessions: Vec<SessionView>,
     /// Only the newest were read: there are more.
     pub more: bool,
+}
+
+/// What can be moved over from Orca (`orca_scan`).
+#[derive(Debug, Serialize)]
+pub struct OrcaScanView {
+    pub projects: Vec<OrcaProjectView>,
+    /// How many of its projects are on other computers, which are left out.
+    pub remote: usize,
+    /// Agents with accounts signed in to in Orca: the name and how many.
+    pub accounts: Vec<(String, usize)>,
+    /// Agents whose sessions could not be read, by name.
+    pub failed: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OrcaProjectView {
+    pub path: String,
+    pub name: String,
+    /// The Duolo project it already is.
+    pub project: Option<String>,
+    /// Why it can't be added.
+    pub problem: Option<crate::error::Error>,
+    /// The branch new tasks start from and the command they run first, as set in Orca.
+    pub base: Option<String>,
+    pub setup: Option<String>,
+    /// The last session in each of its checkouts, newest first.
+    pub sessions: Vec<OrcaSessionView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OrcaSessionView {
+    pub id: String,
+    pub title: String,
+    /// Unix seconds.
+    pub updated: u64,
+    /// The agent's kind.
+    pub kind: String,
+    pub folder: String,
+    /// The task already resuming it.
+    pub task: Option<u64>,
+}
+
+/// A session chosen to be moved over (`orca_import`).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OrcaPickArg {
+    pub folder: String,
+    pub kind: String,
+    pub session: String,
+}
+
+/// What was moved over (`orca_import`).
+#[derive(Debug, Serialize)]
+pub struct OrcaImportedView {
+    pub projects: usize,
+    pub tasks: usize,
+    /// What could not be, by its folder, and why.
+    pub failed: Vec<(String, crate::error::Error)>,
 }
 
 /// One turn of a session's conversation (`session_preview`).

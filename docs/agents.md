@@ -102,8 +102,8 @@ home_env = "TOY_HOME"      # 选账号的环境变量
 home = "~/.toy"            # 不设 home_env 时它用的文件夹（默认账号）
 share = ["sessions"]       # 新账号的文件夹里链接到默认文件夹的：对话记录共用，换了账号能接着做
 import = [                 # 别的软件里登录好的账号文件夹，一段 * 是每个账号一个；直接用，不复制令牌
-  { name = "Other", macos = ["~/Library/Application Support/other/toy-accounts/*/home"] },
-]
+  { name = "Other", macos = ["~/Library/Application Support/other/toy-accounts/*/home"], chosen = "activeToyAccountId" },
+]                          # chosen (optional): that app's setting naming the account in use (the `*`), for moving over from it
 limit_errors = ["rate_limit"]  # 额度用完时它报的错误类型（钩子、聊天协议里的）：自动换下一个账号接着做，见下面「额度用完换账号」
 usage = "claude"           # Quota source in duolo-agent/src/usage_sources/ (part of Duolo, not a plugin).
 own_provider = { file = "config.toml", key = "model_provider", builtin = ["openai"] }
@@ -242,6 +242,12 @@ args = ["--settings", "{settings}"]   # Pass settings at launch, or use file bel
 events = { SessionStart = "1.0.62", PreToolUse = "1.0.23", PostToolUse = "1.0.23" }
 # Restrict tool events to avoid starting a process on every call.
 matchers = { PreToolUse = "AskUserQuestion", PostToolUse = "AskUserQuestion" }
+
+[first_start]              # Optional. What it downloads for itself the first time, before it may show anything.
+dir = ".toy"               # The folder it downloads into. env and env_dir as env and env_file in [hooks].
+started = ".gitignore"     # Written there before the download. Until it is there, Duolo leaves its hooks to the next start.
+done = "node_modules/.package-lock.json"  # Written last. Until it is there, an empty terminal says it is downloading.
+# until = "2.0.0"          # The first version that no longer does this.
 
 [ask]                      # Read questions from PreToolUse and send terminal keys in steps (see ask.rs).
 tools = ["AskUserQuestion"]           # A permission request for one of these tools is the form itself.

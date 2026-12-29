@@ -119,12 +119,13 @@ mod tests {
         let home = crate::Home::At(dir.path().into());
         let install = |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, dir.path()).unwrap();
         assert!(!install("1.18.28"));
-        assert!(install("2.6.6"));
+        // One an earlier Duolo placed is kept up to date, whether its download is done or not.
+        assert!(install("1.19.6"));
         let installed = std::fs::read_to_string(&file).unwrap();
         assert!(installed.contains("export default"));
         assert!(installed.contains("async setup(ctx)"));
         assert!(!installed.contains("export const DuoloHooks"));
-        assert!(install("1.19.6"));
+        assert!(install("2.6.6"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), installed);
 
         let Some(node) = process::find("node") else { return };
@@ -148,6 +149,33 @@ mod tests {
         ];
         let events = hook::take_events(dir.path());
         assert_eq!(events, [expected.as_slice(), expected.as_slice()].concat());
+    }
+
+    /// V1 shows nothing until its first download is done when any plugin is there.
+    #[test]
+    fn opencodes_plugin_is_left_out_of_its_first_start_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join(".config/opencode");
+        let file = config.join("plugins/duolo-hooks.js");
+        let registry = crate::Registry::builtin();
+        let plugin = registry.get(&duolo_core::AgentKind("opencode".into())).unwrap();
+        let home = crate::Home::At(dir.path().into());
+        let install = |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, dir.path()).unwrap();
+        let pending = |version| plugin.first_start_pending(Some(version), &home, dir.path());
+
+        assert!(!install("1.19.6") && !file.exists());
+        assert!(pending("1.19.6"));
+        // V2 doesn't wait for it.
+        assert!(!pending("2.6.6") && install("2.6.6"));
+        std::fs::remove_file(&file).unwrap();
+        // Started once, and the registry can't be reached: placed all the same, or it would never be.
+        std::fs::write(config.join(".gitignore"), "node_modules").unwrap();
+        assert!(pending("1.19.6") && install("1.19.6") && file.exists());
+        // npm set to keep no `package-lock.json` still writes its own record, last.
+        std::fs::create_dir_all(config.join("node_modules")).unwrap();
+        assert!(pending("1.19.6"));
+        std::fs::write(config.join("node_modules/.package-lock.json"), "{}").unwrap();
+        assert!(!pending("1.19.6") && install("1.19.6"));
     }
 
     #[test]

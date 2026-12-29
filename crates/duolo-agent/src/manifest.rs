@@ -68,6 +68,9 @@ pub struct Manifest {
     pub trust: Option<TrustSpec>,
     #[serde(default)]
     pub hooks: Option<HooksSpec>,
+    /// What it downloads for itself the first time it starts.
+    #[serde(default)]
+    pub first_start: Option<FirstStart>,
     /// Its questions to the user as a form, answered by keys in its terminal (see the `ask` module).
     #[serde(default)]
     pub ask: Option<AskSpec>,
@@ -134,6 +137,9 @@ pub struct AppSpec {
     pub macos: Vec<String>,
     pub windows: Vec<String>,
     pub linux: Vec<String>,
+    /// With `[account].import`: the app's setting that names the account it uses now (the `*` of its folder), for
+    /// moving over from that app.
+    pub chosen: Option<String>,
 }
 
 impl AppSpec {
@@ -694,6 +700,26 @@ pub struct HooksSpec {
     pub matchers: std::collections::BTreeMap<String, String>,
 }
 
+/// What the agent downloads for itself on its first start. It may show nothing until that is done, for minutes on a
+/// slow network: Duolo's hooks, which would make it wait, are left to the next start, and an empty terminal says why.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstStart {
+    /// The folder it downloads into: relative to the user's home, or `env_dir` under `env` (as `[hooks].file`).
+    pub dir: String,
+    #[serde(default)]
+    pub env: Option<String>,
+    #[serde(default)]
+    pub env_dir: Option<String>,
+    /// What it writes there on every first start before it downloads anything: there, it has been started before.
+    pub started: String,
+    /// What is written there last, however the download is set up: there, it has everything.
+    pub done: String,
+    /// The first version that no longer does this.
+    #[serde(default)]
+    pub until: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivateServer {
@@ -893,6 +919,7 @@ impl Manifest {
             history: None,
             trust: None,
             hooks: None,
+            first_start: None,
             ask: None,
             session_list: None,
             env: EnvSpec::default(),
@@ -1013,6 +1040,14 @@ impl Manifest {
                     duolo_core::text::parse_version(since).is_some(),
                     "args_since.{arg} must be a version like 1.2.3"
                 );
+            }
+        }
+        if let Some(first) = &self.first_start {
+            let paths = [&first.dir, &first.started, &first.done];
+            ensure!(paths.iter().all(|p| !Path::new(p).is_absolute()), "the paths of first_start are relative");
+            ensure!(first.env.is_some() == first.env_dir.is_some(), "first_start.env and env_dir go together");
+            if let Some(until) = &first.until {
+                ensure!(duolo_core::text::parse_version(until).is_some(), "first_start.until must look like 1.2.3");
             }
         }
         if let Some(hooks) = &self.hooks {

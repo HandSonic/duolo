@@ -46,7 +46,7 @@ home_env = "CODEX_HOME"
 home = "~/.codex"
 share = ["sessions", "archived_sessions", "history.jsonl", "config.toml", "AGENTS.md", "prompts", "skills", "rules"]
 import = [
-  { name = "Orca", macos = ["~/Library/Application Support/orca/codex-accounts/*/home"], linux = ["~/.config/orca/codex-accounts/*/home"], windows = ["{APPDATA}/orca/codex-accounts/*/home"] },
+  { name = "Orca", macos = ["~/Library/Application Support/orca/codex-accounts/*/home"], linux = ["~/.config/orca/codex-accounts/*/home"], windows = ["{APPDATA}/orca/codex-accounts/*/home"], chosen = "activeCodexManagedAccountId" },
 ]
 # 聊天模式（app-server）里一轮失败时的 codexErrorInfo。终端里没有钩子报这个，只能手动换。
 limit_errors = ["usageLimitExceeded"]

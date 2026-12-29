@@ -98,7 +98,7 @@ mod tests {
             name: "App".into(),
             macos: vec!["{root}/app/profiles/*/home".into()],
             linux: vec!["{root}/app/profiles/*/home".into()],
-            windows: Vec::new(),
+            ..Default::default()
         };
         let expand = |p: &str| PathBuf::from(p.replace("{root}", &root.display().to_string()));
         let found = imported(&spec, expand);

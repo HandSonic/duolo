@@ -206,6 +206,25 @@ pub async fn import_session(
 }
 
 #[tauri::command]
+pub async fn orca_found(app: AppHandle) -> Res<bool> {
+    blocking(app, |state| host::orca_found(state)).await
+}
+
+#[tauri::command]
+pub async fn orca_scan(app: AppHandle) -> Res<view::OrcaScanView> {
+    blocking(app, |state| host::orca_scan(state)).await
+}
+
+#[tauri::command]
+pub async fn orca_import(
+    app: AppHandle,
+    projects: Vec<String>,
+    sessions: Vec<view::OrcaPickArg>,
+) -> Res<view::OrcaImportedView> {
+    blocking(app, move |state| host::orca_import(state, projects, sessions)).await
+}
+
+#[tauri::command]
 pub async fn session_preview(
     app: AppHandle,
     folder: String,
@@ -1262,6 +1281,16 @@ pub async fn withdraw_waiting(app: AppHandle, task: u64, agent: u32, message: u6
 #[tauri::command]
 pub fn move_waiting(state: State<'_, AppState>, task: u64, agent: u32, message: u64, before: Option<u64>) -> Res<bool> {
     Ok(host::move_waiting(&state.host, task, agent, message, before)?)
+}
+
+#[tauri::command]
+pub async fn first_start_pending(app: AppHandle, task: u64, agent: u32) -> Res<bool> {
+    blocking(app, move |state| host::first_start_pending(&state.host, task, agent)).await
+}
+
+#[tauri::command]
+pub async fn unrecorded_turns(app: AppHandle, task: u64, agent: u32) -> Res<Option<Vec<view::TurnView>>> {
+    blocking(app, move |state| host::unrecorded_turns(&state.host, task, agent)).await
 }
 
 /// Async: it may wait for the agent to tell.

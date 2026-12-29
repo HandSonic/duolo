@@ -30,6 +30,7 @@ import { AccountSettings } from "./AccountSettings";
 import { AgentSettings } from "./AgentSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { ErrorReportSettings } from "./ErrorReports";
+import { OrcaMigration, useOrcaFound } from "./OrcaMigration";
 import { PhoneSettings } from "./PhoneSettings";
 import { HostSettings } from "./SshSettings";
 import { StorageLocation } from "./StorageLocation";
@@ -54,6 +55,7 @@ const KEYWORDS: Record<Tab, MessageKey[]> = {
     "access.microphone",
     "access.disk",
     "access.files",
+    "orca.title",
     "settings.notifications",
     "settings.notifyNeedsYou",
     "settings.notifyDone",
@@ -322,6 +324,8 @@ function General({ env, onError, accessPath }: { env: Check[] | null; onError(er
   const [worktree, setWorktree] = useState<boolean | null>(null);
   const [openAside, setOpenAside] = useState(filesOpenAside);
   const installed = agentOptions(env).filter((a) => a.installed);
+  const orca = useOrcaFound();
+  const [moving, setMoving] = useState(false);
 
   useEffect(() => {
     api.projectsByRecent().then(setByRecent, onError);
@@ -529,6 +533,18 @@ function General({ env, onError, accessPath }: { env: Check[] | null; onError(er
           </label>
         )}
       </div>
+      {orca && (
+        <div className="settings-card">
+          <div className="settings-row">
+            <span className="grow">
+              {t("orca.title")}
+              <span className="settings-hint">{t("orca.hint")}</span>
+            </span>
+            <button className="btn small" onClick={() => setMoving(true)}>{t("orca.open")}</button>
+          </div>
+        </div>
+      )}
+      {moving && <OrcaMigration onClose={() => setMoving(false)} />}
       {dispatch && <BotSettings env={env} onError={onError} />}
       {/* Duolo's notification channels; plugins only decide when to remind (`notify/task`). */}
       {!__WEB__ && (

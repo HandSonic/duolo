@@ -450,6 +450,8 @@ fn indexed_file(
     }
     let index = matched?;
     let mut row = HistoricalSession::in_file(&id, title.as_deref(), path);
+    // Gemini CLI writes the file, with its own context in it, before the user says anything.
+    row.empty = title.is_none() && fs::metadata(path).is_ok_and(|m| m.len() <= super::HEAD_BYTES);
     if wanted.is_some() {
         row.messages = if gemini_log { gemini_excerpt(path) } else { excerpt(path, message) };
     }
@@ -770,6 +772,24 @@ mod tests {
             assert_eq!(plugin.history(cwd, &home, vec![], Some("s")).unwrap().len(), 1);
             assert!(plugin.history(Path::new("/other"), &home, vec![], None).unwrap().is_empty(), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_gemini_session_nobody_said_anything_in_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::At(dir.path().into());
+        let context = r#"{"sessionId":"s","kind":"main"}
+{"type":"user","content":[{"text":"<session_context>\nThis is the Gemini CLI.\n</session_context>"}]}
+"#;
+        write(&dir.path().join(".gemini/tmp/shop/.project_root"), "/work/shop");
+        write(&dir.path().join(".gemini/tmp/shop/chats/session-a.jsonl"), context);
+        let said = context.replace(r#""s""#, r#""t""#) + r#"{"type":"user","content":[{"text":"Change tax"}]}"#;
+        write(&dir.path().join(".gemini/tmp/shop/chats/session-b.jsonl"), &said);
+        let gemini = Registry::builtin().get(&AgentKind("gemini".into())).unwrap().clone();
+        let mut rows = gemini.history(Path::new("/work/shop"), &home, vec![], None).unwrap();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        let found: Vec<_> = rows.iter().map(|r| (r.id.as_str(), r.title.as_str(), r.empty)).collect();
+        assert_eq!(found, [("s", "s", true), ("t", "Change tax", false)]);
     }
 
     #[test]

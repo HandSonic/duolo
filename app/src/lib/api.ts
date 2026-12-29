@@ -530,7 +530,8 @@ export interface HistoricalSession {
   folder: string;
   /** The project that folder is in; null: resuming adds one. */
   project: string | null;
-  /** The folder inside that project's root; empty at the root. Absent from an older remote host. */
+  /** The folder inside that project's root; empty at the root. The whole path in a worktree of its repository that is
+   * elsewhere. Absent from an older remote host. */
   inside?: string;
   /** The nested repository it works in. */
   repo: string | null;
@@ -545,6 +546,51 @@ export interface SessionHistory {
   sessions: HistoricalSession[];
   /** Only the newest were read: there are more. */
   more: boolean;
+}
+
+/** What can be moved over from Orca (`orca_scan`). */
+export interface OrcaScan {
+  projects: OrcaProject[];
+  /** How many of its projects are on other computers, which are left out. */
+  remote: number;
+  /** Agents with accounts signed in to in Orca: the name and how many. */
+  accounts: [string, number][];
+  /** Agents whose sessions could not be read, by name. */
+  failed: string[];
+}
+
+export interface OrcaProject {
+  path: string;
+  name: string;
+  /** The Duolo project it already is. */
+  project: string | null;
+  /** Why it can't be added: an error as a command's. */
+  problem: { code: string } | null;
+  /** The branch new tasks start from and the command they run first, as set in Orca. */
+  base: string | null;
+  setup: string | null;
+  /** The last session in each of its checkouts, newest first. */
+  sessions: OrcaSession[];
+}
+
+export interface OrcaSession {
+  id: string;
+  title: string;
+  /** Unix seconds. */
+  updated: number;
+  /** The agent's kind. */
+  kind: string;
+  folder: string;
+  /** The task already resuming it. */
+  task: number | null;
+}
+
+/** What was moved over (`orca_import`). */
+export interface OrcaImported {
+  projects: number;
+  tasks: number;
+  /** What could not be, by its folder, and the error. */
+  failed: [string, unknown][];
 }
 
 /** One turn of a session's conversation (`session_preview`). */
@@ -1837,6 +1883,12 @@ export const api = {
     project === null && host
       ? hostCall<number>(host, "import_session", { project: null, folder, kind, session }).then((id) => remoteTask(host, id))
       : invoke<number>("import_session", { project, folder, kind, session }),
+  /** Whether Orca was used on this computer. */
+  orcaFound: () => invoke<boolean>("orca_found"),
+  orcaScan: () => invoke<OrcaScan>("orca_scan"),
+  /** Moves over projects (by their paths in Orca) and sessions; what fails is in the answer, the rest goes on. */
+  orcaImport: (projects: string[], sessions: { folder: string; kind: string; session: string }[]) =>
+    invoke<OrcaImported>("orca_import", { projects, sessions }),
   /** A session's latest turns. */
   sessionPreview: (folder: string, kind: string, session: string, host?: string) =>
     host
@@ -2057,6 +2109,10 @@ export const api = {
   sendWaitingNow: (r: AgentRef, message: number) => invoke<void>("send_waiting_now", { ...r, message }),
   /** Moves a waiting chat message before another, or behind all; false when it was read meanwhile. */
   moveWaiting: (r: AgentRef, message: number, before: number | null) => invoke<boolean>("move_waiting", { ...r, message, before }),
+  /** Whether the agent still downloads what it needs on its first start (its terminal may stay empty meanwhile). */
+  firstStartPending: (r: AgentRef) => invoke<boolean>("first_start_pending", { ...r }),
+  /** The latest turns of a terminal agent whose conversation isn't in `taskEvents`; null for the others. */
+  unrecordedTurns: (r: AgentRef) => invoke<SessionTurn[] | null>("unrecorded_turns", { ...r }),
   chatCommands: (r: AgentRef) => invoke<ChatCommand[]>("chat_commands", { ...r }),
   toolDetail: (r: AgentRef, call: string) => invoke<ToolDetail | null>("tool_detail", { ...r, call }),
   stopBackground: (r: AgentRef, id: string) => invoke<boolean>("stop_background", { ...r, id }),

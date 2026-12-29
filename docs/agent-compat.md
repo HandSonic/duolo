@@ -215,6 +215,10 @@ Codex 回复里的会话编号要和要接的一致，Claude Code 的接回参�
   - Devin（并进 `~/.config/devin/config.json`，Windows 用 `%APPDATA%/devin/config.json`）、Muse（`managed_hooks_path` 指向 Duolo 自己的文件）、
     jcode（并进 `~/.jcode/config.toml`）、Amp（插件）：照 Orca 的代码和样例，没装，未实测。
   - OpenCode：插件目录放 `duolo-hooks.js`，接收主会话开始、请求授权、执行失败和 `question` 工具的事件。
+    1.x 第一次启动要往配置目录装一个 npm 包，只要有插件就等装完才画界面（网络不通时几分钟都是黑的，1.19.6 实测），
+    所以第一次启动不放这个脚本，从第二次起都放，已经放了的不删（插件声明的 `[first_start]`）；第一次靠画面和 `[session_list]`。
+    "启动过"看它下载前就写的 `.gitignore`，"下载完了"看 npm 最后写的 `node_modules/.package-lock.json`：
+    `package-lock.json` 在 npm 关掉锁文件时永远没有。下载源一直连不上时，第二次起会等，空终端上有说明。
     同一个默认导出提供 V1（1.18.29 起）的 `server` 和 V2 的 `setup`，已在 1.19.6 和 2.6.6 实测。
     V2 终端任务装好钩子后带 `--standalone`，让运行插件的服务继承这个任务的 `DUOLO_HOOK_DIR`。
     显式指定 `--server` 时仍连接指定的服务，无法保证收到任务钩子。
