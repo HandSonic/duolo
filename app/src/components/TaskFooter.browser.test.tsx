@@ -129,6 +129,24 @@ it("offers a pull request and merging side by side", async () => {
   expect([box.top, box.height]).toEqual([0, window.innerHeight]);
 });
 
+it("dismisses only the branch picker on Escape, keeping the merge dialog open", async () => {
+  await render({ base: "main", ahead: true, uncommitted: true, conflicts: [] });
+  await act(async () => merge()!.querySelectorAll<HTMLButtonElement>(".btn")[1].click());
+  const dialog = document.querySelector<HTMLElement>(".dialog")!;
+  await act(async () => dialog.querySelector<HTMLButtonElement>(".pr-base")!.click());
+  const search = dialog.querySelector<HTMLInputElement>(".menu-search input")!;
+  const escape = (target: HTMLElement, isComposing = false) => act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing }));
+  });
+  await escape(search, true);
+  expect(search.isConnected).toBe(true);
+  await escape(search);
+  expect(dialog.isConnected).toBe(true);
+  expect(search.isConnected).toBe(false);
+  await escape(dialog);
+  expect(dialog.isConnected).toBe(false);
+});
+
 it("commits, merges into the branch picked and pushes, in one confirmation", async () => {
   const { merges } = await render({ base: "main", ahead: true, uncommitted: true, conflicts: [] });
   await act(async () => merge()!.querySelectorAll<HTMLButtonElement>(".btn")[1].click());

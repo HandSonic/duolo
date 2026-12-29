@@ -14,13 +14,14 @@ export function Dialog({ title, onDone, children }: { title: string; onDone(): v
   useModalFocus(box);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !composing(e)) {
+      if (e.key === "Escape" && !e.defaultPrevented && !composing(e)) {
         e.preventDefault();
         onDone();
       }
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    // Let nested popovers handle Escape first, so closing the branch picker keeps the draft.
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [onDone]);
   return createPortal(
     <div className="scrim" onMouseDown={onDone}>
