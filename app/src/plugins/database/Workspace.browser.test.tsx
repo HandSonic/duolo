@@ -358,14 +358,14 @@ it("runs a statement that changes data only after it is confirmed", async () => 
 });
 
 /** Opens the table `items` with two rows and returns helpers for its cells. */
-async function table(affected: (sql: string) => number, now: (string | null)[][] = [["1", "one"], ["2", null]]) {
+async function table(affected: (sql: string) => number, now: (string | null)[][] = [["1", "one"], ["2", null]], page?: (string | null)[][]) {
   const w = await open({
     library: [entry("a", "A", { target: postgres })],
     run: (op) => {
       if (op.action === "execute") return answer([], [], { affected: affected(op.sql!) });
       if (op.action !== "query" || !op.sql!.includes("items")) return null;
       // Read again by key before saving: as the rows are by then.
-      return answer(["id", "body"], / WHERE \(/.test(op.sql!) ? now.filter(([id]) => new RegExp(`= '?${id}'?\\)`).test(op.sql!)) : [["1", "one"], ["2", null]]);
+      return answer(["id", "body"], / WHERE \(/.test(op.sql!) ? now.filter(([id]) => new RegExp(`= '?${id}'?\\)`).test(op.sql!)) : page?.slice() ?? [["1", "one"], ["2", null]]);
     },
   });
   await w.click(w.all(".db-item.is-table button")[0]);
@@ -404,6 +404,30 @@ it("keeps changes to a table in the grid until they are saved, by key", async ()
     expect(others).toEqual([]);
     expect(saved.sql).toMatch(/^UPDATE .*items.* SET .*body.* = 'it''s' WHERE .*id.* = '?1'?$/);
     expect(w.box.querySelector(".db-pending")).toBeNull();
+  } finally {
+    await w.close();
+  }
+});
+
+it("keeps the original conflict check when editing a pending cell again after refresh", async () => {
+  const page = [["1", "one"]];
+  const { w, cell, edit } = await table(() => 1, page, page);
+  try {
+    await edit(0, 1, "draft");
+    page[0] = ["1", "theirs"];
+    await w.press("Refresh");
+    expect(cell(0, 1).textContent).toBe("draft");
+    await edit(0, 1, "revised draft");
+    await w.click(w.box.querySelector<HTMLElement>(".db-foot .primary")!);
+    expect(w.ran().filter((op) => op.action === "execute")).toEqual([]);
+    expect(w.box.querySelector(".db-strip")!.textContent).toContain("changed or deleted elsewhere");
+    expect(cell(0, 1).textContent).toBe("revised draft");
+
+    await w.press("Discard");
+    expect(cell(0, 1).textContent).toBe("theirs");
+    await edit(0, 1, "new edit");
+    await w.click(w.box.querySelector<HTMLElement>(".db-foot .primary")!);
+    expect(w.ran().filter((op) => op.action === "execute")).toHaveLength(1);
   } finally {
     await w.close();
   }
