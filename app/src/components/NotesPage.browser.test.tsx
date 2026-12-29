@@ -132,6 +132,32 @@ it("saves what was just typed when the page is left", async () => {
   expect(disk[`${DIR}/ideas.md`]).toBe("# Ideas\nfirst\nsecond");
 });
 
+it("keeps the note opened while a different note is being renamed", async () => {
+  disk[`${DIR}/other.md`] = "# Other\n";
+  let finish!: () => void;
+  vi.spyOn(api, "renameDocument").mockImplementation(async (path, to, place) => {
+    await new Promise<void>((resolve) => { finish = resolve; });
+    disk[full(to, place)] = disk[full(path, place)];
+    delete disk[full(path, place)];
+  });
+  await act(async () => root.render(<Page />));
+  const open = (index: number) => act(async () => host.querySelectorAll<HTMLButtonElement>(".notes-row-open")[index].click());
+  await open(0);
+  await shows("# Ideas\nfirst\n");
+  await act(async () => button("More").click());
+  await act(async () => byText("Rename").click());
+  const name = host.querySelector<HTMLInputElement>(".files-name-input")!;
+  name.value = "plan";
+  await act(async () => name.blur());
+  await open(1);
+  await shows("# Other\n");
+  await act(async () => finish());
+  expect(disk[`${DIR}/plan.md`]).toBe("# Ideas\nfirst\n");
+  expect(editor().state.doc.toString()).toBe("# Other\n");
+  expect(JSON.parse(localStorage.getItem("duolo.notes.last")!).path).toBe("other.md");
+  expect(errors).toEqual([]);
+});
+
 it("deletes a note for good, with what was typed last", async () => {
   await act(async () => root.render(<Page />));
   await act(async () => host.querySelector<HTMLButtonElement>(".notes-row-open")!.click());
