@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUp, ChevronDown, Database, MessageSquarePlus, SquareTerminal, Sparkles, Table2, X } from "lucide-react";
 import { useT } from "../../i18n";
 import { composing, kbd } from "../../lib/platform";
@@ -8,10 +8,19 @@ import type { DatabaseAccess, DatabaseConnection } from "./api";
 
 export interface AskTarget { key: string; label: string; hint?: string; to: PageAsk["to"] }
 
-/** What is being written, also while the page is closed. */
-let draft = "";
+/** The same draft and pending send follow the form between the empty page and an open tab. */
+let draft = { text: "", busy: false };
+const listeners = new Set<() => void>();
+const subscribe = (notify: () => void) => {
+  listeners.add(notify);
+  return () => void listeners.delete(notify);
+};
+function setDraft(text: string, busy = false) {
+  draft = { text, busy };
+  listeners.forEach((notify) => notify());
+}
 /** Tests only. */
-export const forgetDraft = () => void (draft = "");
+export const forgetDraft = () => setDraft("");
 
 const TRIES = ["db.try.overview", "db.try.trend", "db.try.odd"] as const;
 
@@ -35,12 +44,10 @@ export function AskBar({ connection, level, onLevel, auto, onAuto, refs, onRefs,
   onSend(text: string): Promise<boolean>;
 }) {
   const t = useT();
-  const [text, setText] = useState(draft);
+  const { text, busy } = useSyncExternalStore(subscribe, () => draft);
   const [inside, setInside] = useState(false);
   const [menu, setMenu] = useState<"level" | "target" | null>(null);
-  const [busy, setBusy] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => void (draft = text), [text]);
   const focused = useRef(focus);
   useEffect(() => {
     if (focused.current === focus) return;
@@ -55,15 +62,13 @@ export function AskBar({ connection, level, onLevel, auto, onAuto, refs, onRefs,
   }, [text, hero]);
   const send = async () => {
     const said = text.trim();
-    if (!said || busy) return;
-    setBusy(true);
+    if (!said || draft.busy) return;
+    setDraft(text, true);
+    let sent = false;
     try {
-      if (!(await onSend(said))) return;
-      // Sent, the page makes room for the chat and this is gone before it could draw again.
-      draft = "";
-      setText("");
+      sent = await onSend(said);
     } finally {
-      setBusy(false);
+      setDraft(sent ? "" : text);
     }
   };
   const open = hero || inside || !!menu || !!text || refs.length > 0;
@@ -101,7 +106,7 @@ export function AskBar({ connection, level, onLevel, auto, onAuto, refs, onRefs,
           value={text}
           placeholder={t("db.askPlaceholder")}
           aria-label={t("db.askAgent")}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== "Enter" || e.shiftKey || composing(e.nativeEvent)) return;
             e.preventDefault();
@@ -163,7 +168,7 @@ export function AskBar({ connection, level, onLevel, auto, onAuto, refs, onRefs,
         {form}
         <div className="db-tries">
           {TRIES.map((key) => (
-            <button key={key} onClick={() => { setText(t(key)); input.current?.focus(); }}>
+            <button key={key} disabled={busy} onClick={() => { setDraft(t(key)); input.current?.focus(); }}>
               <Sparkles size={13} strokeWidth={1.75} />
               {t(key)}
             </button>
