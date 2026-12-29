@@ -165,15 +165,24 @@ impl Ways {
         let Some(plugin) = self.plugin else { return Ok(self.way) };
         // The first copy that runs, as an environment check finds it: this may be a process where none came before.
         plugin.learn_version();
-        let version = process::version_in_folder(&self.way.reviewer.asked(), &plugin.version_args(), copy);
+        // A program of its own for reviews has versions of its own.
+        let own = plugin.review_program().filter(|_| matches!(self.way.reviewer, Reviewer::Command { .. }));
+        let ask = plugin.version_args_of(own.unwrap_or(plugin.command()));
+        let version = process::version_in_folder(&self.way.reviewer.asked(), &ask, copy);
         // One that doesn't say is taken for a current one, as everywhere.
         let older_than = |min: &str| version.as_ref().filter(|version| duolo_core::text::is_older(version, min));
-        if let Some((minimum, version)) = plugin.minimum_version().and_then(|min| Some((min, older_than(min)?))) {
+        let minimum = plugin.minimum_version().filter(|_| own.is_none());
+        if let Some((minimum, version)) = minimum.and_then(|min| Some((min, older_than(min)?))) {
             return Err(Failed::said(tf("env.tooOld", &[("version", version), ("minimum", &minimum)])));
         }
         let mut way = match self.older {
             Some(older) if older_than(&older.minimum).is_some() => {
-                older.way.ok_or_else(|| Failed::said(UserError::ReviewNotConfigured.localized()))?
+                let way = older.way.ok_or_else(|| Failed::said(UserError::ReviewNotConfigured.localized()))?;
+                if own.is_some() {
+                    // The terminal's program, not asked yet.
+                    return Self { plugin: Some(plugin), way, older: None }.pick(copy);
+                }
+                way
             }
             _ => self.way,
         };

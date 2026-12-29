@@ -785,7 +785,7 @@ export interface Check {
   app: string;
   /** That desktop app can be opened from Duolo; missing from older hosts. */
   appOpens?: boolean;
-  /** Not installed, but this other command of the same product is (`dsh` without `dsh-tui`); missing from older hosts. */
+  /** `command` isn't installed, but this other one of the same product is (`dsh` without `dsh-tui`): with `ok`, enough for chat, and `version` is its. Missing from older hosts. */
   part?: string;
   /** Its command is there but can't be run (a script whose Node is gone). */
   broken?: boolean;
@@ -918,8 +918,8 @@ export interface SetupExit {
   run: number;
   success: boolean;
   /** Why it failed, when Duolo knows. */
-  cause?: "nodeNeeded" | "nodeMissing" | "nodeTooOld" | "permission" | "network";
-  /** The Node it needs (`nodeNeeded`). */
+  cause?: "nodeNeeded" | "nodeMissing" | "nodeTooOld" | "toolTooOld" | "permission" | "network";
+  /** The Node it needs (`nodeNeeded`), or the other command and its version (`toolTooOld`). */
   detail?: string;
   /** Agents on this computer that could install it instead, the default writer first. */
   helpers?: string[];

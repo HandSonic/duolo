@@ -2536,7 +2536,11 @@ impl Engine {
         let kind = kind.cloned().or_else(|| self.reviewer_of(task).ok());
         let Some(plugin) = kind.and_then(|kind| self.available_agent(&kind).ok()) else { return Vec::new() };
         let own = plugin.review().filter(|_| plugin.reviews_by_own_command());
-        vec![own.map_or_else(|| plugin.command().to_string(), |command| command.program().to_string())]
+        if let Some(own) = own {
+            return vec![own.program().to_string()];
+        }
+        let programs = std::iter::once(plugin.command()).chain(plugin.review_program());
+        programs.map(str::to_string).collect()
     }
 
     /// 写代码的 Agent 回应最近一次审阅的第 `item` 条：改了，或者不改（`note` 说明怎么改的、为什么不改）。
@@ -2910,7 +2914,8 @@ impl Engine {
         let in_chat = self.runs_in_chat(key);
         let Ok(plugin) = self.plugin_of(key) else { return Vec::new() };
         let chat = plugin.chat().filter(|_| in_chat || either).map(|chat| chat.program);
-        let terminal = (!in_chat || either).then(|| plugin.command().to_string());
+        // It chats because the terminal's command was missing when last looked for: that may have changed.
+        let terminal = (!in_chat || either || plugin.chats_alone()).then(|| plugin.command().to_string());
         let mut programs: Vec<String> = chat.into_iter().chain(terminal).collect();
         programs.dedup();
         programs

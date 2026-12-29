@@ -143,6 +143,11 @@ impl Registry {
             let declared = plugin.app_places().to_vec();
             duolo_core::process::set_fallback(plugin.command(), declared, move || owned.app_commands());
         }
+        for plugin in found.iter().filter(|p| !p.app_chat_places().is_empty() && !renamed(p)) {
+            let owned = plugin.clone();
+            let declared = plugin.app_chat_places().to_vec();
+            duolo_core::process::set_fallback(plugin.chat_command(), declared, move || owned.app_chat_commands());
+        }
         (found, problems)
     }
 
@@ -213,16 +218,25 @@ impl Registry {
     /// Looks for the agents' commands not looked for yet, which can take seconds: before taking the engine's lock, so
     /// that what is asked of them under it is known (`process::find_known`).
     pub fn look_up_commands(&self) {
-        duolo_core::process::look_up(self.iter().map(Plugin::command));
+        duolo_core::process::look_up(self.iter().flat_map(Plugin::commands));
     }
 
     /// [`Registry::look_up_commands`] has nothing left to look for.
     pub fn commands_known(&self) -> bool {
-        duolo_core::process::all_known(self.iter().map(Plugin::command))
+        duolo_core::process::all_known(self.iter().flat_map(Plugin::commands))
     }
 
     pub fn get(&self, kind: &AgentKind) -> Result<&Plugin, UserError> {
         self.find(&kind.0).map(Arc::as_ref).ok_or_else(|| UserError::UnknownAgent { kind: kind.0.clone() })
+    }
+
+    /// The same agents, with `kind` installed by `command`.
+    pub fn installing_with(&self, kind: &AgentKind, command: String) -> Self {
+        let mut agents = self.clone();
+        if let Some(plugin) = self.find(&kind.0).map(|p| p.installed_with(command)) {
+            agents.put(plugin);
+        }
+        agents
     }
 
     /// 界面上显示的名字；插件已经不在了（任务是以前建的）时用它的 id。
@@ -294,15 +308,24 @@ mod tests {
         std::fs::create_dir_all(plugins.join("toyapp")).unwrap();
         let manifest = format!(
             "schema = 1\nid = \"toyapp\"\nname = \"Toy\"\ncommand = \"duolo-test-toyapp\"\n\
-             [install]\nbundled = [{:?}]\n",
+             [install]\ndefault = \"npm i -g toy@1 toy-tui\"\nbundled = [{0:?}]\n\
+             matching = {{ package = \"toy\", with = \"toy-tui\" }}\n\
+             [chat]\nprotocol = \"acp\"\ncommand = \"duolo-test-toyapp-chat\"\nalone = true\nbundled = [{0:?}]\n",
             app.display().to_string()
         );
         std::fs::write(plugins.join("toyapp/agent.toml"), manifest).unwrap();
-        Registry::load(&Config::default(), &plugins);
-        assert_eq!(duolo_core::process::find("duolo-test-toyapp"), Some(app.clone()));
+        // Nor does its program for chat mode, which nothing gave a place yet.
         let renamed = config("[agents.toyapp]\ncommand = \"duolo-test-toyapp-renamed\"\n");
         Registry::load(&renamed, &plugins);
         assert_eq!(duolo_core::process::find("duolo-test-toyapp-renamed"), None);
+        assert_eq!(duolo_core::process::find("duolo-test-toyapp-chat"), None);
+        let (agents, _) = Registry::load(&Config::default(), &plugins);
+        assert_eq!(duolo_core::process::find("duolo-test-toyapp"), Some(app.clone()));
+        assert_eq!(duolo_core::process::find("duolo-test-toyapp-chat"), Some(app.clone()));
+        assert!(agents.find("toyapp").unwrap().matching().is_some());
+        // The versions in an install command of the user's own stay.
+        let own = config("[agents.toyapp]\ninstall = \"npm i -g toy@0.9 toy-tui@0.9\"\n");
+        assert!(Registry::load(&own, &plugins).0.find("toyapp").unwrap().matching().is_none());
     }
 
     fn install(dir: &Path, name: &str, manifest: &str) {

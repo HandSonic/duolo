@@ -47,7 +47,8 @@ pub struct Check {
     pub app: String,
     /// That desktop app can be opened from Duolo (not only seen installed).
     pub app_opens: bool,
-    /// Not installed, but this other command of the same product is (`dsh` without `dsh-tui`); empty otherwise.
+    /// `command` isn't installed, but this other one of the same product is (`dsh` without `dsh-tui`); empty otherwise.
+    /// When `ok` all the same, it is enough for chat mode, and `version` is its version.
     pub part: String,
     /// Its command is there but can't be run (a script whose Node is gone, a build for another processor).
     pub broken: bool,
@@ -120,6 +121,11 @@ pub fn agent_usable(plugin: &duolo_agent::Plugin) -> bool {
     if !plugin.is_installed() {
         return false;
     }
+    if plugin.chats_alone() {
+        // Whether it is the one meant, and recent enough, is known once it told its version.
+        plugin.learn_version();
+        return plugin.chats_alone();
+    }
     // A successful probe is still evidence that the program runs when its output has no version number.
     let args = plugin.version_args();
     match process::probed(plugin.command(), &args) {
@@ -143,8 +149,20 @@ fn signed_in_as(agents: &Registry, plugin: &duolo_agent::Plugin, account: Option
 fn agent_check(agents: &Registry, kind: &AgentKind, accounts: &ChosenAccounts) -> Check {
     match agents.get(kind) {
         Ok(plugin) => {
-            let check = command_check(CheckKind::Agent, plugin.name(), plugin.command(), plugin.version_args());
-            let too_old = plugin.minimum_version().filter(|min| check.ok && is_older(&check.version, min));
+            let mut check = command_check(CheckKind::Agent, plugin.name(), plugin.command(), plugin.version_args());
+            // Without the terminal's command, the program for chat mode may be enough.
+            let missing = !check.ok && !check.broken;
+            let alone = plugin.lone_chat_command().filter(|_| missing).and_then(|c| chat_check(plugin, c));
+            if check.ok {
+                // Whether chat mode is offered may depend on the version of its own program (`Plugin::chat`).
+                plugin.learn_version();
+            }
+            let mut minimum = plugin.minimum_version();
+            if let Some(alone) = &alone {
+                minimum = plugin.chat_minimum_version();
+                (check.ok, check.version) = (true, alone.version.clone());
+            }
+            let too_old = minimum.filter(|min| check.ok && is_older(&check.version, min));
             // The one a desktop app carries is updated by installing the CLI of the user's own; some say to install
             // again rather than run their own updater.
             let updatable = if plugin.updates_by_installing() {
@@ -152,15 +170,22 @@ fn agent_check(agents: &Registry, kind: &AgentKind, accounts: &ChosenAccounts) -
             } else {
                 plugin.update_command(Some(&check.version)).is_some()
             };
-            let part = if check.ok || check.broken { None } else { plugin.installed_part() };
+            let part = if alone.is_some() {
+                plugin.lone_chat_command()
+            } else if check.ok || check.broken {
+                None
+            } else {
+                plugin.installed_part()
+            };
             let app = plugin.installed_app();
-            let installed = part.or(app).filter(|_| !check.ok && !check.broken);
+            let installed = part.or(app.filter(|_| !check.ok && !check.broken));
             Check {
                 agent: kind.0.clone(),
                 install: plugin.install().to_string(),
                 ok: check.ok && too_old.is_none(),
                 detail: match (too_old, installed) {
                     (Some(min), _) => tf("env.tooOld", &[("version", &check.version), ("minimum", &min)]),
+                    (None, Some(_)) if check.ok => tf("env.chatOnly", &[("command", &check.command)]),
                     (None, Some(part)) => tf("env.partInstalled", &[("part", &part), ("command", &check.command)]),
                     (None, None) => check.detail.clone(),
                 },
@@ -173,7 +198,8 @@ fn agent_check(agents: &Registry, kind: &AgentKind, accounts: &ChosenAccounts) -
                 can_install: plugin.install_runnable().is_some(),
                 can_update: too_old.is_some() && updatable,
                 updatable,
-                can_sign_in: plugin.login_args().is_some(),
+                // Signing in runs the terminal's command.
+                can_sign_in: plugin.login_args().is_some() && alone.is_none(),
                 ..check
             }
         }
@@ -237,6 +263,15 @@ pub(crate) fn signed_in(status: OneShot) -> Option<bool> {
     output_within(prompted, VERSION_TIMEOUT).ok().and_then(|(status, _)| says_signed_in(status))
 }
 
+/// The program that is enough for chat mode, when it is there and tells its version: another product's of the same name
+/// may not. One that took too long to answer (its first run, a virus scan) is taken for the one meant, as other agents
+/// are.
+fn chat_check(plugin: &duolo_agent::Plugin, command: &str) -> Option<Check> {
+    let args = plugin.version_args_of(command);
+    let check = command_check(CheckKind::Agent, plugin.name(), command, args.clone());
+    (check.ok && !process::tells_no_version(command, &args)).then_some(check)
+}
+
 /// Exit code 0: signed in; otherwise not. Unless it never got to look, which says nothing about the account: ended by
 /// a signal, the wrong arguments (2), or a shell or `env` that couldn't run it (see [`process::cannot_run`]).
 pub(crate) fn says_signed_in(status: ExitStatus) -> Option<bool> {
@@ -246,7 +281,7 @@ pub(crate) fn says_signed_in(status: ExitStatus) -> Option<bool> {
 
 /// Looks for `command` anew (it may have just been installed, or updated to another place) and asks its version: the
 /// first of the files it may be that runs, so one repaired since is used again.
-fn command_check(kind: CheckKind, name: &str, command: &str, version_args: Vec<String>) -> Check {
+pub(crate) fn command_check(kind: CheckKind, name: &str, command: &str, version_args: Vec<String>) -> Check {
     let (found, version) = process::settle_version(command, &version_args, VERSION_TIMEOUT);
     let (ok, broken) = (version.is_some(), found.is_some() && version.is_none());
     let detail = match &version {
@@ -507,6 +542,108 @@ cat "${0%/*}/version" || exit 1
     fn missing_command() {
         let check = command_check(CheckKind::Agent, "x", "duolo-no-such-command", vec!["--version".into()]);
         assert!(!check.ok);
+    }
+
+    /// The program for chat mode is enough where the terminal's is missing, unless it is another product's.
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_program_alone_is_enough_for_chat() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = |name: &str, script: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let kind = AgentKind("lone".into());
+        let look = |chat: &Path, bundled: &str| {
+            let folder = dir.path().join("agents/lone");
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = format!(
+                "schema = 1\nid = \"lone\"\nname = \"Lone\"\ncommand = \"{}\"\nminimum_version = \"9.0.0\"\n\
+                 [install]\ndefault = \"npm install -g lone\"\n\
+                 [chat]\nprotocol = \"acp\"\ncommand = \"{}\"\nalone = true\nminimum_version = \"0.2.0\"\n{bundled}",
+                dir.path().join("lone-tui").display(),
+                chat.display()
+            );
+            std::fs::write(folder.join("agent.toml"), text).unwrap();
+            let (agents, problems) = Registry::load(&Config::default(), &dir.path().join("agents"));
+            assert!(problems.is_empty(), "{problems:?}");
+            let check = agent_check(&agents, &kind, &ChosenAccounts::new());
+            (check, agents.get(&kind).unwrap().clone())
+        };
+        let (found, plugin) = look(&program("lone", "echo 0.4.0-rc.1"), "");
+        assert!(found.ok && found.minimum.is_empty() && found.can_install, "{found:?}");
+        assert_eq!((found.version.as_str(), found.part.is_empty()), ("0.4.0-rc.1", false));
+        assert!(plugin.is_installed() && plugin.known_installed() && plugin.chat_only() && agent_usable(&plugin));
+        // Another product's program of that name, which knows no `--version`.
+        let (other, plugin) = look(&program("other", "exit 1"), "");
+        assert!(!other.ok, "{other:?}");
+        assert!(!plugin.is_installed() && !plugin.known_installed() && !plugin.chat_only() && !agent_usable(&plugin));
+        let (old, plugin) = look(&program("old", "echo 0.1.9"), "");
+        assert!(!old.ok && old.minimum == "0.2.0", "{old:?}");
+        assert!(!plugin.is_installed());
+        // Only a desktop app carries it.
+        let app = program("in-app", "echo 0.4.0");
+        let name = Path::new("duolo-test-lone-chat");
+        let (carried, plugin) = look(name, &format!("bundled = [\"{}\"]\n", app.display()));
+        assert!(carried.ok && plugin.chat_only(), "{carried:?}");
+        assert_eq!(process::find(name), Some(app));
+        // With the terminal's program there, it is an agent like the others.
+        program("lone-tui", "echo 9.1.0");
+        let (both, plugin) = look(&dir.path().join("lone"), "");
+        assert!(both.ok && both.part.is_empty() && both.version == "9.1.0", "{both:?}");
+        assert!(!plugin.chat_only());
+    }
+
+    /// Only one that answered without a version is another product's: a slow one is asked again, not ruled out.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_chat_program_is_not_taken_for_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = ["--version".to_string()];
+        let (agents, kind) = lone_agent(dir.path(), "sleep 30", None);
+        let plugin = agents.get(&kind).unwrap();
+        assert_eq!(
+            process::ask(&dir.path().join("chat"), &version, Duration::from_millis(300)),
+            process::Answer::TimedOut
+        );
+        assert!(plugin.is_installed() && plugin.chat_only());
+        let other = tempfile::tempdir().unwrap();
+        let (agents, kind) = lone_agent(other.path(), "exit 1", None);
+        let plugin = agents.get(&kind).unwrap();
+        assert_eq!(process::ask(&other.path().join("chat"), &version, VERSION_TIMEOUT), process::Answer::Refused);
+        assert!(!plugin.is_installed() && !plugin.chat_only());
+    }
+
+    #[cfg(unix)]
+    fn lone_agent(dir: &Path, chat: &str, tui: Option<&str>) -> (Registry, AgentKind) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = dir.join("agents/lone");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, script) in [("chat", Some(chat)), ("tui", tui)] {
+            let Some(script) = script else { continue };
+            std::fs::write(dir.join(name), format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let text = format!(
+            "schema = 1\nid = \"lone\"\nname = \"Lone\"\ncommand = \"{0}/tui\"\n\
+             [chat]\nprotocol = \"acp\"\ncommand = \"{0}/chat\"\nalone = true\nminimum_version = \"0.2.0\"\n",
+            dir.display()
+        );
+        std::fs::write(folder.join("agent.toml"), text).unwrap();
+        (Registry::load(&Config::default(), &dir.join("agents")).0, AgentKind("lone".into()))
+    }
+
+    /// Both are installed and the one for chat mode is too old for it: only the terminal is offered.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_chat_program_beside_the_terminals_offers_no_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let (agents, kind) = lone_agent(dir.path(), "echo 0.1.9", Some("echo 9.1.0"));
+        assert!(agent_check(&agents, &kind, &ChosenAccounts::new()).ok, "the terminal works");
+        assert!(agents.get(&kind).unwrap().chat().is_none(), "chat needs 0.2.0");
     }
 
     /// The official CLI without the terminal interface Duolo runs (`dsh` without `dsh-tui`): says what is missing.

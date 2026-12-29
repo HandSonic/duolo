@@ -144,6 +144,10 @@ impl Plugin {
                 self.manifest.install.version_args.clear();
             }
             self.manifest.command.clone_from(command);
+            // One that is missing must not become another program, as in `Registry::load`.
+            if let Some(chat) = &mut self.manifest.chat {
+                chat.alone = false;
+            }
         }
         set(&mut self.manifest.start.args, &changes.args);
         set(&mut self.manifest.start.resume_args, &changes.resume_args);
@@ -164,6 +168,8 @@ impl Plugin {
             let own = &mut self.manifest.install;
             own.default.clone_from(install);
             (own.macos, own.windows, own.linux) = (None, None, None);
+            // The versions in it are the user's choice.
+            own.matching = None;
         }
         self.review_command = changes.review_command.clone().filter(|argv| !argv.is_empty());
         self
@@ -208,6 +214,12 @@ impl Plugin {
         if !self.kind().is_shell() && !enough() {
             process::settle_version(self.command(), &self.version_args(), std::time::Duration::from_secs(10));
         }
+        // Whether chat mode is offered, also without the terminal's command, goes by its own program.
+        let chat = self.chat_command();
+        let asked = |args: &[String]| known_version(chat).is_some() || process::slow_to_answer(chat, args);
+        if chat != self.command() && self.chat_minimum_version().is_some() && !asked(&standard_version_args()) {
+            process::settle_version(chat, &standard_version_args(), std::time::Duration::from_secs(10));
+        }
     }
 
     /// How it runs depends on its version.
@@ -231,8 +243,17 @@ impl Plugin {
     /// What makes it say its version (`[install].version_args`).
     pub fn version_args(&self) -> Vec<String> {
         match self.manifest.install.version_args.as_slice() {
-            [] => vec!["--version".to_string()],
+            [] => standard_version_args(),
             args => args.to_vec(),
+        }
+    }
+
+    /// The same for `program`, which may be another one it runs (`[chat].command`, `[review].command`).
+    pub fn version_args_of(&self, program: &str) -> Vec<String> {
+        if program == self.command() {
+            self.version_args()
+        } else {
+            standard_version_args()
         }
     }
 
@@ -374,7 +395,9 @@ impl Plugin {
     /// The part of the product found on this computer when its own command isn't, see `[install].part`. Looks through
     /// the PATH: not under the engine's lock.
     pub fn installed_part(&self) -> Option<&str> {
-        self.manifest.install.part.as_deref().filter(|part| process::find(part).is_some())
+        // One that is enough for chat mode and still doesn't count is too old, or another product's.
+        let other = |part: &str| self.lone_chat_command() == Some(part) && !self.recognizes_chat(part);
+        self.manifest.install.part.as_deref().filter(|part| process::find(part).is_some() && !other(part))
     }
 
     /// The command of that part, installed or not.
@@ -427,6 +450,45 @@ impl Plugin {
     /// Where desktop apps carry the command, see `[install].bundled`; those this system can't have are left out.
     pub fn app_commands(&self) -> Vec<std::path::PathBuf> {
         self.manifest.install.bundled.iter().map(|d| expand(d)).filter(|d| !d.as_os_str().is_empty()).collect()
+    }
+
+    /// The same for the program for chat mode (`[chat].bundled`).
+    pub fn app_chat_places(&self) -> &[String] {
+        self.manifest.chat.as_ref().map(|c| c.bundled.as_slice()).unwrap_or_default()
+    }
+
+    /// Where desktop apps carry the program for chat mode, as [`Plugin::app_commands`].
+    pub fn app_chat_commands(&self) -> Vec<std::path::PathBuf> {
+        self.app_chat_places().iter().map(|d| expand(d)).filter(|d| !d.as_os_str().is_empty()).collect()
+    }
+
+    /// Other commands it can't run without, see `[install].needs`.
+    pub fn needs(&self) -> &[crate::manifest::NeedSpec] {
+        &self.manifest.install.needs
+    }
+
+    /// The packages of its install command to match with each other, see `[install].matching`.
+    pub fn matching(&self) -> Option<&crate::manifest::MatchingSpec> {
+        self.manifest.install.matching.as_ref()
+    }
+
+    /// The command that brings the copy it runs from to `installed`, the version just installed
+    /// (`[install].copy`); None when it has no copy, or one as new. Reads a file.
+    pub fn copy_update(&self, installed: &str) -> Option<Vec<String>> {
+        let spec = self.manifest.install.copy.as_ref()?;
+        let file = spec.package_json.iter().map(|p| expand(p)).find(|p| !p.as_os_str().is_empty())?;
+        let package: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        let older = is_older(package.get("version")?.as_str()?, installed);
+        older.then(|| spec.update.iter().map(|arg| arg.replace("{version}", installed)).collect())
+    }
+
+    /// The same agent, installed with `command`.
+    pub(crate) fn installed_with(&self, command: String) -> Self {
+        let mut plugin = self.clone();
+        let install = &mut plugin.manifest.install;
+        install.default = command;
+        (install.macos, install.windows, install.linux) = (None, None, None);
+        plugin
     }
 
     /// 太旧时一键升级的命令：`version` 是装的版本，比 `update_since` 还旧（或读不出来）时为 None。
@@ -1025,15 +1087,51 @@ impl Plugin {
         option_name(&self.manifest.start.instructions_args, "{instructions")
     }
 
-    /// 本机找得到它的命令（不保证能运行）。
+    /// Its command is found on this computer (it may still not run), or the program that is enough for chat mode.
     pub fn is_installed(&self) -> bool {
         process::find(self.command()).is_some()
+            || self.lone_chat_command().is_some_and(|c| process::find(c).is_some() && self.recognizes_chat(c))
     }
 
     /// [`Plugin::is_installed`] as last looked up (`process::find_known`): for every agent at once, or under the
     /// engine's lock.
     pub fn known_installed(&self) -> bool {
-        process::find_known(self.command()).is_some()
+        process::find_known(self.command()).is_some() || self.chats_alone()
+    }
+
+    /// The program chat mode runs.
+    pub fn chat_command(&self) -> &str {
+        self.manifest.chat.as_ref().and_then(|c| c.command.as_deref()).unwrap_or(self.command())
+    }
+
+    /// The program that is enough to use it in chat mode without the terminal's command, see `[chat].alone`.
+    pub fn lone_chat_command(&self) -> Option<&str> {
+        self.manifest.chat.as_ref().filter(|c| c.alone)?.command.as_deref()
+    }
+
+    /// On this computer it only chats: the terminal's command is missing, the program for chat mode is there
+    /// (`[chat].alone`). As last looked up, like [`Plugin::known_installed`].
+    pub fn chats_alone(&self) -> bool {
+        self.lone_chat_command().is_some_and(|c| {
+            process::find_known(self.command()).is_none() && process::find_known(c).is_some() && self.recognizes_chat(c)
+        })
+    }
+
+    /// `command` isn't known to be too old for chat mode, or another product's of the same name (FreeSurfer has a
+    /// `dsh` too): one that was asked and told no version. One not asked yet passes.
+    fn recognizes_chat(&self, command: &str) -> bool {
+        let old = |v: String| self.chat_minimum_version().is_some_and(|min| is_older(&v, min));
+        !process::tells_no_version(command, &standard_version_args()) && !known_version(command).is_some_and(old)
+    }
+
+    /// The oldest version of [`Plugin::chat_command`] that works, see `[chat].minimum_version`.
+    pub fn chat_minimum_version(&self) -> Option<&str> {
+        self.manifest.chat.as_ref()?.minimum_version.as_deref()
+    }
+
+    /// The programs that tell whether it is installed.
+    pub fn commands(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.command()).chain(self.lone_chat_command())
     }
 
     /// Its first message goes in as it starts (an argument or an option), not pasted once its screen is ready.
@@ -1141,14 +1239,26 @@ impl Plugin {
         minimum.is_some_and(|min| self.version().is_some_and(|v| is_older(&v, min)))
     }
 
+    /// The same of `program`, which may be another one it runs.
+    fn too_old_to_run(&self, program: &str, minimum: Option<&String>) -> bool {
+        if program == self.command() {
+            return self.older_than(minimum);
+        }
+        minimum.is_some_and(|min| known_version(program).is_some_and(|v| is_older(&v, min)))
+    }
+
+    fn too_old_for_headless(&self, spec: &HeadlessSpec) -> bool {
+        self.too_old_to_run(spec.command.as_deref().unwrap_or(self.command()), spec.minimum_version.as_ref())
+    }
+
     /// It can review in the terminal without changing anything: it declares how it is started read-only (`review_args`
     /// or `review_env`), and isn't known to be a version that no longer takes that ([`Self::takes_terminal_review`]),
-    /// which a project may ask for another of.
+    /// which a project may ask for another of. One that only chats here has no terminal to do it in.
     pub fn may_review_in_terminal(&self) -> bool {
         let start = &self.manifest.start;
         let declared = !start.review_args.is_empty() || !start.review_env.is_empty();
         let unsure = || self.version().is_none() || self.release.is_none() && process::picks_by_folder(self.command());
-        declared && (self.takes_terminal_review().is_ok() || unsure())
+        declared && !self.chat_only() && (self.takes_terminal_review().is_ok() || unsure())
     }
 
     /// Its version still takes what starts it read-only in the terminal (`review_until`): asked before it is started
@@ -1445,12 +1555,12 @@ impl Plugin {
     /// 在聊天模式下启动它的命令；只能在终端里用时为 None。
     pub fn chat(&self) -> Option<ChatLaunch> {
         let spec = self.manifest.chat.as_ref()?;
-        if self.older_than(spec.minimum_version.as_ref()) {
+        if self.too_old_to_run(self.chat_command(), spec.minimum_version.as_ref()) {
             return None;
         }
         Some(ChatLaunch {
             protocol: spec.protocol.clone(),
-            program: spec.command.clone().unwrap_or_else(|| self.command().to_string()),
+            program: self.chat_command().to_string(),
             args: spec.args.clone(),
             resume_session_args: spec.resume_session_args.clone(),
             resume_args: spec.resume_args.clone(),
@@ -1458,9 +1568,10 @@ impl Plugin {
         })
     }
 
-    /// It runs only in chat mode (`[chat].only`): it has no terminal interface.
+    /// It runs only in chat mode: it has no terminal interface (`[chat].only`), or not on this computer
+    /// ([`Plugin::chats_alone`]).
     pub fn chat_only(&self) -> bool {
-        self.manifest.chat.as_ref().is_some_and(|c| c.only)
+        self.manifest.chat.as_ref().is_some_and(|c| c.only) || self.chats_alone()
     }
 
     /// It stands for the ACP Registry's agent `id` (`[chat].registry`).
@@ -1500,7 +1611,7 @@ impl Plugin {
     /// written. Empty through a Windows batch file other than an npm shim, which cannot carry the multi-line text.
     pub fn chat_instructions_args(&self, text: &str) -> Vec<String> {
         let Some(spec) = &self.manifest.chat else { return Vec::new() };
-        if process::runs_through_cmd(self.command()) {
+        if process::runs_through_cmd(self.chat_command()) {
             return Vec::new();
         }
         let args = spec.instructions_args.as_ref().unwrap_or(&self.manifest.start.instructions_args);
@@ -1534,6 +1645,13 @@ impl Plugin {
         self.review_command.is_some()
     }
 
+    /// The program its review command declares (`[review].command`), when it isn't the terminal's: the versions declared
+    /// for the agent say nothing of that one.
+    pub fn review_program(&self) -> Option<&str> {
+        let spec = self.manifest.review.as_ref().filter(|_| self.review_command.is_none())?;
+        spec.command.as_deref().filter(|program| *program != self.command())
+    }
+
     /// The first version that can run [`Plugin::review`], when it says so.
     pub fn review_minimum(&self) -> Option<&str> {
         self.manifest.review.as_ref().filter(|_| self.review_command.is_none())?.minimum_version.as_deref()
@@ -1546,7 +1664,7 @@ impl Plugin {
     }
 
     fn too_old_to_review(&self) -> bool {
-        self.older_than(self.manifest.review.as_ref().and_then(|spec| spec.minimum_version.as_ref()))
+        self.manifest.review.as_ref().is_some_and(|spec| self.too_old_for_headless(spec))
     }
 
     /// Its review command can only be asked not to change anything (`[review] may_write`), or is one of the user's own,
@@ -1595,16 +1713,17 @@ impl Plugin {
 
     /// 做小事（起分支名、整理口述）的命令。
     pub fn quick(&self) -> Option<OneShot> {
-        let spec = self.manifest.quick.as_ref().filter(|spec| !self.older_than(spec.minimum_version.as_ref()))?;
+        let spec = self.manifest.quick.as_ref().filter(|spec| !self.too_old_for_headless(spec))?;
         Some(self.headless(spec))
     }
 
     fn headless(&self, spec: &HeadlessSpec) -> OneShot {
-        let mut argv = vec![self.command().to_string()];
+        let program = spec.command.as_deref().unwrap_or(self.command());
+        let mut argv = vec![program.to_string()];
         argv.extend(spec.args.iter().cloned());
         let by_version = !spec.args_since.is_empty() || !spec.args_until.is_empty();
         let versions = by_version.then(|| VersionGate {
-            ask: self.version_args(),
+            ask: self.version_args_of(program),
             since: spec.args_since.clone(),
             until: spec.args_until.clone(),
         });
@@ -2081,6 +2200,15 @@ fn env_in(settings: &serde_json::Value) -> Vec<(String, String)> {
             Some((name.clone(), text))
         })
         .collect()
+}
+
+/// The version `program`, one of an agent's other than its own command, told when last asked.
+fn known_version(program: &str) -> Option<String> {
+    process::probed(program, &standard_version_args()).and_then(|out| version_in(&out))
+}
+
+fn standard_version_args() -> Vec<String> {
+    vec!["--version".to_string()]
 }
 
 /// What an agent's list command finds in each of `places`, run a few at a time (each can take up to its timeout).
@@ -3126,7 +3254,8 @@ mod tests {
         assert_eq!(at("qwen", "0.16.0"), (true, true));
         assert!(!at("copilot", "1.0.52").1 && at("copilot", "1.0.88").1);
         assert!(!at("hermes", "0.21.0").1 && at("hermes", "0.23.0").1);
-        assert!(!at("dsh", "0.17.0").1 && at("dsh", "0.20.0").1);
+        // Chats run dsh itself, whatever dsh-TUI's version.
+        assert!(at("dsh", "0.17.0").1);
         // Claude Code before 2.1.41 would answer "auth status" as a prompt.
         let text = shipped("claude").replacen("\ncommand = \"", "\ncommand = \"duolo-test-old-", 1);
         let claude = Plugin::new(Manifest::parse(&text).unwrap(), None);
@@ -3542,6 +3671,24 @@ disable = ["--disable", "{feature}"]
         // The built-in DeepSeek Harness: its own updater needs pnpm.
         let builtin = crate::Registry::builtin();
         assert!(builtin.get(&duolo_core::model::AgentKind("dsh".into())).unwrap().updates_by_installing());
+    }
+
+    /// With a program of its own for reviews, that one is asked its version, as programs usually are.
+    #[test]
+    fn the_program_that_reviews_is_asked_its_version() {
+        let text = "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"duolo-test-toy-tui\"\n\
+                    [install]\nversion_args = [\"--quiet\", \"--version\"]\n[review]\n\
+                    command = \"duolo-test-toy-core\"\nminimum_version = \"2.0.0\"\n\
+                    args = [\"-p\", \"--restricted\"]\nargs_since = { \"--restricted\" = \"2.1.0\" }\n";
+        let plugin = Plugin::new(Manifest::parse(text).unwrap(), None);
+        process::remember("duolo-test-toy-tui", &plugin.version_args(), "1.0.0");
+        process::remember("duolo-test-toy-core", &standard_version_args(), "2.0.5");
+        assert!(plugin.reviews_read_only(), "the terminal's version doesn't matter");
+        let review = plugin.review().unwrap();
+        assert_eq!(review.program(), "duolo-test-toy-core");
+        assert_eq!(review.versions.unwrap().ask, standard_version_args());
+        process::remember("duolo-test-toy-core", &standard_version_args(), "1.9.0");
+        assert!(!plugin.reviews_read_only());
     }
 
     /// The arguments of `command` that `version` is started with.
