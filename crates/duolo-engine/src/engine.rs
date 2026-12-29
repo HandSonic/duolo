@@ -3128,6 +3128,7 @@ impl Engine {
     }
 
     pub fn stop_agent(&mut self, key: AgentKey) {
+        self.live.typed.remove(&key);
         self.sessions.remove(&key);
         self.release_chat(key);
         self.chats.remove(&key);
