@@ -8,6 +8,7 @@ import { api, type Image, type IssueDraft, type Project, type Snapshot, type Sur
 import { dropImages } from "../lib/images";
 import { loadPlugins } from "../lib/plugins";
 import { loadBundledPlugins } from "../lib/bundledPlugins";
+import { loadPluginUi } from "../plugins/views";
 import { newTaskDraftKey, openTaskPanel, readNewTaskDraft, saveNewTaskDraft, type NewTaskDraft } from "../lib/newTaskDraft";
 import type { Voice } from "../lib/voice";
 import { NewTaskPanel } from "./NewTaskPanel";
@@ -408,6 +409,44 @@ describe("new task panel draft", () => {
     expect(saved()).toMatchObject({ project: "b", text: "A request" });
     await pick(host, "a");
     expect(saved()).toMatchObject({ project: "a", text: "A request" });
+  });
+
+  it("keeps the writer's instructions when replacing and removing a linked issue", async () => {
+    await loadPluginUi((View) => View, vi.fn());
+    const host = await open();
+    const own = "Use the staging database.";
+    type(host, own);
+    vi.spyOn(api, "pluginCall").mockResolvedValue([]);
+    vi.spyOn(api, "githubIssue").mockResolvedValueOnce(issue).mockResolvedValueOnce({
+      ...issue, prompt: "Fix logout (#43)", issue: { ...issue.issue, number: 43 },
+    });
+    const link = async (number: string) => {
+      act(() => host.querySelector<HTMLButtonElement>(".issue-anchor .tool-btn")!.click());
+      const box = host.querySelector<HTMLInputElement>(".issue-anchor input")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, number);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    };
+    await link("#42");
+    expect(input(host).value).toBe(issue.prompt + "\n\n" + own);
+    type(host, input(host).value + "\n");
+    await link("#43");
+    expect(input(host).value).toBe("Fix logout (#43)\n\n" + own + "\n");
+    type(host, input(host).value + "Check the logs.");
+    act(() => host.querySelector<HTMLButtonElement>(".issue-chip button")!.click());
+    expect(input(host).value).toBe(own + "\nCheck the logs.");
+    expect(chip(host)).toBeNull();
+  });
+
+  it("preserves changes to the issue description itself when unlinking", async () => {
+    const text = "Reproduce the login (#42)\n\nUse staging.";
+    save(a, { text, issue: { repo: "/work/a", draft: issue, filled: issue.prompt + "\n\nUse staging." } });
+    const host = await open();
+    act(() => host.querySelector<HTMLButtonElement>(".issue-chip button")!.click());
+    expect(input(host).value).toBe(text);
+    expect(chip(host)).toBeNull();
   });
 
   it("keeps the issue it was filled from", async () => {
