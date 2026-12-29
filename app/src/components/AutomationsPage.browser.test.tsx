@@ -114,6 +114,28 @@ async function render(onOpenTask = vi.fn(), filter: string | null = null) {
 const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
 const text = (selector: string) => [...document.querySelectorAll(selector)].map((e) => e.textContent ?? "");
 
+it("requires a new destination when the chosen task disappears while editing", async () => {
+  await render();
+  await click(document.querySelector(".automations-head .btn"));
+  await click(document.querySelector(".handoff-agents .chip"));
+  const where = document.querySelector<HTMLSelectElement>(".handoff-field select")!;
+  const submit = document.querySelector<HTMLButtonElement>(".dialog-actions .primary")!;
+  const pick = (value: string) => act(() => {
+    where.value = value;
+    where.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  pick("t:31");
+  expect(submit.disabled).toBe(false);
+  const next = { ...snap, projects: snap.projects.map((p) => ({ ...p, tasks: p.tasks.filter((t) => t.id !== 31) })) };
+  await act(async () => root!.render(
+    <AutomationsPage snap={next} filter={null} currentProject={null} agents={[]} onFilter={vi.fn()} onOpenTask={vi.fn()} onError={vi.fn()} />,
+  ));
+  expect(where.selectedOptions[0].textContent).toContain("task was closed");
+  expect(submit.disabled).toBe(true);
+  pick("none");
+  expect(submit.disabled).toBe(false);
+});
+
 it("lists each automation's state and filters the ones that want a look", async () => {
   await render();
   expect(text(".automation-row .automation-name")).toEqual(["Flaky tests", "Dependency audit", "Nightly tests", "TODO cleanup"]);
