@@ -224,6 +224,8 @@ export function useDocument(options: DocumentOptions) {
       .finally(() => {
         if (call === latest.current) setReading(false);
       });
+    // Closing the document or its panel need not start another read.
+    return () => { latest.current++; };
   }, [shown, line, stamp, reloads]);
 
   // Another app may have changed it while Duolo was in the background.
