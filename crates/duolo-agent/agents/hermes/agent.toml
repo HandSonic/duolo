@@ -24,6 +24,10 @@ format = "hermes"
 home = ".hermes"
 home_env = "HERMES_HOME"
 
+[account]
+# Picks the provider and signs in to it; it has no separate sign-in (checked on 0.23.6).
+login_args = ["model"]
+
 [start]
 # Over ACP it read this from a working directory outside a git repository and followed it (checked on 0.23.6).
 instructions_file = "AGENTS.md"

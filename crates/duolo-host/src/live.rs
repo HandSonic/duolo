@@ -88,6 +88,7 @@ pub fn run_due(host: &HostState) {
     duolo_engine::automation::run_due(&host.engine);
     duolo_engine::patrol::run_due(&host.engine);
     duolo_engine::wake::run_due(&host.engine);
+    crate::quota_wait::check_failures(host);
     crate::quota_wait::resume_due(host);
 }
 

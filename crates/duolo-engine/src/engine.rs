@@ -189,7 +189,7 @@ read those files in full:"
         .to_string();
     for c in task.checkouts() {
         let name = c.name.unwrap_or(".");
-        let fork = duolo_git::fork_point(c.worktree, c.base).unwrap_or_else(|_| c.base.to_string());
+        let fork = crate::review::fork_of(c.worktree, c.base);
         text.push_str(&format!(
             "\n- `{name}`: `git -C {name} diff {fork}` and `git -C {name} status --short --untracked-files=all`"
         ));
@@ -198,18 +198,14 @@ read those files in full:"
 }
 
 /// A multi-repo task's review copy: each companion checked out next to the main repository (see
-/// [`crate::review::Layout`]). Asks git where each forked: quick, as the main one's fork is asked.
+/// [`crate::review::Layout`]).
 fn review_layout(task: &Task) -> Option<crate::review::Layout> {
     let root = task.root.clone().filter(|_| task.spans_repos())?;
     let main = task.worktree.file_name()?.to_string_lossy().into_owned();
     let companions = task
         .companions
         .iter()
-        .map(|c| crate::review::Companion {
-            name: c.name.clone(),
-            worktree: c.worktree.clone(),
-            fork: duolo_git::fork_point(&c.worktree, &c.base).unwrap_or_else(|_| c.base.clone()),
-        })
+        .map(|c| crate::review::Companion { name: c.name.clone(), worktree: c.worktree.clone(), base: c.base.clone() })
         .collect();
     Some(crate::review::Layout { main, root, companions })
 }
@@ -1020,6 +1016,13 @@ impl std::fmt::Debug for Engine {
     }
 }
 
+/// An agent that runs now ([`Engine::spawn_as`]), whether or not that could be saved.
+#[derive(Debug)]
+pub(crate) struct Started {
+    /// The user's to hear. No reason to start it again.
+    pub saved: Result<()>,
+}
+
 /// How the branches Duolo names for tasks begin (`duolo/12-export-orders`).
 pub(crate) const AUTO_BRANCH_PREFIX: &str = "duolo/";
 
@@ -1084,6 +1087,11 @@ impl Engine {
         let _ = Settings::migrate_dispatch_switch(&paths);
         let _ = Settings::forget_panel_plugins(&paths);
         let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+        #[cfg(unix)]
+        for plugin in agents.iter() {
+            let own = paths.root().join("accounts").join(plugin.id());
+            plugin.repair_shared_directories(&own, &settings.env_for(plugin.id()));
+        }
         for (agent, path) in &settings.agent_locations {
             if let Ok(plugin) = agents.get(&AgentKind(agent.clone())) {
                 duolo_core::process::set_chosen(plugin.command(), Some(path.clone()));
@@ -2305,8 +2313,8 @@ impl Engine {
             return Err(UserError::ReviewNotConfigured.into());
         }
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
-        let env: Vec<_> = settings.env_for(&kind.0).into_iter().chain(plugin.account_vars(account)).collect();
-        let home = self.live.home.with_vars(plugin.start_env().into_iter().chain(env.iter().cloned()));
+        let env = settings.env_for(&kind.0);
+        let run = plugin.run_as(account, &env);
         // Edits without asking, to write its conclusion; asks to run commands, which ends the review. Only an agent
         // without that mode gets the permission it has for writing.
         let permission = if plugin.permissions().contains(&Permission::Edits) {
@@ -2317,8 +2325,8 @@ impl Engine {
         let args = settings.args_for(&kind.0);
         let project = self.state.project(&task.project).map(|p| p.root.clone());
         let repo = task.repo.clone().or(project).unwrap_or_else(|| task.worktree.clone());
-        let home = plugin.home_for(&home, account);
-        Ok(Interactive { plugin, permission, args, env, env_remove: self.agents.env_remove(), home, repo })
+        let home = plugin.home_for(&self.live.home, account, &env);
+        Ok(Interactive { plugin, permission, args, run, env_remove: self.agents.env_remove(), home, repo })
     }
 
     // ---- 后台审阅 ----
@@ -2383,14 +2391,16 @@ impl Engine {
         };
         self.available_agent(&reviewer)?;
         let task = self.state.task(id).ok_or(UserError::TaskNotFound)?;
-        let fork = self.fork_of(task);
-        let mut prompt = self.config.review_prompt_for(&task.base, &fork, &self.reply_language, CHANGES_IN_FILE);
+        // Where it forked is asked of git in the background, which then puts it in.
+        let prompt = self.config.review_prompt_for(&task.base, "{commit}", &self.reply_language, CHANGES_IN_FILE);
+        // What follows it is left as it is.
+        let mut more = String::new();
         if let Some(others) = companions_note(task) {
-            prompt = format!("{prompt}\n\n{others}");
+            more = format!("{more}\n\n{others}");
         }
         let queued = self.queued_findings(task.id);
         if let Some(follow_up) = follow_up(task, &queued) {
-            prompt = format!("{prompt}\n\n{follow_up}");
+            more = format!("{more}\n\n{follow_up}");
         }
         // What the previous round reviewed, to tell this one what changed since.
         let since = task
@@ -2400,7 +2410,7 @@ impl Engine {
             .and_then(|r| r.commit.clone());
         let focus = focus.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
         if let Some(focus) = &focus {
-            prompt = format!("{prompt}\n\n{}", REVIEW_FOCUS.replace("{focus}", focus));
+            more = format!("{more}\n\n{}", REVIEW_FOCUS.replace("{focus}", focus));
         }
         // `review_command` in config.toml, else the reviewer's own command, else the agent as it is.
         let (runs, stream, account) = match &self.config.review_command {
@@ -2423,10 +2433,11 @@ impl Engine {
                         let mut command = self.agents.clean(command);
                         let may_write = plugin.review_may_write();
                         // The user's settings come first: what the review and the account set wins.
-                        let settings = plugin.review_settings_env(&self.live.home, &account, &task.worktree);
+                        let set = self.user_env(&reviewer);
+                        let settings = plugin.review_user_env(&self.live.home, &account, &set, &task.worktree);
                         let settings = crate::reviewer::settings_vars(settings, &command.env_remove, may_write);
                         command.env.splice(0..0, settings);
-                        command.env.extend(self.vars_for(&reviewer, &account));
+                        let mut command = plugin.review_as(command, &account, &set);
                         if may_write {
                             crate::reviewer::withhold(&mut command.env, &mut command.env_remove);
                         }
@@ -2446,14 +2457,15 @@ impl Engine {
             } else {
                 REVIEW_PROGRESS
             };
-            prompt = format!("{prompt}\n\n{instructions}");
+            more = format!("{more}\n\n{instructions}");
         }
         if runs.may_write() {
-            prompt = format!("{prompt}\n\n{}", crate::reviewer::RULES);
+            more = format!("{more}\n\n{}", crate::reviewer::RULES);
         }
+        let told = crate::review::Instructions { prompt, more };
         let copy = crate::review::copy_dir(&self.paths.reviews(), id.0);
         let layout = review_layout(task);
-        let mut job = ReviewJob::spawn(runs, &prompt, task.worktree.clone(), copy, fork, since, layout)?;
+        let mut job = ReviewJob::spawn(runs, told, task.worktree.clone(), copy, task.base.clone(), since, layout)?;
         job.account = account.map(|a| a.id());
         job.reviewer = Some(reviewer.clone());
         job.self_review = self_review;
@@ -2711,8 +2723,8 @@ impl Engine {
     /// 收集已经结束的审阅，保存结论。界面定期调用，返回有新结论的任务。
     pub fn poll_reviews(&mut self) -> Vec<TaskId> {
         let mut results = Vec::new();
-        // Reviews whose account ran out, to run again on the next one.
-        let mut ran_out = Vec::new();
+        // Reviews whose account ran out or was signed out, to run again on the next one.
+        let mut stopped = Vec::new();
         for (&id, job) in &self.reviews {
             if let Some(result) = job.take_result() {
                 let (ok, output) = match result {
@@ -2721,8 +2733,13 @@ impl Engine {
                         let limit = (job.reviewer.as_ref(), job.account.as_ref(), failed.error.as_deref());
                         if let (Some(kind), Some(account), Some(error)) = limit {
                             let reviewer = self.agents.get(kind).ok();
-                            if reviewer.is_some_and(|p| p.is_limit_error(error)) {
-                                ran_out.push((id, kind.clone(), account.clone(), failed.text.clone()));
+                            let cause = reviewer.and_then(|p| match error {
+                                _ if p.is_limit_error(error) => Some(crate::Cause::RanOut),
+                                _ if p.is_sign_in_error(error) => Some(crate::Cause::SignedOut),
+                                _ => None,
+                            });
+                            if let Some(cause) = cause {
+                                stopped.push((id, kind.clone(), account.clone(), cause));
                             }
                         }
                         (false, failed.text)
@@ -2746,11 +2763,16 @@ impl Engine {
                 results.push((id, review));
             }
         }
-        // Run again as the next account, the way a session moves on: what ran out isn't a conclusion. With every
-        // account spent (or switching off), the failure stands and says why.
+        // Run again as the next account, the way a session moves on: what ran out isn't a conclusion. With no account
+        // left (or switching off), the failure stands and says why.
         // Not run again (it can't start), the failure stands.
-        for (id, kind, used, _) in ran_out {
-            let Some((next, _)) = self.ran_out(&kind, &used) else { continue };
+        for (id, kind, used, cause) in stopped {
+            let next = match cause {
+                crate::Cause::RanOut => self.ran_out(&kind, &used, None),
+                crate::Cause::SignedOut if self.reviews_on_own_key(id, &kind, &used) => None,
+                crate::Cause::SignedOut => self.signed_out(&kind, &used),
+            };
+            let Some(next) = next else { continue };
             let Some(job) = self.reviews.remove(&id) else { continue };
             match self.start_review_as(id, job.reason.clone(), job.focus.clone(), job.self_review, Some((kind, next))) {
                 Ok(()) => results.retain(|(task, _)| *task != id),
@@ -2807,7 +2829,7 @@ impl Engine {
             return Ok(());
         }
         self.note_turn(key);
-        self.spawn(key, false)
+        self.start_after_switching(key).unwrap_or_else(|| self.spawn(key, false))
     }
 
     /// The programs starting `key` runs, to be found before the engine's lock is taken for it (`ops::start_agent`):
@@ -2893,7 +2915,7 @@ impl Engine {
         let resuming = &self.resuming;
         self.keep_session.retain(|key| resuming.contains(key));
         self.keep_session.extend(keep);
-        retry.retain(|&(key, fresh)| self.spawn(key, fresh).is_ok());
+        retry.retain(|&(key, fresh)| self.spawn_as(key, fresh, None).is_ok());
         retry.into_iter().map(|(key, _)| key).collect()
     }
 
@@ -2923,38 +2945,74 @@ impl Engine {
         }
     }
 
-    /// 任务从基准分支分出来的提交（算不出来时用基准分支的名字）。
-    pub(crate) fn fork_of(&self, task: &Task) -> String {
-        duolo_git::fork_point(&task.worktree, &task.base).unwrap_or_else(|_| task.base.clone())
+    /// Starts the process with the account it uses now. `fresh`: not in the session it had, given the request again.
+    /// For the user, who hears either error: that it didn't start, or that it runs and couldn't be saved.
+    pub(crate) fn spawn(&mut self, key: AgentKey, fresh: bool) -> Result<()> {
+        self.spawn_as(key, fresh, None)?.saved
     }
 
-    /// 启动进程。`fresh` 为真时不恢复会话，重新带上需求。
-    pub(crate) fn spawn(&mut self, key: AgentKey, fresh: bool) -> Result<()> {
+    /// [`Engine::spawn`] with this account, when given: what goes on after one ran out. An error means that it doesn't
+    /// run, nothing else.
+    pub(crate) fn spawn_as(
+        &mut self,
+        key: AgentKey,
+        fresh: bool,
+        account: Option<&duolo_agent::Account>,
+    ) -> Result<Started> {
         self.check_staying()?;
         self.check_reached(key)?;
         let keep_session = self.keep_session.remove(&key);
         self.require_task_plugin(key.task)?;
         self.check_open(key.task)?;
         self.ready_folder(key)?;
-        let spec = self.state.task(key.task).and_then(|task| task.agent(key.agent)).cloned();
-        if let Some(agent) = &spec {
-            let plugin = self.available_agent(&agent.kind)?;
-            if agent.imported {
-                let Some(id) = agent.session.as_deref().filter(|_| !fresh && plugin.supports_history()) else {
-                    return Err(UserError::SessionUnavailable.into());
-                };
-                if plugin.resume_creates_session() {
-                    let worktree = self.state.task(key.task).ok_or(UserError::TaskNotFound)?.folder().to_path_buf();
-                    if !plugin.session_exists(&worktree, &self.home_of(key), id) {
-                        return Err(UserError::SessionUnavailable.into());
-                    }
-                }
+        let plugin = self.available_agent(&self.plugin_of(key)?.kind())?;
+        let account = account.cloned().or_else(|| self.account_to_use(key)).context("agent not found")?;
+        let change = self.session_change(key, fresh, &account);
+        let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
+        let agent = task.agent(key.agent).context("agent not found")?;
+        if agent.imported && !change.leave {
+            let Some(id) = agent.session.as_deref().filter(|_| !fresh && plugin.supports_history()) else {
+                return Err(UserError::SessionUnavailable.into());
+            };
+            if plugin.resume_creates_session()
+                && !plugin.session_exists(task.folder(), &self.start_home(key, Some(&account)), id)
+            {
+                return Err(UserError::SessionUnavailable.into());
             }
         }
+        let fresh = fresh || change.leave;
         self.carry_chat_queue(key);
-        if self.runs_in_chat(key) {
-            return self.spawn_chat(key, fresh);
+        let previous = self.accounts.used.remove(&key);
+        let env = self.launch_env.remove(&key);
+        // It starts: whatever it waited for is over.
+        let phase = self.accounts.limits.end(key);
+        self.use_account(key, account);
+        let started = if self.runs_in_chat(key) {
+            self.spawn_chat(key, fresh, &change)
+        } else {
+            self.spawn_terminal(key, fresh, keep_session, &change)
+        };
+        match started {
+            Err(err) if !self.is_running(key) => {
+                self.accounts.used.remove(&key);
+                self.accounts.used.extend(previous.map(|a| (key, a)));
+                self.launch_env.remove(&key);
+                self.launch_env.extend(env.map(|env| (key, env)));
+                self.accounts.limits.start_failed(key, phase);
+                Err(err)
+            }
+            saved => Ok(Started { saved }),
         }
+    }
+
+    fn spawn_terminal(
+        &mut self,
+        key: AgentKey,
+        fresh: bool,
+        keep_session: bool,
+        change: &crate::accounts::SessionChange,
+    ) -> Result<()> {
+        let spec = self.state.task(key.task).and_then(|task| task.agent(key.agent));
         self.chats.remove(&key);
         // 启动过的接着上次的会话；恢复不了的（不知道会话编号，插件又不能"恢复最近一次"）带着需求重新开始。
         let resumable =
@@ -2972,8 +3030,7 @@ impl Engine {
             plugin.assigns_session() && !plugin.session_id_option().is_some_and(|o| self.refuses(kind.as_ref(), o));
         let instructions = plugin.instructions_option().map(str::to_string);
         let assigned = (!resumed && can_assign).then(|| uuid::Uuid::new_v4().to_string());
-        self.use_account(key);
-        let (mut spec, paste_later) = self.session_spec(key, fresh, assigned.as_deref())?;
+        let (mut spec, paste_later) = self.session_spec(key, fresh, assigned.as_deref(), change.handoff.as_deref())?;
         let unavailable = self.terminal_model(key).unavailable;
         spec.env.extend(self.tool_session(key));
         self.launch_env.insert(key, spec.env.clone());
@@ -2985,14 +3042,40 @@ impl Engine {
         if let Some(model) = unavailable {
             self.model_unavailable(key, model);
         }
+        // Commit the handoff only after the process starts. Its prompt must be current when took_request
+        // records what the new process received, while a resumed session still needs its original note.
+        let resume_note =
+            self.state.task(key.task).and_then(|t| t.agent(key.agent)).and_then(|a| a.resume_note.clone());
+        let stale = self
+            .state
+            .task(key.task)
+            .and_then(|t| t.agent(key.agent))
+            .is_some_and(|a| !a.launched || (!resumed && a.session != assigned) || a.resume_note.is_some());
+        // The agent runs whether this can be saved or not: it still gets its prompt, and the error is said at the end.
+        let mut saved = Ok(());
+        if stale || change.account.is_some() || change.leave {
+            saved = self.update(|state| {
+                if let Some(agent) = state.task_mut(key.task).and_then(|t| t.agent_mut(key.agent)) {
+                    change.apply(agent);
+                    agent.launched = true;
+                    agent.resume_note = None;
+                    // Run the setup command only once. Reopening the terminal starts an empty shell.
+                    if agent.role == AgentRole::Shell {
+                        agent.prompt = None;
+                    }
+                    if !resumed {
+                        agent.session.clone_from(&assigned);
+                    }
+                }
+                Ok(())
+            });
+        }
         if !resumed {
             // 需求已经随启动交给 Agent 了，排队的消息里有同样的话就不再发一遍。
             let prompt = self.state.task(key.task).map(|t| t.prompt.clone()).unwrap_or_default();
             self.drop_queued(key, &prompt);
             self.took_request(key, paste_later.is_some());
         }
-        let resume_note =
-            self.state.task(key.task).and_then(|t| t.agent(key.agent)).and_then(|a| a.resume_note.clone());
         // Followed by its number: findings handed over with it wait until it is pasted and entered.
         match paste_later {
             Some(text) => {
@@ -3039,34 +3122,12 @@ impl Engine {
         } else {
             self.trying.insert(key, trying);
         }
-        // 重新开始的不再是以前那次会话：记下定好的编号，定不了的等读到新的会话记录再记。
-        let stale = self
-            .state
-            .task(key.task)
-            .and_then(|t| t.agent(key.agent))
-            .is_some_and(|a| !a.launched || (!resumed && a.session != assigned) || a.resume_note.is_some());
-        if stale {
-            self.update(|state| {
-                if let Some(agent) = state.task_mut(key.task).and_then(|t| t.agent_mut(key.agent)) {
-                    agent.launched = true;
-                    agent.resume_note = None;
-                    // 另开的终端只在第一次运行交给它的命令（初始化命令），重新打开时是一个空的 shell。
-                    if agent.role == AgentRole::Shell {
-                        agent.prompt = None;
-                    }
-                    if !resumed {
-                        agent.session.clone_from(&assigned);
-                    }
-                }
-                Ok(())
-            })?;
-        }
         // 定好编号的新会话要从头读，不能当成恢复的（恢复的会跳过已有的内容）。
         self.watch_transcript(key, resumed);
         if assigned.is_some() {
             self.share_sessions(key.task);
         }
-        Ok(())
+        saved
     }
 
     /// Another process of the agent's than the views know.
@@ -3466,7 +3527,7 @@ impl Engine {
     /// Gets its hooks ready: clears the events left from last time, and writes the settings file handed over at its
     /// start (its path), or merges Duolo's hooks into the agent's own file (the events' folder then). None without
     /// hooks.
-    fn prepare_hooks(&self, key: AgentKey, plugin: &Plugin) -> Option<String> {
+    pub(crate) fn prepare_hooks(&self, key: AgentKey, plugin: &Plugin) -> Option<String> {
         let program = self.hook_program.as_ref()?;
         let command = format!("\"{}\" {}", program.display(), duolo_core::hook::HOOK_ARG);
         let version = plugin.version();
@@ -3480,7 +3541,13 @@ impl Engine {
         }
         // Where the agent runs (a multi-repo task's folder): a config folder it is given relative to it is found there.
         let folder = self.state.task(key.task).map(|t| t.folder().to_path_buf()).unwrap_or_default();
-        match plugin.install_hooks(program, version.as_deref(), &self.home_of(key), &folder) {
+        match plugin.install_hooks(
+            program,
+            version.as_deref(),
+            &self.home_of(key),
+            self.accounts.used.get(&key),
+            &folder,
+        ) {
             Ok(true) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 std::fs::create_dir_all(&dir).ok()?;
@@ -3501,6 +3568,7 @@ impl Engine {
         key: AgentKey,
         fresh: bool,
         assigned: Option<&str>,
+        handoff: Option<&str>,
     ) -> Result<(SessionSpec, Option<String>)> {
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
         let agent = task.agent(key.agent).context("agent not found")?;
@@ -3508,12 +3576,13 @@ impl Engine {
         let resume = agent.launched && !fresh;
         let prompt = match agent.role {
             _ if resume => None,
+            _ if handoff.is_some() => handoff.map(str::to_owned),
             _ if agent.prompt.is_some() => agent.prompt.clone(),
             AgentRole::Writer => Self::has_request(task).then(|| task.prompt.clone()),
             AgentRole::Shell => None,
             AgentRole::Reviewer => Some(self.config.review_prompt_for(
                 &task.base,
-                &self.fork_of(task),
+                &crate::review::fork_of(&task.worktree, &task.base),
                 &self.reply_language,
                 &changes_in_git(task),
             )),
@@ -3551,9 +3620,10 @@ impl Engine {
             args: &args,
             model: model.as_deref(),
         };
-        let launch = plugin.launch(start);
+        let mut launch = plugin.launch(start);
         let screen = plugin.screen();
         let reviewer_env = if agent.role == AgentRole::Reviewer { plugin.review_env() } else { Vec::new() };
+        plugin.run_as(&self.used_account(key), &prefs.env).launch(&mut launch.args, &mut launch.env);
         let spec = SessionSpec {
             program: launch.program,
             args: launch.args,
@@ -3563,8 +3633,6 @@ impl Engine {
                 .chain(self.cli_path_var())
                 .chain(hooks.map(|_| (HOOK_DIR_ENV.to_string(), self.hook_dir(key).display().to_string())))
                 .chain(launch.env)
-                .chain(prefs.env)
-                .chain(self.account_vars(key))
                 // Last, so the user's own variables for this agent cannot lift a reviewer's read-only mode.
                 .chain(reviewer_env)
                 .collect(),

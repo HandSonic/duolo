@@ -36,7 +36,7 @@ const PROGRESS_LINES: usize = 40;
 const PROGRESS_CHARS: usize = 240;
 
 /// A review that didn't come to a conclusion: why, as the reviewer said it, and the error it reported (one of its
-/// plugin's `account.limit_errors` when the account ran out).
+/// plugin's `account.limit_errors` when the account ran out, of its `sign_in_errors` when it was signed out).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failed {
     pub(crate) text: String,
@@ -162,8 +162,8 @@ pub(crate) struct ReviewJob {
 pub(crate) struct Companion {
     pub name: String,
     pub worktree: PathBuf,
-    /// Where its branch forked from its base: its changes since are written for the reviewer.
-    pub fork: String,
+    /// Its base branch: its changes since it forked from there are written for the reviewer.
+    pub base: String,
 }
 
 /// How a multi-repo task's copy is laid out, as its folder is: a folder holding each repository's checkout by name,
@@ -176,17 +176,26 @@ pub(crate) struct Layout {
     pub companions: Vec<Companion>,
 }
 
+/// What the reviewer is told.
+pub(crate) struct Instructions {
+    /// `{commit}` in it is where the task forked from its base.
+    pub prompt: String,
+    /// Follows it as it is: the user and earlier rounds may say `{commit}` in it.
+    pub more: String,
+}
+
 impl ReviewJob {
-    /// 在后台把 `worktree` 检出到 `copy`，在那里运行审阅命令，结束后删掉 `copy`。
-    /// `fork` 是任务从基准分支分出来的提交，副本里写一份从它开始的改动给审阅者看。
+    /// Checks `worktree` out into `copy` in the background, runs the review command there, and removes `copy` once it ends.
+    /// The changes since the task forked from `base` are written into the copy for the reviewer. All git runs in the
+    /// background: this is called with the engine's lock held.
     /// `since` is the snapshot the previous round reviewed: what changed after it is written into the copy too, and
-    /// `{since}` in the prompt says whether it could be.
+    /// `{since}` in what it is told says whether it could be.
     pub(crate) fn spawn(
         reviewer: Reviewer,
-        prompt: &str,
+        told: Instructions,
         worktree: PathBuf,
         copy: PathBuf,
-        fork: String,
+        base: String,
         since: Option<String>,
         layout: Option<Layout>,
     ) -> Result<Self> {
@@ -198,10 +207,10 @@ impl ReviewJob {
             Reviewer::Interactive(agent) => agent.program(),
         };
         // Say that the command is missing first, rather than make a copy for nothing.
-        if process::find(program).is_none() {
+        // Looked for only when it isn't where it was last found.
+        if process::find_known(program).or_else(|| process::find(program)).is_none() {
             return Err(UserError::CommandNotFound { program: program.into() }.into());
         }
-        let prompt = prompt.to_string();
         let done = Arc::new(AtomicBool::new(false));
         let running = Arc::new(Mutex::new(None));
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -228,6 +237,7 @@ impl ReviewJob {
         };
         thread::Builder::new().name("duolo-review".into()).spawn(move || {
             let mut before = None;
+            let fork = fork_of(&worktree, &base);
             let prepared = match &layout {
                 Some(layout) => prepare_layout(&worktree, &copy, &fork, since.as_deref(), layout),
                 None => prepare(&worktree, &copy, &fork, since.as_deref()),
@@ -237,6 +247,7 @@ impl ReviewJob {
             let outcome = match prepared {
                 Ok((snapshot, known)) => {
                     *commit.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
+                    let prompt = told.prompt.replace("{commit}", &fork) + &told.more;
                     let prompt = prompt.replace("{since}", if known { SINCE_IN_FILE } else { SINCE_UNKNOWN });
                     before = reviewer.may_write().then(|| files_in(&copy));
                     match &reviewer {
@@ -330,6 +341,11 @@ impl Drop for ReviewJob {
     }
 }
 
+/// The commit where the branch in `worktree` forked from `base`; the name of `base` when that can't be told.
+pub(crate) fn fork_of(worktree: &Path, base: &str) -> String {
+    duolo_git::fork_point(worktree, base).unwrap_or_else(|_| base.to_string())
+}
+
 /// 把任务现在的样子检出到副本，写好给审阅者看的改动: the snapshot commit, and whether what changed since `since` (the
 /// previous round's snapshot) could be written too.
 fn prepare(worktree: &Path, copy: &Path, fork: &str, since: Option<&str>) -> Result<(String, bool)> {
@@ -367,7 +383,7 @@ fn prepare_layout(
     let mut report = format!("# Repository `{}` (the main one)\n\n{main_report}", layout.main);
     for c in &layout.companions {
         let snapshot = duolo_git::snapshot(&c.worktree, &copy.join(&c.name))?;
-        let changes = duolo_git::changes_report(&c.worktree, &c.fork, &snapshot)?;
+        let changes = duolo_git::changes_report(&c.worktree, &fork_of(&c.worktree, &c.base), &snapshot)?;
         report.push_str(&format!("\n\n# Repository `{}`\n\n{changes}", c.name));
     }
     std::fs::write(copy.join(REVIEW_FILE), report)?;
@@ -831,7 +847,7 @@ mod tests {
         let command = OneShot::from(vec!["git".into()]);
         let job = ReviewJob::spawn(
             Reviewer::Command { command: Box::new(command), stream: None, may_write: false },
-            "Review changes",
+            Instructions { prompt: "Review changes".into(), more: String::new() },
             dir.path().join("missing"),
             dir.path().join("copy"),
             "HEAD".into(),

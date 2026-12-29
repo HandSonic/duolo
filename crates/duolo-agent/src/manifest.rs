@@ -95,25 +95,127 @@ pub struct Manifest {
 pub struct AccountSpec {
     /// 查有没有登录的参数：已登录时退出码为 0。没写时不查。
     pub status_args: Vec<String>,
-    /// 登录的参数。在终端里运行：它会打开浏览器，有时要用户把授权码粘贴回来。
+    /// Arguments that sign in. Run in a terminal: it opens the browser, and some want a code pasted back.
     pub login_args: Vec<String>,
+    /// Arguments that sign out, on its own, nothing asked. Run as an account being removed, for a sign-in that is (or
+    /// may be) in the system's credential store, where `sign_in` doesn't reach. Only when it leaves the sign-ins of the
+    /// other accounts alone.
+    pub logout_args: Vec<String>,
+    /// The first version with `status_args`, `login_args` and `logout_args`: an older one, or one whose version is
+    /// unknown, is not run with them (it could take them as a prompt).
+    pub login_since: Option<String>,
+    /// It signs in only from its own interface: the command the user types there (`/login`). Used without
+    /// `login_args`: the sign-in window starts the agent and says what to type.
+    pub login_command: Option<String>,
     /// 用同一个账号的桌面客户端。
     pub apps: Vec<AppSpec>,
     /// 多个账号：选账号的环境变量，指向账号的文件夹（例如 `CLAUDE_CONFIG_DIR`）。没写时只有默认账号。
     pub home_env: Option<String>,
-    /// 不设 `home_env` 时它用的文件夹（`~` 是家目录），也就是默认账号的。
+    /// The folder it uses without `home_env` (`~` is the home folder): the default account's.
     pub home: Option<String>,
-    /// 新账号的文件夹里链接到默认文件夹的（对话记录等）：换了账号，以前的对话还在，能接着做。
+    /// Arguments that go right after the command, before any subcommand, on every run as another account than the
+    /// default (`{home}`: the account's folder), for an agent that takes its folder as an option.
+    pub home_args: Vec<String>,
+    /// Variables set besides `home_env` on every run as another account than the default (one that keeps the sign-in
+    /// in the folder instead of the system's credential store, say). `{home}` is the account's folder, `{default}` the
+    /// default account's.
+    pub home_vars: std::collections::BTreeMap<String, String>,
+    /// Like `home_vars`, the ones that point it at the default account's conversations, so they go on after switching.
+    /// One the user has set to a full path already is left alone. Not set from `own_sessions_since` on.
+    pub shared_vars: std::collections::BTreeMap<String, String>,
+    /// Like `home_vars`, set only from `own_sessions_since` on.
+    pub own_vars: std::collections::BTreeMap<String, String>,
+    /// From this version on (`0.0.0`: every one) an account can't go on with another's conversations: a task that
+    /// changes accounts goes on in a new session, given a handoff. An unknown version counts as this new.
+    pub own_sessions_since: Option<String>,
+    /// Its folder can't be moved on Windows: only the default account there.
+    pub not_windows: bool,
+    /// Without `status_args`: the file in the account's folder that says whether it is signed in.
+    pub login_file: Option<LoginFileSpec>,
+    /// Linked from a new account's folder to the default one (conversations and so on, `/` for one deeper): after
+    /// switching accounts, earlier conversations are still there to go on with.
     pub share: Vec<String>,
+    /// The files, or folders, in it that hold a sign-in and nothing the user would miss: removing the account deletes
+    /// them. Everything else in the folder is kept (`removed-accounts/`), so one missing here leaves a sign-in behind,
+    /// never loses data. An agent with several accounts declares this, `logout_args` or both.
+    pub sign_in: Vec<String>,
     /// 别的软件里登录好的账号文件夹，路径里可以有一段 `*`（每个账号一个）。`name` 是软件名。
     pub import: Vec<AppSpec>,
-    /// 额度用完时它报的错误类型（钩子、聊天协议里的），遇到时可以换个账号接着做。
+    /// The kinds of error it reports (hooks, chat protocol) when the account ran out of usage: it can go on with
+    /// another account.
     pub limit_errors: Vec<String>,
+    /// Its failed turns don't say whether usage ran out ([`crate::HookEvent::TurnFailed`]): after one the account's
+    /// usage is read, and only a window at its limit counts as run out.
+    pub checks_usage: bool,
+    /// The kinds of error it reports when the account's sign-in expired or was refused: it can go on with another
+    /// account too, but waiting doesn't bring this one back.
+    pub sign_in_errors: Vec<String>,
     /// Usage source id resolved against enabled providers. Missing sources leave the account usable.
     pub usage: Option<String>,
+    /// What the user can save in Settings for reading the usage (an API key, a browser cookie), when the sign-in itself
+    /// can't be read or says nothing of it. Never given to the agent.
+    pub usage_keys: Vec<UsageKeySpec>,
+    /// Its usage-limit resets are used from its own interface: the command that asks which one, sent as the first
+    /// message of a session opened for it. For a provider Duolo can't ask itself ([`crate::UsageSource::reset`]).
+    pub reset_command: Option<String>,
+    /// The provider's own page for using them, for an account or version the command says no to.
+    pub reset_page: Option<String>,
     /// A model provider of the user's own set in its config (an API key from an environment variable): then it
     /// needs no sign-in, and the sign-in check, which knows only its own accounts, is not asked.
     pub own_provider: Option<OwnProviderSpec>,
+    /// How the user gives it a key of their own instead of the account's sign-in: `sign_in_errors` are then about that
+    /// key, which every account shares, and nothing is switched.
+    pub own_key: Option<OwnKeySpec>,
+}
+
+/// One value the user can save for an account's usage source, which reads it as the variable `env`
+/// ([`crate::UsageLocation::env_var`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageKeySpec {
+    pub env: String,
+    pub kind: UsageKeyKind,
+}
+
+/// What it is, for its label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageKeyKind {
+    ApiKey,
+    Cookie,
+    Group,
+    Workspace,
+    /// Which of the provider's sites the account is on: `global` or `china`.
+    Region,
+}
+
+impl UsageKeyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKey => "apiKey",
+            Self::Cookie => "cookie",
+            Self::Group => "group",
+            Self::Workspace => "workspace",
+            Self::Region => "region",
+        }
+    }
+}
+
+/// The JSON (or `.toml`) file an agent keeps its sign-in in. Only whether it holds one is read, and who it is: no token.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoginFileSpec {
+    /// In the account's folder. Signed in when it is there and not empty (`{}`); a folder, when it has a file in it.
+    pub file: String,
+    /// Signed in only when this top-level key is there too, for a file that holds more than the sign-in.
+    pub key: Option<String>,
+    /// It can be signed in other ways too, which the file says nothing of (an API key): without it that is unknown.
+    pub optional: bool,
+    /// The first version that keeps its sign-in elsewhere: from then on the file says nothing.
+    pub until: Option<String>,
+    /// The file that says who is signed in (`file` when not given) and where in it (a JSON pointer).
+    pub name_file: Option<String>,
+    pub name: Option<String>,
 }
 
 /// Where the config names the model provider: a top-level `key` of the TOML `file` in the account's folder. A
@@ -124,6 +226,30 @@ pub struct OwnProviderSpec {
     pub file: String,
     pub key: String,
     pub builtin: Vec<String>,
+}
+
+/// Where a key of the user's own comes from: one of `vars`, in the agent's environment or in the `env` object of the JSON
+/// file `settings` in the account's folder, or that file's top-level `setting` (a command that prints the key). The same
+/// in `folder_settings`, files it reads in the folder it runs in. `declined`: the user may have told it not to use one.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OwnKeySpec {
+    pub vars: Vec<String>,
+    pub settings: Option<String>,
+    pub setting: Option<String>,
+    pub folder_settings: Vec<String>,
+    pub declined: Option<DeclinedKeySpec>,
+}
+
+/// In the terminal it asks once whether to use the key in `var`, and keeps the ends of those the user declined in the
+/// JSON `file`, in the list at `list` (a JSON pointer). `file` is in the account's folder (`home_env`), or in the user's
+/// home without one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclinedKeySpec {
+    pub var: String,
+    pub file: String,
+    pub list: String,
 }
 
 /// 一个桌面客户端：名字和各系统上可能装在哪里。路径里 `~` 是家目录，`{变量名}` 换成环境变量。
@@ -647,8 +773,10 @@ pub struct SessionDatabaseSpec {
     /// The data folder under the home folder, and the environment variable that moves it.
     pub home: String,
     pub home_env: String,
-    /// The database file in the data folder.
+    /// The database file in the data folder, and the environment variable that names another (a full path).
     pub file: String,
+    #[serde(default)]
+    pub file_env: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -677,6 +805,10 @@ pub struct HooksSpec {
     pub env: Option<String>,
     #[serde(default)]
     pub env_file: Option<String>,
+    /// Run as another account than the default, it reads its hooks from this file in the account's folder, when `env`
+    /// doesn't say so already.
+    #[serde(default)]
+    pub account_file: Option<String>,
     /// Hooks in `file` run only once approved: which code records Duolo's as approved (see the `hooks` module).
     #[serde(default)]
     pub approve: Option<String>,
@@ -829,6 +961,13 @@ pub struct ChatSpec {
     /// piece of its own: what the model writes comes in smaller ones and is never taken for it.
     #[serde(default)]
     pub connection_errors: Vec<String>,
+    /// ACP: words in the error it refuses a message with when the account's usage ran out, for an agent whose
+    /// error has no kind of its own (Devin). Only that error is looked at, never what the model writes.
+    #[serde(default)]
+    pub limit_messages: Vec<String>,
+    /// Its `[hooks]` run in chat mode too, and say what the protocol doesn't: that usage ran out.
+    #[serde(default)]
+    pub hooks: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -865,8 +1004,15 @@ impl Manifest {
         }
         let Version { schema } = toml::from_str(text).map_err(|err| brief(text, &err))?;
         ensure!(schema <= SCHEMA, "schema {schema} needs a newer version of Duolo");
-        let manifest: Self = toml::from_str(text).map_err(|err| brief(text, &err))?;
+        let mut manifest: Self = toml::from_str(text).map_err(|err| brief(text, &err))?;
         manifest.validate()?;
+        if let Some(account) = manifest.account.as_mut().filter(|a| cfg!(windows) && a.not_windows) {
+            account.home_env = None;
+            account.home_args.clear();
+            account.home_vars.clear();
+            account.shared_vars.clear();
+            account.own_vars.clear();
+        }
         Ok(manifest)
     }
 
@@ -930,8 +1076,34 @@ impl Manifest {
                 account.home_env.is_some() == account.home.is_some(),
                 "account.home_env and account.home go together"
             );
+            ensure!(
+                account.home_env.is_some()
+                    || (account.home_args.is_empty()
+                        && account.home_vars.is_empty()
+                        && account.shared_vars.is_empty()
+                        && account.own_vars.is_empty()),
+                "account.home_args and the account's variables need home_env"
+            );
+            ensure!(
+                account.share.iter().all(|name| !name.is_empty()
+                    && std::path::Path::new(name)
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))),
+                "account.share needs relative paths within the account"
+            );
+            ensure!(!account.checks_usage || account.usage.is_some(), "account.checks_usage needs account.usage");
+            ensure!(
+                account.login_file.as_ref().is_none_or(|f| !f.file.trim().is_empty() && account.home.is_some()),
+                "account.login_file needs a file, and account.home"
+            );
             if let Some(usage) = &account.usage {
                 ensure!(!usage.trim().is_empty(), "account.usage needs a provider id");
+            }
+            ensure!(account.usage_keys.is_empty() || account.usage.is_some(), "account.usage_keys needs account.usage");
+            for (at, key) in account.usage_keys.iter().enumerate() {
+                let named = key.env.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !key.env.is_empty();
+                let again = account.usage_keys[..at].iter().any(|other| other.env == key.env);
+                ensure!(named && !again, "account.usage_keys: {:?} must be a variable name, once", key.env);
             }
         }
         if self.start.prompt == PromptVia::Flag {
@@ -965,6 +1137,8 @@ impl Manifest {
         if let Some(text) = &self.start.instructions_file_text {
             ensure!(text.contains(INSTRUCTIONS), "instructions_file_text must contain {INSTRUCTIONS}");
         }
+        let chat_hooks = self.chat.as_ref().is_some_and(|c| c.hooks);
+        ensure!(!chat_hooks || self.hooks.is_some(), "chat.hooks needs [hooks]");
         if let Some(chat) = self.chat.as_ref().filter(|c| c.instructions_meta.is_some()) {
             ensure!(chat.protocol == "acp", "chat.instructions_meta is for the acp protocol only");
         }
@@ -973,6 +1147,13 @@ impl Manifest {
             ensure!(
                 chat.connection_errors.iter().all(|e| !e.is_empty() && e.trim() == e),
                 "chat.connection_errors must not be empty or have spaces around"
+            );
+        }
+        if let Some(chat) = self.chat.as_ref().filter(|c| !c.limit_messages.is_empty()) {
+            ensure!(chat.protocol == "acp", "chat.limit_messages is for the acp protocol only");
+            ensure!(
+                chat.limit_messages.iter().all(|e| !e.is_empty() && e.trim() == e),
+                "chat.limit_messages must not be empty or have spaces around"
             );
         }
         if let Some(meta) = self.chat.as_ref().and_then(|c| c.instructions_meta.as_ref()) {
@@ -1202,6 +1383,14 @@ mod tests {
         );
         // An empty one would match every turn.
         fails(&format!("{MINIMAL}[chat]\nprotocol = \"acp\"\nconnection_errors = [\"\"]\n"), "must not be empty");
+        fails(
+            &format!("{MINIMAL}[chat]\nprotocol = \"codex\"\nlimit_messages = [\"quota\"]\n"),
+            "chat.limit_messages is for the acp protocol only",
+        );
+        fails(&format!("{MINIMAL}[chat]\nprotocol = \"acp\"\nlimit_messages = [\" \"]\n"), "must not be empty");
+        let key = "{ env = \"FAKE_KEY\", kind = \"api_key\" }";
+        fails(&format!("{MINIMAL}[account]\nusage_keys = [{key}]\n"), "needs account.usage");
+        fails(&format!("{MINIMAL}[account]\nusage = \"fake\"\nusage_keys = [{key}, {key}]\n"), "once");
         fails(&format!("{MINIMAL}[account]\nusage = \"\"\nhome_env = \"X\"\nhome = \"~/.x\"\n"), "provider id");
         fails(&format!("{MINIMAL}icon_color = \"red;}}\"\n"), "icon_color");
         fails(&format!("{MINIMAL}[transcript]\nformat = \"nope\"\nhome = \".x\"\n"), "transcript format");

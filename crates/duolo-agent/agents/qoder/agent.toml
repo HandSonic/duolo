@@ -17,6 +17,8 @@ bin_dirs = ["~/.qoder/bin/qodercli"]
 update_args = ["update"]
 
 [account]
+# Checked on 1.2.1 (`qodercli login --help`).
+login_args = ["login"]
 # Its desktop app uses the same account: with it installed and this CLI not, Duolo offers to install the CLI.
 apps = [
   { name = "Qoder", macos = ["/Applications/Qoder.app", "~/Applications/Qoder.app"], windows = ["{LOCALAPPDATA}/Programs/Qoder/Qoder.exe"] },
