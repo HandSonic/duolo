@@ -226,6 +226,7 @@ it("says which agents are installed and offers to install, update or sign in, fo
     ...missing.map((id) => builtin(id, `Missing ${id}`)),
     builtin("app", "From App"),
     builtin("old", "Old One"),
+    builtin("lost", "Lost One"),
     builtin("out", "Signed Out"),
     builtin("ready", "Ready One"),
   ]);
@@ -250,6 +251,7 @@ it("says which agents are installed and offers to install, update or sign in, fo
     check("ready", "Ready One", { updatable: true }),
     check("out", "Signed Out", { signedIn: false }),
     check("old", "Old One", { ok: false, version: "0.1.0", minimum: "0.2.0", canUpdate: true }),
+    check("lost", "Lost One", { ok: false, version: "", signedIn: null, broken: true }),
     check("app", "From App", { ok: false, version: "", signedIn: null, app: "From App Desktop" }),
     ...missing.map((id) => check(id, `Missing ${id}`, { ok: false, version: "", signedIn: null })),
   ];
@@ -270,7 +272,8 @@ it("says which agents are installed and offers to install, update or sign in, fo
     expect(names()[1]).toContain("Ready One");
     expect(names()[1]).toContain("1.0.0 · 1.2.0 available");
     expect(names().some((n) => n.includes("Old One") && n.includes("0.1.0, too old (needs 0.2.0 or later)"))).toBe(true);
-    expect(names().some((n) => n.includes("From App") && n.includes("You have From App Desktop"))).toBe(true);
+    expect(names().some((n) => n.includes("From App") && n.includes("You have From App Desktop, but not its command line"))).toBe(true);
+    expect(names().some((n) => n.includes("Lost One") && n.includes("lost is installed but can't be run"))).toBe(true);
     expect(div.textContent).not.toContain("Missing m1");
     expect(div.textContent).toContain("5 more not installed");
     // Not signed in comes before its update (it has none here anyway); one too old is updated in the setup window,
@@ -283,8 +286,8 @@ it("says which agents are installed and offers to install, update or sign in, fo
 
     await click(page.getByRole("button", { name: "5 more not installed" }).element());
     expect(div.textContent).toContain("Missing m1");
-    // From App and the five not installed.
-    expect(page.getByRole("button", { name: /^Install / }).elements()).toHaveLength(6);
+    // From App, the one that can't run and the five not installed.
+    expect(page.getByRole("button", { name: /^Install / }).elements()).toHaveLength(7);
     await click(page.getByRole("button", { name: "Install Missing m5" }).element());
     expect(requests[requests.length - 1]).toEqual({ agent: "m5" });
     // Opened, one not installed shows its install command to copy.
