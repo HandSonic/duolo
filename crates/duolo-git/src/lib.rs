@@ -201,12 +201,22 @@ pub struct MergedBase {
     /// `refs/remotes/origin/main`
     tracking: String,
     head: String,
+    worktree: PathBuf,
+    /// Where `head` is kept, see [`merged_ref`].
+    kept: String,
+}
+
+/// Where a checkout based on `base` keeps the head of its review that went in there, for [`fork_point`]. A ref of that
+/// worktree alone: it goes when the worktree goes, and git keeps the commit until then.
+fn merged_ref(base: &str) -> String {
+    format!("refs/worktree/duolo/merged/{base}")
 }
 
 impl MergedBase {
     /// For a review of `head` that went into `into`, from the checkout at `worktree` based on `base`. None when a
     /// fetch wouldn't change what counts: `base` tracks no remote branch, or another than the review went into.
     pub fn find(worktree: &Path, base: &str, into: &str, head: &str) -> Result<Option<Self>> {
+        let kept = merged_ref(base);
         let base = base_ref(worktree, base);
         let full = |name: &str| git(worktree, &["rev-parse", "--verify", "--quiet", "--symbolic-full-name", name]);
         let Ok(tracking) = full(&format!("{base}@{{upstream}}")).or_else(|_| full(&base)) else { return Ok(None) };
@@ -215,22 +225,39 @@ impl MergedBase {
         let Some((remote, branch)) = name.filter(|(_, branch)| *branch == into) else { return Ok(None) };
         let (remote, branch) = (remote.to_string(), branch.to_string());
         let common = worktree.join(git(worktree, &["rev-parse", "--git-common-dir"])?);
-        Ok(Some(Self { common, remote, branch, tracking, head: head.to_string() }))
+        let (head, worktree) = (head.to_string(), worktree.to_path_buf());
+        Ok(Some(Self { common, remote, branch, tracking, head, worktree, kept }))
     }
 
     fn has_head(&self) -> bool {
         git(&self.common, &["merge-base", "--is-ancestor", &self.head, &self.tracking]).is_ok()
     }
 
+    /// Keeps the review's head, so that changes count from it: whether this repository has that commit.
+    fn keep_head(&self) -> bool {
+        git(&self.worktree, &["update-ref", &self.kept, &format!("{}^{{commit}}", self.head)]).is_ok()
+    }
+
     /// Fetches the branch unless it has the review's commits, and tells whether it has them now: not after a squashed
-    /// or rebased merge. Moves no local branch. Needs the network: never while holding the engine's lock.
+    /// or rebased merge, whose head is kept instead. Moves no local branch. Needs the network: never while holding the
+    /// engine's lock.
     pub fn fetch(&self, timeout: std::time::Duration) -> Result<bool> {
         if self.has_head() {
             return Ok(true);
         }
+        let kept = self.keep_head();
         let refspec = format!("+refs/heads/{}:{}", self.branch, self.tracking);
         git_within(&self.common, &["fetch", "--quiet", "--no-tags", &self.remote, &refspec], timeout)?;
-        Ok(self.has_head())
+        if self.has_head() {
+            return Ok(true);
+        }
+        // Its last commit was made on the code host (its "Update branch"). A host may refuse to give one by its id:
+        // then the changes stay counted as they were.
+        let by_id = ["fetch", "--quiet", "--no-tags", &self.remote, &self.head];
+        if !kept && git_within(&self.common, &by_id, timeout).is_ok() {
+            self.keep_head();
+        }
+        Ok(false)
     }
 }
 
@@ -1251,13 +1278,21 @@ impl DiffStat {
 /// Only `base` and its upstream count, not the repository's default branch: a task based on a branch behind main that
 /// merged main would bring main's commits into that branch, so they are shown. To count only what a pull request to
 /// main would bring, base the task on main.
+///
+/// A review squashed or rebased into `base` leaves other commits there than the task's: what went in is then told by
+/// the review's head ([`MergedBase`]), until the task merges a newer `base`.
 pub fn fork_point(worktree: &Path, base: &str) -> Result<String> {
+    let kept = merged_ref(base);
     let base = base_ref(worktree, base);
     // The task often merged the remote branch while the local one is behind: both count.
     let upstream = git(worktree, &["rev-parse", "--verify", "--quiet", &format!("{base}@{{upstream}}")]).ok();
     let mut args = vec!["merge-base", "HEAD", base.as_str()];
     args.extend(upstream.as_deref());
-    git(worktree, &args)
+    let fork = git(worktree, &args)?;
+    // The last of the task's commits that went in: all of them, or the ones before those it made since.
+    let merged = ref_exists(worktree, &kept).then(|| git(worktree, &["merge-base", "HEAD", &kept]).ok()).flatten();
+    let newer = |merged: &String| git(worktree, &["merge-base", "--is-ancestor", &fork, merged]).is_ok();
+    Ok(merged.filter(newer).unwrap_or(fork))
 }
 
 fn ref_exists(worktree: &Path, name: &str) -> bool {
@@ -1299,11 +1334,15 @@ pub fn base_for_branch(root: &Path, branch: &str) -> Result<String> {
     }
 }
 
-/// How many commits on the branch aren't in `base` yet, and how many files are uncommitted (modified or new, not ignored).
+/// How many commits on the branch aren't in `base` yet, as themselves or squashed ([`MergedBase`]), and how many files are uncommitted (modified or new, not ignored).
 /// When both are 0, archiving loses nothing.
 pub fn unmerged(worktree: &Path, base: &str) -> Result<(u32, u32)> {
-    let range = format!("{}..HEAD", base_ref(worktree, base));
-    let commits = git(worktree, &["rev-list", "--count", &range])?.parse().unwrap_or(0);
+    let (range, kept) = (format!("{}..HEAD", base_ref(worktree, base)), merged_ref(base));
+    let mut args = vec!["rev-list", "--count", &range];
+    if ref_exists(worktree, &kept) {
+        args.extend(["--not", &kept]);
+    }
+    let commits = git(worktree, &args)?.parse().unwrap_or(0);
     let status = git_raw(worktree, &["status", "--porcelain", "-z"], &[])?;
     let mut entries = status.split('\0').filter(|e| !e.is_empty());
     let mut files = 0;
@@ -1550,6 +1589,7 @@ impl RefsFiles {
             common.join("refs").join("remotes").join("origin").join(base),
             common.join("refs").join("remotes").join(base),
             common.join("reftable").join("tables.list"),
+            git_dir.join(merged_ref(base)),
         ];
         if let Some(branch) = head.strip_prefix("ref:") {
             refs.push(common.join(branch.trim()));
@@ -2580,6 +2620,60 @@ mod tests {
         std::fs::remove_dir_all(&host).unwrap();
         assert!(merged(&head).fetch(FETCH_TIMEOUT).unwrap());
         assert!(merged(squashed).fetch(FETCH_TIMEOUT).is_err(), "asked for another");
+    }
+
+    /// Squashed, what went in isn't the task's commits: only what came after them still counts.
+    #[test]
+    fn a_squashed_merge_leaves_only_what_came_after_it() {
+        let (dir, repo, wt) = repo_with_worktree();
+        let main = current_branch(&repo).unwrap();
+        let host = dir.path().join("host.git");
+        git(dir.path(), &["clone", "-q", "--bare", &repo.to_string_lossy(), &host.to_string_lossy()]).unwrap();
+        git(&repo, &["remote", "add", "origin", &host.to_string_lossy()]).unwrap();
+        git(&repo, &["fetch", "-q", "origin"]).unwrap();
+        git(&repo, &["branch", "-q", &format!("--set-upstream-to=origin/{main}"), &main]).unwrap();
+        let write = |dir: &Path, name: &str| {
+            std::fs::write(dir.join(name), "1\n").unwrap();
+            commit_all(dir, name).unwrap();
+            git(dir, &["rev-parse", "HEAD"]).unwrap()
+        };
+        write(&wt, "mine.txt");
+        // A commit made on the code host ("Update branch"), which the task's branch doesn't have.
+        let local = git(&wt, &["rev-parse", "HEAD"]).unwrap();
+        let tree = format!("{local}^{{tree}}");
+        let there = git(&host, &["fetch", "-q", &wt.to_string_lossy(), "HEAD:refs/heads/topic"]);
+        there.unwrap();
+        let commit = |parent: &str, message: &str| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            git(&host, &[&who[..], &["commit-tree", "-p", parent, "-m", message, &tree]].concat()).unwrap()
+        };
+        let head = commit(&local, "updated there");
+        git(&host, &["update-ref", "refs/heads/topic", &head]).unwrap();
+        git(&host, &["update-ref", &format!("refs/heads/{main}"), &commit(&main, "squashed")]).unwrap();
+        // The base has it already, so nothing else tells the count.
+        git(&repo, &["fetch", "-q", "origin"]).unwrap();
+        assert_eq!((diff_stat(&wt, &main).unwrap().files, unmerged(&wt, &main).unwrap()), (1, (1, 0)));
+
+        let stamp = refs_stamp(&wt, &main);
+        let merged = MergedBase::find(&wt, &main, &main, &head).unwrap().unwrap();
+        assert!(!merged.fetch(FETCH_TIMEOUT).unwrap());
+        assert!(diff_stat(&wt, &main).unwrap().is_empty());
+        assert_eq!(unmerged(&wt, &main).unwrap(), (0, 0));
+        assert_ne!(refs_stamp(&wt, &main), stamp, "the task is counted again");
+        git(&wt, &["branch", "-q", "other", &local]).unwrap();
+        assert_eq!(fork_point(&wt, "other").unwrap(), local, "it went into another branch");
+
+        write(&wt, "more.txt");
+        let files = || changed_files(&wt, &main).unwrap().files.into_iter().map(|f| f.path).collect::<Vec<_>>();
+        assert_eq!(files(), ["more.txt"]);
+        assert_eq!(unmerged(&wt, &main).unwrap(), (1, 0));
+
+        // The base goes on and the task merges it: counted from there again, not with the base's own changes.
+        git(&repo, &["merge", "-q", "--ff-only", &format!("origin/{main}")]).unwrap();
+        write(&repo, "others.txt");
+        let merge = ["-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", &main];
+        git(&wt, &merge).unwrap();
+        assert_eq!(files(), ["more.txt"]);
     }
 
     /// A stamp proves nothing while a file it stamps was just written: another write could share its timestamp.
