@@ -30,8 +30,8 @@ export function forgetDrafts() {
   returned.clear();
 }
 
-/** A sent message taken back, to go on writing it. */
-type Returned = { text: string; images: Image[] };
+/** A message taken back or one that failed to send. A late failure should not move focus. */
+type Returned = { text: string; images: Image[]; focus?: boolean };
 /** The open chat input of each task. */
 const composers = new Map<number, (message: Returned) => void>();
 /** Taken back while the task's chat was closed: for its input when it opens again. */

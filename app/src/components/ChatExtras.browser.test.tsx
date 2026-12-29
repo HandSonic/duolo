@@ -38,13 +38,13 @@ afterEach(async () => {
   document.body.innerHTML = "";
 });
 
-async function show(events: TaskEvent[], agent: Partial<Agent> = {}) {
+async function show(events: TaskEvent[], agent: Partial<Agent> = {}, id = 7) {
   vi.spyOn(api, "taskEvents").mockResolvedValue(events);
   const shown = { ...base, ...agent } as Agent;
-  const task = { id: 7, inPlace: true, agents: [shown] } as unknown as Task;
+  const task = { id, inPlace: true, agents: [shown] } as unknown as Task;
   await act(async () =>
     root.render(
-      <TaskContext task={task}>
+      <TaskContext key={id} task={task}>
         <div style={{ height: 600, width: 800, display: "flex" }}>
           <ChatView task={task} agent={shown} voice={voice} setVoiceTarget={() => {}} onError={onError} />
         </div>
@@ -65,6 +65,36 @@ const type = (value: string) =>
   });
 const press = (el: Element, key: string) =>
   act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+
+it.each(["on switch", "while away", "after returning"])("returns a failed send to its own task (%s)", async (when) => {
+  let fail!: () => void;
+  const send = vi.spyOn(api, "execute").mockReturnValue(new Promise((resolve) => {
+    fail = () => resolve({ ok: false });
+  }));
+  const draft = () => (one(".chat-input textarea") as HTMLTextAreaElement).value;
+  await show([]);
+  await type("Original");
+  await click(one(".chat-send"));
+  expect(draft()).toBe("");
+  await type("Follow-up");
+  if (when !== "on switch") {
+    await show([], {}, 8);
+    await type("Other task");
+    if (when === "after returning") await show([]);
+  }
+
+  const other = document.body.appendChild(document.createElement("input"));
+  other.focus();
+  await act(async () => {
+    if (when === "on switch") root.render(null);
+    fail();
+  });
+  expect(document.activeElement).toBe(other);
+  if (when === "while away") expect(draft()).toBe("Other task");
+  if (when !== "after returning") await show([]);
+  expect(draft()).toBe("Original\nFollow-up");
+  expect(send).toHaveBeenCalledOnce();
+});
 
 it("opens a call into what it gave back, and a turn into the files it changed", async () => {
   const details: Record<string, ToolDetail> = {
