@@ -695,7 +695,7 @@ fn account_named(engine: &Engine, agent: Option<&AgentKind>, given: &str) -> Res
         accounts
             .iter()
             .find(|a| {
-                let email = duolo_engine::account_status(engine.agents(), &kind, a).email;
+                let email = duolo_engine::account_status(engine.agents(), &kind, a, &list.set).email;
                 email.is_some_and(|e| e.eq_ignore_ascii_case(given))
             })
             .map(duolo_engine::Account::id)

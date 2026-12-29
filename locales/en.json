@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Dismiss",
   "accountNote.waiting": "{agent} ran out of usage on every account. It goes on by itself when usage is back.",
   "accountNote.waitingUntil": "{agent} ran out of usage on every account. It goes on by itself when usage is back, around {time}.",
+  "accountNote.choose": "{agent}'s account was removed, and you left the one it would use next out of automatic switching. Choose an account to go on.",
   "accountNote.failed": "{agent} switched to {account} but couldn't start again.",
   "accountNote.switched": "{from} ran out of usage, so {agent} went on with {to}.",
   "accountNote.switchedApart": "{from} ran out of usage, so {agent} went on with {to} in a new session: {to} can't open the earlier one. It was given a summary.",

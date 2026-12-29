@@ -308,9 +308,10 @@ pub struct ModelNoteView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum AccountNoteView {
-    /// `until`: when usage is back (Unix milliseconds), when known.
+    /// `until`: when usage is back (Unix milliseconds), when known. `choose`: no account is left it may go on with by
+    /// itself, so the user chooses one.
     #[serde(rename_all = "camelCase")]
-    Waiting { seq: u64, agent: String, until: Option<u64> },
+    Waiting { seq: u64, agent: String, until: Option<u64>, choose: bool },
     #[serde(rename_all = "camelCase")]
     Failed { seq: u64, agent: String, to: String },
     /// `apart`: in a new session, as the new account can't open the old one's conversations.
@@ -1652,7 +1653,12 @@ fn account_note(
     };
     if let Some(wait) = engine.quota_wait(task.id) {
         let until = wait.until.map(|s| s * 1000);
-        return Some(AccountNoteView::Waiting { seq: wait.seq, agent: wait.kind.0.clone(), until });
+        return Some(AccountNoteView::Waiting {
+            seq: wait.seq,
+            agent: wait.kind.0.clone(),
+            until,
+            choose: wait.needs_choice,
+        });
     }
     let switched = digest.switched.as_ref()?;
     let kind = kind_of(switched.agent)?;

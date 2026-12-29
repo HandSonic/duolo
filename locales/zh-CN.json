@@ -217,6 +217,7 @@
   "freshSession.dismiss": "关闭",
   "accountNote.waiting": "{agent} 的所有账号额度都用完了，额度恢复后会自动接着做。",
   "accountNote.waitingUntil": "{agent} 的所有账号额度都用完了，约 {time} 恢复后会自动接着做。",
+  "accountNote.choose": "{agent} 用的账号已移除，接下来要用的账号又被你设成不参与自动换号。请选一个账号接着做。",
   "accountNote.failed": "{agent} 换到了 {account}，但没能重新启动。",
   "accountNote.switched": "{from} 的额度用完了，{agent} 已换到 {to} 接着做。",
   "accountNote.switchedApart": "{from} 的额度用完了，{agent} 已换到 {to}。{to} 打不开原来的会话，所以开了新会话，并把之前的情况交代给了它。",

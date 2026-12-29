@@ -23,6 +23,7 @@ usage = "gemini"
 home_env = "GEMINI_CLI_HOME"
 home = "~"
 login_file = { file = ".gemini/oauth_creds.json", optional = true, name_file = ".gemini/google_accounts.json", name = "/active" }
+sign_in = [".gemini/oauth_creds.json", ".gemini/google_accounts.json"]
 share = [
   ".gemini/tmp/", ".gemini/history/", ".gemini/projects.json", ".gemini/GEMINI.md", ".gemini/commands",
   ".gemini/skills", ".gemini/agents", ".gemini/extensions",

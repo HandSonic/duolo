@@ -131,6 +131,9 @@ pub struct AccountSpec {
     /// Linked from a new account's folder to the default one (conversations and so on, `/` for one deeper): after
     /// switching accounts, earlier conversations are still there to go on with.
     pub share: Vec<String>,
+    /// The files, or folders, in it that hold a sign-in and nothing else: removing the account deletes them. Everything
+    /// else in the folder is kept (`removed-accounts/`), so one missing here leaves a sign-in behind, never loses data.
+    pub sign_in: Vec<String>,
     /// 别的软件里登录好的账号文件夹，路径里可以有一段 `*`（每个账号一个）。`name` 是软件名。
     pub import: Vec<AppSpec>,
     /// 额度用完时它报的错误类型（钩子、聊天协议里的），遇到时可以换个账号接着做。

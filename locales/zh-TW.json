@@ -217,6 +217,7 @@
   "freshSession.dismiss": "關閉",
   "accountNote.waiting": "{agent} 的所有帳號額度都用完了，額度恢復後會自動接著做。",
   "accountNote.waitingUntil": "{agent} 的所有帳號額度都用完了，約 {time} 恢復後會自動接著做。",
+  "accountNote.choose": "{agent} 用的帳號已移除，接下來要用的帳號又被你設為不參與自動切換。請選一個帳號繼續。",
   "accountNote.failed": "{agent} 換到了 {account}，但沒能重新啟動。",
   "accountNote.switched": "{from} 的額度用完了，{agent} 已換到 {to} 接著做。",
   "accountNote.switchedApart": "{from} 的額度用完了，{agent} 已換到 {to}。{to} 打不開原來的工作階段，所以開了新的，並把之前的情況交代給了它。",

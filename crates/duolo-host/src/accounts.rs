@@ -15,11 +15,12 @@ use crate::view::{self, ExtraUsageView, UsageView};
 use crate::HostState;
 
 /// The sign-in of each of `accounts`, asked of all at once (each reads the keychain or runs the agent).
-pub fn statuses(agents: &duolo_engine::Registry, kind: &AgentKind, accounts: &[Account]) -> Vec<AccountStatus> {
+pub fn statuses(agents: &duolo_engine::Registry, kind: &AgentKind, list: &AccountList) -> Vec<AccountStatus> {
     std::thread::scope(|scope| {
-        let running: Vec<_> = accounts
+        let running: Vec<_> = list
+            .accounts
             .iter()
-            .map(|account| scope.spawn(|| duolo_engine::account_status(agents, kind, account)))
+            .map(|account| scope.spawn(|| duolo_engine::account_status(agents, kind, account, &list.set)))
             .collect();
         running.into_iter().map(|h| h.join().unwrap_or_default()).collect()
     })
@@ -75,7 +76,7 @@ pub fn agent_accounts(host: &HostState, kind: &AgentKind) -> Result<Vec<view::Ac
         (engine.agents().clone(), engine.account_reader(kind)?)
     };
     let list = reader.read();
-    let statuses = statuses(&agents, kind, &list.accounts);
+    let statuses = statuses(&agents, kind, &list);
     let engine = host.engine();
     let chosen = list.chosen(engine.chosen_account_id(kind));
     let views = list.accounts.iter().zip(statuses).zip(given(&engine, kind, &list));
@@ -194,7 +195,7 @@ pub fn phone_accounts(host: &HostState, force: bool, checked: bool, known: &Know
             let list = reader.read();
             let targets = reader.usage_targets(&list);
             let statuses = if checked {
-                let statuses = statuses(&registry, &kind, &list.accounts);
+                let statuses = statuses(&registry, &kind, &list);
                 let mut known = known.lock().unwrap_or_else(|p| p.into_inner());
                 for (account, status) in list.accounts.iter().zip(&statuses) {
                     known.insert((kind.0.clone(), account.id()), status.clone());

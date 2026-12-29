@@ -254,11 +254,11 @@ export interface ModelNote {
 
 /**
  * The task's agent and its accounts, as `view.rs` `AccountNoteView` says it: waiting for usage to come back (`until`:
- * Unix ms when known), couldn't start after switching, or went on with another account. Agents by plugin id,
+ * Unix ms when known; `choose`: no account is left it may go on with by itself), couldn't start after switching, or went on with another account. Agents by plugin id,
  * accounts by folder (empty for the default one).
  */
 export type AccountNote =
-  | { kind: "waiting"; seq: number; agent: string; until: number | null }
+  | { kind: "waiting"; seq: number; agent: string; until: number | null; choose?: boolean }
   | { kind: "failed"; seq: number; agent: string; to: string }
   /** `apart`: in a new session, as the new account can't open the old one's conversations. Missing from an older host. */
   | { kind: "switched"; seq: number; agent: string; from: string; to: string; apart?: boolean };

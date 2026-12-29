@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Schließen",
   "accountNote.waiting": "{agent} hat das Nutzungslimit auf allen Konten erreicht. Es macht von selbst weiter, sobald wieder Nutzung verfügbar ist.",
   "accountNote.waitingUntil": "{agent} hat das Nutzungslimit auf allen Konten erreicht. Es macht gegen {time} von selbst weiter, sobald wieder Nutzung verfügbar ist.",
+  "accountNote.choose": "Das Konto von {agent} wurde entfernt, und das nächste ist vom automatischen Wechsel ausgenommen. Wähle ein Konto, um fortzufahren.",
   "accountNote.failed": "{agent} hat zu {account} gewechselt, konnte aber nicht neu starten.",
   "accountNote.switched": "{from} hat das Nutzungslimit erreicht, deshalb macht {agent} mit {to} weiter.",
   "accountNote.switchedApart": "{from} hat das Limit erreicht. {agent} macht mit {to} in einer neuen Sitzung weiter, weil {to} die frühere nicht öffnen kann, und hat eine Zusammenfassung bekommen.",

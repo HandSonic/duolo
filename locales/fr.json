@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Fermer",
   "accountNote.waiting": "{agent} a épuisé son quota sur tous les comptes. Il reprendra tout seul quand le quota sera revenu.",
   "accountNote.waitingUntil": "{agent} a épuisé son quota sur tous les comptes. Il reprendra tout seul quand le quota sera revenu, vers {time}.",
+  "accountNote.choose": "Le compte de {agent} a été retiré et celui qu’il utiliserait ensuite est exclu du changement automatique. Choisissez un compte pour continuer.",
   "accountNote.failed": "{agent} est passé à {account}, mais n’a pas pu redémarrer.",
   "accountNote.switched": "{from} a épuisé son quota, {agent} a donc continué avec {to}.",
   "accountNote.switchedApart": "{from} a épuisé son utilisation : {agent} a continué avec {to} dans une nouvelle session, car {to} ne peut pas ouvrir la précédente. Un résumé lui a été transmis.",

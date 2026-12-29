@@ -44,6 +44,7 @@ apps = [
 # 多个账号：每个账号一个 CODEX_HOME。对话记录、配置链接到 ~/.codex，换了账号能接着做。
 home_env = "CODEX_HOME"
 home = "~/.codex"
+sign_in = ["auth.json"]
 share = ["sessions/", "archived_sessions/", "history.jsonl", "config.toml", "AGENTS.md", "prompts", "skills", "rules"]
 import = [
   { name = "Orca", macos = ["~/Library/Application Support/orca/codex-accounts/*/home"], linux = ["~/.config/orca/codex-accounts/*/home"], windows = ["{APPDATA}/orca/codex-accounts/*/home"] },

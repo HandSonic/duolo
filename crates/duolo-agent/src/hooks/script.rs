@@ -190,9 +190,12 @@ mod tests {
             Some(HookEvent::Approval { tool: "external_directory".into(), target: "/a/* /b/*".into() })
         );
         let failed = json!({"hook_event_name": "StopFailure", "session_id": "s", "error": "ProviderAuthError"});
-        assert_eq!(OPENCODE.parse(&failed), Some(HookEvent::Failed("ProviderAuthError".into())));
+        assert_eq!(
+            OPENCODE.parse(&failed),
+            Some(HookEvent::Failed { error: "ProviderAuthError".into(), session: "s".into() })
+        );
         let back = json!({"hook_event_name": "UsageBack", "session_id": "s"});
-        assert_eq!(OPENCODE.parse(&back), Some(HookEvent::UsageBack));
+        assert_eq!(OPENCODE.parse(&back), Some(HookEvent::UsageBack { session: "s".into() }));
         let questions = json!({"questions": [{"question": "Which color do you prefer?", "header": "Color", "options": [{"label": "Red", "description": "Red"}, {"label": "Blue", "description": "Blue"}]}]});
         let ask = json!({"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "question", "tool_use_id": "chatcmpl-tool-9e9e3fb889083bc9", "tool_input": questions});
         let started = HookEvent::ToolStarted {

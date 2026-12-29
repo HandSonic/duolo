@@ -68,7 +68,7 @@ pub use env::{check_environment, check_location, Check, CheckKind, ChosenAccount
 pub use handoff::{LOG_LIMIT, LOG_MESSAGE_CHARS};
 pub use live::{Digest, DigestPrompt, FreshSession, Switched};
 pub use permissions::chat_permissions;
-pub use quota::{LimitCheck, QuotaWait, WaitStep};
+pub use quota::{LimitCheck, Next, QuotaWait, WaitCheck, WaitStep};
 pub use restart::RestartMarks;
 pub use setup::{helpers, npm_install_of, start_fix, start_limit_reset, start_login_command, start_setup, SetupStep};
 pub use status::{AgentStatus, Summary};

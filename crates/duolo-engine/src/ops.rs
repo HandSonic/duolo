@@ -1198,12 +1198,18 @@ pub fn find_writer(engine: &Mutex<Engine>, task: TaskId) {
     }
 }
 
-/// Removes an account. One added in Duolo goes with its folder, which is kept elsewhere when it holds conversations or
-/// settings of its own; a sign-in from elsewhere only leaves the list and can be brought back.
+/// Removes an account. The folder of one added in Duolo is moved away without its sign-in; a sign-in from elsewhere
+/// only leaves the list and can be brought back.
 pub fn remove_account(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) -> Result<()> {
-    let removal = lock(engine).account_removal(kind, id)?;
-    let removed = removal.run()?;
-    lock(engine).account_removed(removed)
+    let own = lock(engine).own_folder(kind, id)?;
+    match own {
+        Some(folder) => {
+            folder.put_away()?;
+            lock(engine).forget_account(kind, id)?;
+        }
+        None => change_accounts(engine, kind, |engine, accounts| engine.hide_account(kind, id, accounts))?,
+    }
+    change_accounts(engine, kind, |engine, accounts| engine.choose_instead(kind, id, accounts))
 }
 
 /// [`find_writer`] for one agent, before what was read of its account's usage has it started again
@@ -1212,12 +1218,26 @@ pub fn find_to_restart(engine: &Mutex<Engine>, key: AgentKey) {
     find_programs(engine, key, true);
 }
 
-/// One of the account's usage-limit resets was spent, or its usage is back: what waits for it goes on
-/// ([`Engine::limit_reset`]).
+/// One of the account's usage-limit resets was spent, or its usage is back: switching no longer skips it, and what waits
+/// for it goes on with it now. Except what the user already woke with another account ([`crate::QuotaWait::chose`]): it
+/// goes on with that one at the next check.
 pub fn limit_reset(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) {
-    let waiting = lock(engine).waiting_for_account(kind, id);
-    waiting.into_iter().for_each(|key| find_to_restart(engine, key));
-    lock(engine).limit_reset(kind, id);
+    let waiting = {
+        let mut engine = lock(engine);
+        engine.account_back(kind, id);
+        engine.waiting_agents(kind)
+    };
+    for key in waiting {
+        // Again when something it depends on changed meanwhile, until it no longer waits, or not for this account.
+        loop {
+            let Some(check) = lock(engine).wait_check(key) else { break };
+            let Some(account) = check.waits_for(id) else { break };
+            find_to_restart(engine, key);
+            if lock(engine).quota_checked(&check, &[], crate::WaitStep::GoOn(account)) {
+                break;
+            }
+        }
+    }
 }
 
 /// Changes what the user set for the accounts of `kind`, which `change` gets as listed, in their order: the folders are
@@ -1242,12 +1262,7 @@ pub fn change_accounts(
 
 /// Lists the accounts of `kind` taken off the list again.
 pub fn restore_accounts(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<()> {
-    lock(engine).restore_accounts(kind)?;
-    // What waits may go on with them too.
-    change_accounts(engine, kind, |engine, accounts| {
-        engine.waiting_accounts_are(kind, accounts);
-        Ok(())
-    })
+    lock(engine).restore_accounts(kind)
 }
 
 fn find_programs(engine: &Mutex<Engine>, key: AgentKey, either: bool) {

@@ -18,6 +18,10 @@
 //! The engine keeps the phases and decides. What an account's usage is now is read by the host, outside the engine's
 //! lock (`duolo_host::quota_wait`), and handed over with [`Engine::limit_checked`] and [`Engine::quota_checked`]: both
 //! ignore what was read for a phase that is over.
+//!
+//! A phase only holds what happened (which account ran out, when, what the user chose). Which accounts may go on
+//! follows from the settings, the task and the accounts there are, all of which may change while it lasts: it is worked
+//! out anew for each check ([`WaitCheck`]) and each new try, never kept.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -27,7 +31,7 @@ use duolo_agent::Account;
 use duolo_core::text::now_secs;
 use duolo_core::{t, AgentKey, AgentKind, EventKind, TaskId, UserError};
 
-use crate::accounts::account_token;
+use crate::accounts::{account_token, AccountReader};
 use crate::engine::Engine;
 
 /// How long after a failed start it is tried again.
@@ -103,34 +107,100 @@ pub struct QuotaWait {
     pub since: u64,
     /// When usage is back (Unix seconds), as far as the host read it.
     pub until: Option<u64>,
-    /// The account that ran out. If every account is paused, only this one may resume.
+    /// The account that ran out ([`Account::id`]).
     pub used: String,
-    /// The accounts it may go on with: every account when switching automatically, otherwise the one it used.
-    pub accounts: Vec<Account>,
-    /// `accounts` are all it may switch to, not one it is held to.
-    pub any: bool,
     /// The model its turn ran on, when the agent said: other models' usage doesn't matter. Empty when not told.
     pub model: String,
     /// Times in a row it went on after waiting and ran out again: each makes the next wait longer.
     pub tries: u32,
-    /// The user chose another account meanwhile: go on with it at the next check.
-    pub now: bool,
+    /// The account the user chose meanwhile ([`Account::id`]): it goes on with that one at the next check.
+    pub chose: Option<String>,
+    /// The agent's sessions that ran out, as its errors name them (empty when they don't).
+    pub sessions: Vec<String>,
+    /// What the last check found, to be shown: no account is left it may go on with by itself ([`Next::Choose`]).
+    pub needs_choice: bool,
 }
 
-impl QuotaWait {
-    /// It goes on with any account of `kind` that is free, and the user hasn't chosen one.
-    fn switches(&self, kind: &AgentKind) -> bool {
-        self.kind == *kind && self.any && !self.now
+/// Whom a waiting agent may go on with, as things are now ([`WaitCheck::next`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// This one, without waiting: the user chose it, or the one that ran out was removed and new tasks use this one.
+    Now(Account),
+    /// The first of these with usage again.
+    Back(Vec<Account>),
+    /// The one that ran out was removed, and the one new tasks use is left out of switching: the user chooses.
+    Choose,
+}
+
+/// A wait, and all that says who may go on, taken under the engine's lock. The accounts are listed outside it.
+#[derive(Debug)]
+pub struct WaitCheck {
+    pub wait: QuotaWait,
+    accounts: AccountReader,
+    rules: Rules,
+}
+
+/// What the user set that says who may go on. [`Engine::quota_checked`] compares it with how things are by then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rules {
+    /// The account chosen for the task.
+    pinned: Option<String>,
+    /// The one new tasks use.
+    chosen: String,
+    auto_switch: bool,
+    /// [`Engine::accounts_rev`]: the names, the order and what is left out of switching.
+    rev: u64,
+}
+
+impl WaitCheck {
+    /// Lists the accounts: not under the engine's lock.
+    pub fn next(&self) -> Next {
+        let list = self.accounts.read();
+        let find = |id: &str| list.accounts.iter().find(|a| a.id() == id).cloned();
+        if let Some(chose) = self.wait.chose.as_deref().and_then(find) {
+            return Next::Now(chose);
+        }
+        // Only that one, so it waits rather than using up the others.
+        if let Some(pinned) = self.rules.pinned.as_deref().and_then(find) {
+            return Next::Back(vec![pinned]);
+        }
+        let switches = |a: &&Account| self.rules.auto_switch && !self.accounts.paused(a);
+        let free: Vec<Account> = list.accounts.iter().filter(switches).cloned().collect();
+        if !free.is_empty() {
+            return Next::Back(free);
+        }
+        if let Some(used) = find(&self.wait.used) {
+            return Next::Back(vec![used]);
+        }
+        match find(&list.chosen(self.rules.chosen.clone())).filter(|a| !self.accounts.paused(a)) {
+            Some(chosen) => Next::Now(chosen),
+            None => Next::Choose,
+        }
+    }
+
+    /// Account `id`, when it is one the agent waits for.
+    pub(crate) fn waits_for(&self, id: &str) -> Option<Account> {
+        match self.next() {
+            Next::Back(accounts) => accounts.into_iter().find(|a| a.id() == id),
+            Next::Now(_) | Next::Choose => None,
+        }
+    }
+
+    /// Which of `back` ([`Next::Back`]) goes on when nobody can tell whose usage is back: the one new tasks use.
+    pub fn untold(&self, back: &[Account]) -> Option<Account> {
+        back.iter().find(|a| a.id() == self.rules.chosen).or(back.first()).cloned()
     }
 }
 
-/// What the usage read for a [`QuotaWait`] says to do ([`Engine::quota_checked`]).
+/// What the usage read for a [`WaitCheck`] says to do ([`Engine::quota_checked`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitStep {
     /// Keep waiting; usage is back at `until` (Unix seconds) as far as known.
     Wait { until: Option<u64> },
-    /// Go on, with this account when given, otherwise the one it uses now.
-    GoOn(Option<Account>),
+    /// Keep waiting, for the user to choose an account.
+    Choose,
+    /// Go on with this account.
+    GoOn(Account),
 }
 
 /// The session an agent goes on in with another account.
@@ -155,14 +225,13 @@ impl Went {
 }
 
 /// A start after switching accounts that failed once: since when, the account that ran out, the session it goes on in,
-/// and the account it was starting with (tried again with the same one, not what is chosen now; None when that was
-/// removed).
+/// and the account it was starting with ([`Account::id`]).
 #[derive(Debug, Clone)]
 pub(crate) struct Retry {
     at: Instant,
     from: String,
     went: Went,
-    to: Option<Account>,
+    to: String,
 }
 
 impl Limits {
@@ -199,13 +268,6 @@ impl Limits {
         })
     }
 
-    fn waits_mut(&mut self) -> impl Iterator<Item = &mut QuotaWait> {
-        self.phases.values_mut().filter_map(|phase| match phase {
-            Phase::Waiting(wait) => Some(wait),
-            _ => None,
-        })
-    }
-
     pub(crate) fn waiting_for_usage(&self, key: AgentKey) -> bool {
         self.waiting(key).is_some()
     }
@@ -226,21 +288,6 @@ impl Limits {
             (EventKind::NoAccountLeft { .. }, Some(Phase::Waiting(wait))) => wait.seq = event.seq,
             (EventKind::AccountSwitched { .. }, Some(Phase::Failed(seq))) => *seq = event.seq,
             _ => {}
-        }
-    }
-
-    /// An account is gone: what waits for it alone goes on with the one it uses now at the next check, and a start
-    /// with it isn't tried again. Those that may switch are updated by [`Engine::waiting_accounts_are`].
-    pub(crate) fn account_removed(&mut self, kind: &AgentKind, id: &str) {
-        for wait in self.waits_mut().filter(|w| w.kind == *kind && !w.any) {
-            wait.accounts.retain(|a| a.id() != id);
-            wait.now |= wait.accounts.is_empty();
-        }
-        // The default account's id is the same for every agent, and it can still be started with.
-        for phase in self.phases.values_mut().filter(|_| !id.is_empty()) {
-            if let Phase::Retrying(retry) = phase {
-                retry.to.take_if(|to| to.id() == id);
-            }
         }
     }
 
@@ -293,15 +340,18 @@ impl Engine {
         std::mem::take(&mut self.accounts.limits.reported)
     }
 
-    /// Record structured limit errors even when automatic account switching is off. Whether `error` was running out
-    /// of usage, said by switching accounts or waiting.
-    pub(crate) fn agent_failed(&mut self, key: AgentKey, error: &str) -> bool {
+    /// Record structured limit errors even when automatic account switching is off. Whether `error`, of the agent's
+    /// `session` (empty when not told), was running out of usage, said by switching accounts or waiting.
+    pub(crate) fn agent_failed(&mut self, key: AgentKey, error: &str, session: &str) -> bool {
         let Ok(plugin) = self.plugin_of(key) else { return false };
         if !plugin.is_limit_error(error) {
             return false;
         }
         let kind = plugin.kind();
         self.out_of_usage(key, &kind, Limit::default());
+        if let Some(wait) = self.accounts.limits.waiting_mut(key).filter(|w| !w.sessions.iter().any(|s| s == session)) {
+            wait.sessions.push(session.to_string());
+        }
         true
     }
 
@@ -361,7 +411,7 @@ impl Engine {
         };
         match next {
             Some(account) => self.restart_after_limit(key, &used, account),
-            None => self.wait_for_quota(key, kind, &used, own, limit),
+            None => self.wait_for_quota(key, kind, &used, limit),
         }
     }
 
@@ -401,7 +451,7 @@ impl Engine {
         if let Some(context) = large {
             match self.fresh_session(key, context, &to) {
                 Ok(next) if self.is_running(next) => return self.switched(next, from, &to.id(), Went::Fresh, true),
-                Ok(next) => return self.retry_later(next, from, Went::Fresh, to),
+                Ok(next) => return self.retry_later(next, from, Went::Fresh, &to),
                 Err(err) => eprintln!("fresh session after switching accounts: {err:#}"),
             }
         }
@@ -413,12 +463,12 @@ impl Engine {
             }
             self.switched(key, from, &to.id(), Went::leaving(left), true);
         } else {
-            self.retry_later(key, from, Went::leaving(left), to);
+            self.retry_later(key, from, Went::leaving(left), &to);
         }
     }
 
-    fn retry_later(&mut self, key: AgentKey, from: &str, went: Went, to: Account) {
-        let retry = Retry { at: Instant::now(), from: from.to_string(), went, to: Some(to) };
+    fn retry_later(&mut self, key: AgentKey, from: &str, went: Went, to: &Account) {
+        let retry = Retry { at: Instant::now(), from: from.to_string(), went, to: to.id() };
         self.accounts.limits.phases.insert(key, Phase::Retrying(retry));
     }
 
@@ -433,10 +483,14 @@ impl Engine {
         let due: Vec<(AgentKey, Retry)> = self.accounts.limits.phases.iter().filter_map(due).collect();
         for (key, Retry { from, went, to, .. }) in due {
             self.accounts.limits.end(key);
-            let Some(to) = to.or_else(|| self.account_to_use(key)) else { continue };
             if self.state.task(key.task).and_then(|t| t.agent(key.agent)).is_none() {
                 continue;
             }
+            let Some(to) = self.account_to_retry(key, &to) else {
+                self.switched(key, &from, &to, went, false);
+                continue;
+            };
+            let went = if went == Went::Fresh { went } else { Went::leaving(self.leaves_for(key, &to)) };
             let resumed = self.spawn_as(key, false, Some(&to)).is_ok();
             // A new session is told what to do by its handoff; the same one is told to go on.
             if resumed && went == Went::On {
@@ -444,6 +498,20 @@ impl Engine {
             }
             self.switched(key, &from, &to.id(), went, resumed);
         }
+    }
+
+    /// The account a failed start is tried again with: the one chosen for the task by now, else `to`, the one it was
+    /// starting with, else, that one being gone or left out of switching since, the one new tasks use. None when that is
+    /// left out too: the user chooses.
+    fn account_to_retry(&self, key: AgentKey, to: &str) -> Option<Account> {
+        if let Some(pinned) = self.task_account(key) {
+            return Some(pinned);
+        }
+        let kind = self.plugin_of(key).ok()?.kind();
+        let chosen = self.chosen_account(&kind);
+        let same = self.accounts_of(&kind).ok()?.into_iter().find(|a| a.id() == to);
+        let paused = |a: &Account| self.account_note(&kind, &a.id()).paused;
+        same.filter(|a| !paused(a) || *a == chosen).or_else(|| Some(chosen).filter(|a| !paused(a)))
     }
 
     /// Says in the task that agent `key` went on with account `to` after `from` ran out; one that couldn't start
@@ -467,51 +535,60 @@ impl Engine {
 // Waiting for usage to come back.
 impl Engine {
     /// Account `used` ran out and no account can go on: wait for usage to come back, said in the task
-    /// ([`EventKind::NoAccountLeft`]). `only`: the account chosen for the task, the one it may go on with.
-    pub(crate) fn wait_for_quota(
-        &mut self,
-        key: AgentKey,
-        kind: &AgentKind,
-        used: &str,
-        only: Option<Account>,
-        limit: Limit,
-    ) {
-        let any = only.is_none() && self.auto_switch_account() == Some(true);
-        let accounts: Vec<Account> = match only {
-            Some(account) => vec![account],
-            None if any => self.accounts_to_wait_for(kind, used),
-            None => self.accounts_of(kind).unwrap_or_default().into_iter().filter(|a| a.id() == used).collect(),
-        };
-        let limits = &self.accounts.limits;
-        let until = |a: &Account| limit.back.filter(|_| a.id() == used).or_else(|| limits.back_at(kind, &a.id()));
-        let until = accounts.iter().filter_map(until).min();
-        let tries = match limits.tries.get(&key) {
+    /// ([`EventKind::NoAccountLeft`]).
+    pub(crate) fn wait_for_quota(&mut self, key: AgentKey, kind: &AgentKind, used: &str, limit: Limit) {
+        let tries = match self.accounts.limits.tries.get(&key) {
             Some(&(tries, at)) if at.elapsed() < TRIES_FOR => tries,
             _ => 0,
         };
-        // Its account was removed: nothing to wait for, so it goes on with the one it uses now.
-        let now = accounts.is_empty();
-        let event = EventKind::NoAccountLeft { agent: key.agent, resets_at: until.map(|s| s * 1000) };
-        let seq = self.record(key.task, event).unwrap_or_default();
         let wait = QuotaWait {
             key,
             kind: kind.clone(),
-            seq,
+            seq: 0,
             since: now_secs(),
+            until: None,
             used: used.into(),
-            until,
-            accounts,
-            any,
             model: limit.model,
             tries,
-            now,
+            chose: None,
+            sessions: Vec::new(),
+            needs_choice: false,
         };
+        let next = self.check_of(&wait).map(|check| check.next());
+        let limits = &self.accounts.limits;
+        let back = |a: &Account| limit.back.filter(|_| a.id() == used).or_else(|| limits.back_at(kind, &a.id()));
+        let until = match &next {
+            Some(Next::Back(accounts)) => accounts.iter().filter_map(back).min(),
+            _ => None,
+        };
+        let event = EventKind::NoAccountLeft { agent: key.agent, resets_at: until.map(|s| s * 1000) };
+        let seq = self.record(key.task, event).unwrap_or_default();
+        let wait = QuotaWait { seq, until, needs_choice: next == Some(Next::Choose), ..wait };
         self.accounts.limits.phases.insert(key, Phase::Waiting(wait));
     }
 
     /// What waits for usage to come back, for the host to check against the accounts' usage.
-    pub fn quota_waits(&self) -> Vec<QuotaWait> {
-        self.accounts.limits.waits().cloned().collect()
+    pub fn wait_checks(&self) -> Vec<WaitCheck> {
+        self.accounts.limits.waits().filter_map(|wait| self.check_of(wait)).collect()
+    }
+
+    /// The same for one agent; None when it doesn't wait.
+    pub(crate) fn wait_check(&self, key: AgentKey) -> Option<WaitCheck> {
+        self.check_of(self.accounts.limits.waiting(key)?)
+    }
+
+    fn check_of(&self, wait: &QuotaWait) -> Option<WaitCheck> {
+        let accounts = self.account_reader(&wait.kind).ok()?;
+        Some(WaitCheck { wait: wait.clone(), accounts, rules: self.rules_for(wait) })
+    }
+
+    fn rules_for(&self, wait: &QuotaWait) -> Rules {
+        Rules {
+            pinned: self.pinned_account(wait.key),
+            chosen: self.chosen_account_id(&wait.kind),
+            auto_switch: self.auto_switch_account() == Some(true),
+            rev: self.accounts_rev(),
+        }
     }
 
     /// The task's agent waiting for usage.
@@ -519,109 +596,74 @@ impl Engine {
         self.accounts.limits.waits().find(|w| w.key.task == task)
     }
 
-    /// What the host read for the wait `read`: when accounts that are used up are back (`back`, by [`Account::id`]), and
-    /// what follows. Nothing when the wait is over or has changed since (another account may go on, or the user chose
-    /// one): the next check reads for that.
-    pub fn quota_checked(&mut self, read: &QuotaWait, back: &[(String, u64)], next: WaitStep) {
-        if self.accounts.limits.waiting(read.key) != Some(read) {
-            return;
+    /// What the host read for `check`: when accounts that are used up are back (`back`, by [`Account::id`]), and what
+    /// follows. False, and nothing done, when the wait is over or what `check` was worked out from has changed since:
+    /// the next check reads for that.
+    pub fn quota_checked(&mut self, check: &WaitCheck, back: &[(String, u64)], next: WaitStep) -> bool {
+        let read = &check.wait;
+        let now = self.accounts.limits.waiting(read.key);
+        let same = |w: &QuotaWait| (w.seq, w.since, &w.chose) == (read.seq, read.since, &read.chose);
+        if !now.is_some_and(|wait| same(wait) && self.rules_for(wait) == check.rules) {
+            return false;
         }
         for (id, back) in back {
             self.accounts.limits.note_back(&read.kind, id, *back);
         }
-        match next {
-            WaitStep::Wait { until } => {
-                if let Some(wait) = self.accounts.limits.waiting_mut(read.key) {
-                    wait.until = until;
-                }
-            }
-            WaitStep::GoOn(account) => self.end_quota_wait(read.key, account),
-        }
-    }
-
-    /// Usage is back: the waiting agent goes on, with `account` when given (one of [`QuotaWait::accounts`]),
-    /// otherwise the one it uses now. An account the user chose meanwhile (the task's own, or one that woke it:
-    /// [`QuotaWait::now`]) wins over what was read for the wait.
-    pub(crate) fn end_quota_wait(&mut self, key: AgentKey, account: Option<Account>) {
-        let Some(wait) = self.accounts.limits.waiting(key) else { return };
-        let to = if wait.now || self.task_account(key).is_some() {
-            self.account_to_use(key)
-        } else {
-            // A timeout without a reading must respect the same candidates as a successful refresh.
-            match account {
-                Some(a) => Some(a).filter(|a| wait.accounts.contains(a)),
-                None => {
-                    let chosen = self.chosen_account_id(&wait.kind);
-                    wait.accounts.iter().find(|a| a.id() == chosen).or(wait.accounts.first()).cloned()
-                }
+        let (until, needs_choice) = match next {
+            WaitStep::Wait { until } => (until, false),
+            WaitStep::Choose => (None, true),
+            WaitStep::GoOn(to) => {
+                self.accounts.limits.end(read.key);
+                self.accounts.limits.tries.insert(read.key, (read.tries + 1, Instant::now()));
+                let from = self.used_account(read.key).id();
+                self.restart_after_limit(read.key, &from, to);
+                return true;
             }
         };
-        let (Some(to), tries) = (to, wait.tries + 1) else { return };
-        self.accounts.limits.end(key);
-        self.accounts.limits.tries.insert(key, (tries, Instant::now()));
-        let from = self.used_account(key).id();
-        self.restart_after_limit(key, &from, to);
-    }
-
-    /// Wait in the user's order. With no other eligible account, only resume the one already in use.
-    pub(crate) fn accounts_to_wait_for(&self, kind: &AgentKind, used: &str) -> Vec<Account> {
-        let all = self.ordered_accounts(kind).unwrap_or_default();
-        let enabled = |a: &Account| !self.account_note(kind, &a.id()).paused;
-        let any = all.iter().any(enabled);
-        all.into_iter().filter(|a| if any { enabled(a) } else { a.id() == used }).collect()
-    }
-
-    /// The accounts of `kind` are `all` now, in the user's order: every automatic wait is updated together. A pinned task
-    /// or a manual choice keeps its account.
-    pub(crate) fn waiting_accounts_are(&mut self, kind: &AgentKind, all: &[Account]) {
-        let on: Vec<_> = all.iter().filter(|a| !self.account_note(kind, &a.id()).paused).cloned().collect();
-        for wait in self.accounts.limits.waits_mut().filter(|w| w.switches(kind)) {
-            let next =
-                if on.is_empty() { all.iter().filter(|a| a.id() == wait.used).cloned().collect() } else { on.clone() };
-            if wait.accounts != next {
-                wait.now = next.is_empty();
-                wait.accounts = next;
-                wait.until = None;
-            }
+        if let Some(wait) = self.accounts.limits.waiting_mut(read.key) {
+            (wait.until, wait.needs_choice) = (until, needs_choice);
         }
+        true
     }
 
-    /// The user chose an account of `kind`: what waits goes on with it, except tasks with their own account.
-    pub(crate) fn wake_quota_waits(&mut self, kind: &AgentKind) {
+    /// The user chose account `id` of `kind`: what waits goes on with it, except tasks with their own account.
+    pub(crate) fn wake_quota_waits(&mut self, kind: &AgentKind, id: &str) {
         let waits = self.accounts.limits.waits().filter(|w| w.kind == *kind && self.task_account(w.key).is_none());
         for key in waits.map(|w| w.key).collect::<Vec<_>>() {
-            self.wake_quota_wait(key);
+            self.wake_quota_wait(key, id);
         }
     }
 
-    /// What `key` waits for goes on at the next check, with the account it uses then.
-    pub(crate) fn wake_quota_wait(&mut self, key: AgentKey) {
+    /// What `key` waits for goes on with account `id`, which the user chose, at the next check.
+    pub(crate) fn wake_quota_wait(&mut self, key: AgentKey, id: &str) {
         if let Some(wait) = self.accounts.limits.waiting_mut(key) {
-            wait.now = true;
+            wait.chose = Some(id.to_string());
         }
     }
 
-    /// The agents that go on when account `id` has usage again ([`Engine::limit_reset`]).
-    pub(crate) fn waiting_for_account(&self, kind: &AgentKind, id: &str) -> Vec<AgentKey> {
-        let waits = self.accounts.limits.waits().filter(|w| w.kind == *kind && !w.now);
-        waits.filter(|w| w.accounts.iter().any(|a| a.id() == id)).map(|w| w.key).collect()
+    /// The agents of `kind` that wait for usage.
+    pub(crate) fn waiting_agents(&self, kind: &AgentKind) -> Vec<AgentKey> {
+        self.accounts.limits.waits().filter(|w| w.kind == *kind).map(|w| w.key).collect()
     }
 
-    /// One of the account's usage-limit resets was spent: it no longer counts as run out when switching, and what
-    /// waits for it goes on with it now. Except what the user already woke with another account ([`QuotaWait::now`]):
-    /// it goes on with that one at the next check.
-    pub fn limit_reset(&mut self, kind: &AgentKind, id: &str) {
+    /// The account has usage again: switching no longer skips it.
+    pub(crate) fn account_back(&mut self, kind: &AgentKind, id: &str) {
         self.accounts.limits.not_out(kind, id);
-        let waits = self.accounts.limits.waits().filter(|w| w.kind == *kind && !w.now);
-        let due = waits.filter_map(|w| Some((w.key, w.accounts.iter().find(|a| a.id() == id)?.clone())));
-        for (key, account) in due.collect::<Vec<_>>() {
-            self.end_quota_wait(key, Some(account));
-        }
     }
 
-    /// It ran out of usage, tried again by itself and goes on: starting it again would cut that short.
-    pub(crate) fn goes_on_itself(&mut self, key: AgentKey) {
-        let Some(kind) = self.accounts.limits.waiting(key).map(|w| w.kind.clone()) else { return };
+    /// Its `session` ran out of usage, tried again by itself and goes on: starting the agent again would cut that short.
+    /// Not while another of its sessions that ran out (a subagent's, or the one that started it) still waits.
+    pub(crate) fn goes_on_itself(&mut self, key: AgentKey, session: &str) {
+        let Some(wait) = self.accounts.limits.waiting_mut(key) else { return };
+        // None noted: its usage was read to tell, not said by one of them.
+        if !wait.sessions.is_empty() {
+            let before = wait.sessions.len();
+            wait.sessions.retain(|s| s != session);
+            if wait.sessions.len() == before || !wait.sessions.is_empty() {
+                return;
+            }
+        }
+        let kind = wait.kind.clone();
         self.accounts.limits.end(key);
         let used = self.used_account(key).id();
         self.accounts.limits.not_out(&kind, &used);
@@ -703,6 +745,18 @@ pub(crate) fn continue_message(from: &str, to: &str, limit: bool) -> String {
 }
 
 #[cfg(test)]
+impl Engine {
+    /// The start of `key` with account `to` just failed, and is due to be tried again.
+    pub(crate) fn retry_soon(&mut self, key: AgentKey, from: &str, to: &Account) {
+        self.accounts.limits.end(key);
+        self.retry_later(key, from, Went::On, to);
+        if let Some(Phase::Retrying(retry)) = self.accounts.limits.phases.get_mut(&key) {
+            retry.at -= RETRY_AFTER;
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use duolo_agent::AccountSource;
@@ -745,7 +799,7 @@ mod tests {
         assert!(limits.phases.is_empty());
         limits.start_failed(key, before);
         assert!(matches!(limits.phases.get(&key), Some(Phase::Failed(7))));
-        let retry = Retry { at: Instant::now(), from: String::new(), went: Went::On, to: None };
+        let retry = Retry { at: Instant::now(), from: String::new(), went: Went::On, to: String::new() };
         limits.end(key);
         limits.start_failed(key, Some(Phase::Retrying(retry)));
         assert!(limits.phases.is_empty(), "the user's own start failed: not tried again behind their back");

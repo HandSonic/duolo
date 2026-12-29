@@ -15,7 +15,7 @@ use duolo_agent::{Account, Plugin};
 use duolo_chat::{Chat, Protocol};
 use duolo_core::models::ModelInfo;
 use duolo_core::process::{output_within, OneShot, Prompted};
-use duolo_core::{AgentKey, AgentKind, AgentRole, Settings, TaskModel, UserError};
+use duolo_core::{AgentKey, AgentKind, AgentRole, Settings, TaskModel, UserEnv, UserError};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
@@ -138,6 +138,7 @@ fn can_list(plugin: &Plugin) -> bool {
 pub struct ModelTarget {
     plugin: Plugin,
     account: Account,
+    set: UserEnv,
     /// With the user's variables for this kind of agent.
     run: duolo_agent::RunAs,
     env_remove: Vec<String>,
@@ -336,7 +337,7 @@ impl ModelCache {
     /// listed or failed just now: each task made with a model the agent doesn't list would wait for it again. Takes
     /// seconds: never with the engine's lock held.
     pub fn confirm(&self, target: &ModelTarget, model: &str) {
-        if !target.plugin.strict_models(&target.account) {
+        if !target.plugin.strict_models(&target.account, &target.set) {
             return;
         }
         let key = key_of(&target.kind(), &target.account_id());
@@ -385,7 +386,8 @@ impl Engine {
             None => self.chosen_account(kind),
         };
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
-        let run = plugin.run_as(&account, &settings.env_for(&kind.0));
+        let set = settings.env_for(&kind.0);
+        let run = plugin.run_as(&account, &set);
         let version = plugin.version();
         let args = settings.args_for(&kind.0);
         Ok(ModelTarget {
@@ -393,6 +395,7 @@ impl Engine {
             effort_overridden: plugin.sets_effort(&args),
             plugin,
             account,
+            set,
             run,
             env_remove: self.agents.env_remove(),
             version,
@@ -568,7 +571,7 @@ impl Engine {
             }
             list.clone()
         };
-        if !can_list(plugin) || !plugin.strict_models(&account) {
+        if !can_list(plugin) || !plugin.strict_models(&account, &self.user_env(&plugin.kind())) {
             return given;
         }
         if list.stale(plugin.version().as_deref(), unix_now()) {

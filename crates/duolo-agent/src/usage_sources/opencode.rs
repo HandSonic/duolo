@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(report.extra, Some(Extra::Balance { currency: "USD".into(), balance: 12.5 }));
     }
 
-    /// `OPENCODE_AUTH_CONTENT` in the user's environment is the default account's sign-in, not an added one's.
+    /// `OPENCODE_AUTH_CONTENT` among the user's variables is the default account's sign-in, not an added one's.
     #[test]
     fn an_added_account_is_read_with_its_own_key_whatever_the_environment_holds() {
         let dir = tempfile::tempdir().unwrap();
@@ -449,10 +449,14 @@ mod tests {
         std::fs::create_dir_all(own.join("opencode")).unwrap();
         std::fs::write(own.join("opencode/auth.json"), r#"{"opencode-go":{"type":"api","key":"own"}}"#).unwrap();
         let theirs = r#"{"opencode-go":{"type":"api","key":"theirs"}}"#;
-        let home = crate::Home::With(vec![("OPENCODE_AUTH_CONTENT".into(), theirs.into())]);
+        let mut settings = duolo_core::Settings::default();
+        let given = [("OPENCODE_AUTH_CONTENT".to_string(), theirs.to_string())];
+        settings.agent_env.insert("opencode".into(), given.into());
+        let set = settings.env_for("opencode");
         let plugin = crate::Registry::builtin().get(&duolo_core::AgentKind("opencode".into())).unwrap().clone();
-        let key =
-            |account: &crate::Account| resolve_api_key(&plugin.usage_location(&home, account).unwrap()).unwrap().0;
+        let key = |account: &crate::Account| {
+            resolve_api_key(&plugin.usage_location(&crate::Home::User, account, &set).unwrap()).unwrap().0
+        };
         assert_eq!(key(&crate::Account::default_account()), "theirs");
         assert_eq!(key(&crate::Account { dir: Some(own), source: crate::AccountSource::Duolo }), "own");
     }

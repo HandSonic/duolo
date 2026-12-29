@@ -56,7 +56,7 @@ pub use model::{
     TaskId, TaskModel, Verdict,
 };
 pub use paths::Paths;
-pub use settings::{Settings, TaskToolbar};
+pub use settings::{Settings, TaskToolbar, UserEnv};
 pub use store::{Loaded, Stamp, Store};
 
 /// The build this program is: the release version when the release workflow sets `DUOLO_VERSION` (the tag, such as

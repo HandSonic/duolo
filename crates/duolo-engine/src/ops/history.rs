@@ -11,7 +11,7 @@ use anyhow::{ensure, Result};
 use duolo_agent::{Entry, HistoricalSession, Home, Plugin};
 use duolo_core::{
     paths::{is_within, same_folder},
-    AgentKind, EventKind, ProjectId, Settings, Speaker, State, Surface, Task, TaskId, UserError,
+    AgentKind, EventKind, ProjectId, Speaker, State, Surface, Task, TaskId, UserError,
 };
 
 use super::{lock, Engine, TaskOptions};
@@ -34,13 +34,13 @@ struct Reader {
     plugin: Plugin,
     account: duolo_agent::Account,
     /// The variables the user gave the agent in Settings.
-    set: Vec<(String, String)>,
+    set: duolo_core::UserEnv,
     home: Home,
     remove: Vec<String>,
 }
 
 fn reader(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<Reader> {
-    let (plugin, accounts, chosen, home, settings, remove) = {
+    let (plugin, accounts, chosen, home, remove) = {
         let engine = lock(engine);
         let plugin = engine.available_agent(kind)?;
         ensure!(plugin.supports_history(), UserError::SessionUnavailable);
@@ -49,14 +49,13 @@ fn reader(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<Reader> {
             engine.account_reader(kind)?,
             engine.chosen_account_id(kind),
             engine.live.home.clone(),
-            engine.paths().settings_file(),
             engine.agents().env_remove(),
         )
     };
-    let account = accounts.selected(chosen);
-    let set = Settings::load(&settings).unwrap_or_default().env_for(&kind.0);
-    let home = home.with_vars(plugin.start_env().into_iter().chain(set.iter().cloned()));
-    let home = plugin.home_for(&home, &account);
+    // Which conversations the account can open depends on its version.
+    plugin.probe_account_version();
+    let (account, set) = accounts.selected(chosen);
+    let home = plugin.home_for(&home, &account, &set);
     Ok(Reader { plugin, account, set, home, remove })
 }
 
@@ -566,7 +565,7 @@ mod tests {
         let kind = AgentKind("opencode".into());
         let other = paths.root().join("accounts/opencode/2");
         fs::create_dir_all(&other).unwrap();
-        Settings::update(&paths.settings_file(), |settings| {
+        duolo_core::Settings::update(&paths.settings_file(), |settings| {
             let set = [("OPENCODE_DB", "/data/oc.db"), ("OPENAI_API_KEY", "sk-secret")];
             settings.agent_env.insert(kind.0.clone(), set.map(|(k, v)| (k.into(), v.into())).into());
         })

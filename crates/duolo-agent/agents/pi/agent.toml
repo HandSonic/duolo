@@ -16,6 +16,7 @@ login_command = "/login"
 home_env = "PI_CODING_AGENT_DIR"
 home = "~/.pi/agent"
 login_file = { file = "auth.json" }
+sign_in = ["auth.json"]
 share = [
   "sessions/", "settings.json", "models.json", "mcp.json", "keybindings.json", "AGENTS.md", "extensions", "skills",
   "prompts", "themes", "tools", "npm", "git",

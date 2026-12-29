@@ -26,6 +26,7 @@ home = "~/.config"
 not_windows = true
 own_sessions_since = "0.0.0"
 login_file = { file = "muse/auth.json", optional = true }
+sign_in = ["muse/auth.json"]
 share = ["git", "gh"]
 # Its failed turns have a hook, but not one that says why.
 checks_usage = true

@@ -207,9 +207,17 @@ pub fn setup_start(
             (SetupStep::Install | SetupStep::Update, ..) => run.install(&kind, step, account.as_ref(), &failed),
             _ => {
                 let agents = run.agents();
-                start_setup(&agents, &kind, step, account.as_ref(), run.size, run.output.sink(run.size))
-                    .map_err(|e| e.to_string())
-                    .and_then(|session| run.wait(session).ok_or_default())
+                start_setup(
+                    &agents,
+                    &kind,
+                    step,
+                    account.as_ref(),
+                    &run.user_env(&kind),
+                    run.size,
+                    run.output.sink(run.size),
+                )
+                .map_err(|e| e.to_string())
+                .and_then(|session| run.wait(session).ok_or_default())
             }
         };
         let mut outcome = match outcome {
@@ -347,8 +355,9 @@ impl Run {
             }
         }
         self.output.clear();
-        let session = start_setup(&agents, kind, step, account, self.size, self.output.sink(self.size))
-            .map_err(|e| e.to_string())?;
+        let session =
+            start_setup(&agents, kind, step, account, &self.user_env(kind), self.size, self.output.sink(self.size))
+                .map_err(|e| e.to_string())?;
         let outcome = self.wait(session).ok_or_default()?;
         let printed = self.output.text();
         // Kept when it succeeds too: the command may still not be found, and what it printed says where it went.
@@ -370,13 +379,19 @@ impl Run {
         Ok(cause.map_or(outcome, |cause| Outcome::failed(cause, None)))
     }
 
+    fn user_env(&self, kind: &AgentKind) -> duolo_core::UserEnv {
+        let file = self.app.state::<AppState>().paths().settings_file();
+        duolo_core::Settings::load(&file).unwrap_or_default().env_for(&kind.0)
+    }
+
     /// `kind` opens as `account`, with its command for using a usage-limit reset.
     fn limit_reset(&self, kind: &AgentKind, account: Option<&Account>) -> Result<Outcome, String> {
         let dir = self.app.state::<AppState>().paths().root().join("setup-help");
         let account = account.cloned().unwrap_or_else(Account::default_account);
         let sink = self.output.sink(self.size);
-        let session =
-            start_limit_reset(&self.agents(), kind, &account, &dir, self.size, sink).map_err(|e| format!("{e:#}"))?;
+        let set = self.user_env(kind);
+        let session = start_limit_reset(&self.agents(), kind, &account, &set, &dir, self.size, sink)
+            .map_err(|e| format!("{e:#}"))?;
         self.wait(session).ok_or_default()
     }
 
@@ -390,8 +405,9 @@ impl Run {
         let agents = self.agents();
         let prompt = fix_prompt(&agents, kind, failed);
         let dir = self.app.state::<AppState>().paths().root().join("setup-help");
-        let session = start_fix(&agents, helper, &prompt, &dir, self.size, self.output.sink(self.size))
-            .map_err(|e| e.to_string())?;
+        let session =
+            start_fix(&agents, helper, &self.user_env(helper), &prompt, &dir, self.size, self.output.sink(self.size))
+                .map_err(|e| e.to_string())?;
         let outcome = self.wait(session).ok_or_default()?;
         agent_path::refresh_path();
         Ok(outcome)
@@ -444,16 +460,16 @@ pub async fn setup_ai_prompt(state: State<'_, AppState>, agent: String) -> Res<S
 #[tauri::command]
 pub async fn setup_signed_in(state: State<'_, AppState>, agent: String, account: Option<String>) -> Res<Option<bool>> {
     let kind = AgentKind(agent);
-    let (agents, account) = {
+    let (agents, account, set) = {
         let engine = state.engine();
         let account = match account {
             None => engine.chosen_account(&kind),
             Some(id) if id.is_empty() => Account::default_account(),
             Some(dir) => Account { dir: Some(dir.into()), source: AccountSource::Duolo },
         };
-        (engine.agents().clone(), account)
+        (engine.agents().clone(), account, engine.user_env(&kind))
     };
-    tauri::async_runtime::spawn_blocking(move || duolo_engine::account_status(&agents, &kind, &account).signed_in)
+    tauri::async_runtime::spawn_blocking(move || duolo_engine::account_status(&agents, &kind, &account, &set).signed_in)
         .await
         .or_internal()
 }

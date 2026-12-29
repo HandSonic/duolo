@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Cerrar",
   "accountNote.waiting": "{agent} agotó el uso en todas las cuentas. Seguirá por sí solo cuando vuelva a haber uso disponible.",
   "accountNote.waitingUntil": "{agent} agotó el uso en todas las cuentas. Seguirá por sí solo cuando vuelva el uso, hacia las {time}.",
+  "accountNote.choose": "Se quitó la cuenta de {agent} y la que usaría después está excluida del cambio automático. Elige una cuenta para continuar.",
   "accountNote.failed": "{agent} cambió a {account}, pero no pudo volver a iniciarse.",
   "accountNote.switched": "{from} agotó su uso, así que {agent} siguió con {to}.",
   "accountNote.switchedApart": "{from} agotó su uso, así que {agent} siguió con {to} en una sesión nueva: {to} no puede abrir la anterior. Recibió un resumen.",

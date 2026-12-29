@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Đóng",
   "accountNote.waiting": "{agent} đã dùng hết hạn mức trên mọi tài khoản. Hạn mức khôi phục thì nó sẽ tự làm tiếp.",
   "accountNote.waitingUntil": "{agent} đã dùng hết hạn mức trên mọi tài khoản. Khoảng {time} hạn mức khôi phục thì nó sẽ tự làm tiếp.",
+  "accountNote.choose": "Tài khoản của {agent} đã bị gỡ, còn tài khoản sẽ dùng tiếp theo đã được loại khỏi chuyển đổi tự động. Hãy chọn một tài khoản để tiếp tục.",
   "accountNote.failed": "{agent} đã chuyển sang {account} nhưng không khởi động lại được.",
   "accountNote.switched": "{from} đã hết hạn mức, nên {agent} đã chuyển sang {to} để làm tiếp.",
   "accountNote.switchedApart": "{from} đã hết hạn mức nên {agent} tiếp tục với {to} trong phiên mới: {to} không mở được phiên trước. Nó đã nhận bản tóm tắt.",

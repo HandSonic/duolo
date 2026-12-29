@@ -103,6 +103,7 @@ apps = [                   # 装了这些客户端，说明用户有这个账号
 home_env = "TOY_HOME"      # 选账号的环境变量
 home = "~/.toy"            # 不设 home_env 时它用的文件夹（默认账号）
 share = ["sessions/"]      # 新账号的文件夹里链接到默认文件夹的：对话记录共用，换了账号能接着做
+# sign_in = ["auth.json"]   # Files or folders that hold a sign-in and nothing else: deleted when the account is removed; the rest of its folder is kept
 # home_args = ["--home", "{home}"]  # For an agent that takes the folder as an option: right after its command on every run as another account
 # home_vars = { TOY_TOKEN_FILE = "1" } # More variables on those runs (keep the sign-in in the folder, not in the system's credential store); `{home}` is its folder, `{default}` the default account's
 # shared_vars = { TOY_DB = "{default}/toy.db" }   # More of them: where the default account's conversations are, when links (share) can't share them
@@ -452,8 +453,9 @@ The user can name accounts, put them in order and leave some out of switching (`
 2" its number; `Engine::ordered_accounts` is the list as shown and switched.
 
 Any account can be the default, the one new tasks use (`accounts` in `settings.json`), and any other can be removed
-(`ops::remove_account`). Only a folder of Duolo's own is deleted, or moved to `removed-accounts/` when it holds
-conversations or settings of its own; this computer's sign-in and other apps' get
+(`ops::remove_account`). A folder of Duolo's own is moved to `removed-accounts/`, without the files in `sign_in`, and
+deleted when nothing else was in it. `sign_in` only names files that hold a sign-in and nothing else: one left out leaves
+a sign-in behind, never loses the user's data. This computer's sign-in and other apps' get
 `removed` in `account_notes`, so they are off every list and never switched to, and `Engine::restore_accounts` brings
 them back. The sign-in checks (`check_environment`) and a sign-in without an account given are about the default.
 
@@ -495,13 +497,23 @@ Agent 报告额度用完（`[account].limit_errors`），设置里又开着自�
 手机对话里都说一句"已换到 X 接着做"。重新启动失败时 5 秒后再试一次（`Engine::retry_restarts`），还不行就记
 `resumed: false`，任务算"等你处理"（等待项 `restart-<事件>`，推送原因 `crashed`），桌面上有「重试」。
 
-**都用完了**（没开自动换，或者所有账号一小时内都用完过）时不再停在那里：记 `no_account_left { agent, resets_at }`，
-任务算"等你处理"（等待项 `quota-<事件>`，推送原因 `quota`，不算紧急），说明"额度恢复后会自动接着做"
-（`crates/duolo-engine/src/quota.rs`）。主机在定时任务的循环里读这些账号的用量（`crates/duolo-host/src/quota_wait.rs`，
-不拿着引擎的锁）：满了的窗口什么时候重新计算，就是什么时候恢复（显示给用户，换号时也按它跳过还没恢复的账号，而不是一律一小时）；
-等待开始之后读到某个账号低于所有上限，就用它接着做，最短等 5 分钟（每次接着做又马上用完就翻倍，最多 1 小时）；
-读不到用量的 Agent 等 1 小时再试。用户这期间换了账号就马上接着做；自己发了消息、点了「现在就试」、关了任务就不再等。
-这些只在内存里，Duolo 重启后不再自动接着做（最坏是用户再发一句话）。
+**All of them ran out** (switching is off, or every account ran out within the hour): the engine records
+`no_account_left { agent, resets_at }` and the task waits for the user (pending item `quota-<event>`, push reason `quota`, not
+urgent), saying that it goes on by itself once usage is back (`crates/duolo-engine/src/quota.rs`). The host reads the accounts'
+usage in the automation loop, outside the engine's lock (`crates/duolo-host/src/quota_wait.rs`). A window at its limit is back
+when it resets: that is what the user is shown, and until then switching skips the account. Once an account reads below all its
+limits, after the wait started, the agent goes on with it, 5 minutes in at the earliest (doubled each time it runs out again
+right away, an hour at most); where usage can't be read, after an hour. Choosing another account goes on at once; sending a
+message, "Try Now" and closing the task end the wait. All of this is in memory: after a restart of Duolo nothing goes on by
+itself.
+
+A wait only keeps what happened: which account ran out, when, what the user chose since. Who may go on is worked out anew for
+every check (`WaitCheck::next`) from the settings, the task and the accounts there are, and what was read is dropped when any of
+those changed meanwhile (`Engine::quota_checked`). So pausing, ordering, removing accounts, turning switching off or giving the
+task an account of its own needs no code of its own for what is waiting: don't add any, and don't keep a list of accounts.
+
+**The user's variables.** Whatever runs an agent as an account, or looks for that account's data, takes `UserEnv`: the variables
+the user gave the agent in Settings, which may point it at another folder. Only `Settings::env_for` fills one.
 
 **任务指定账号**（`Task.account`，带着 Agent 种类，因为默认账号的 id 对每种 Agent 都是空字符串）：新建任务、定时任务、
 `duolo new --account`、手机新建任务（`CreateTask.account`，用匿名编号）时选，已有任务用 `Engine::set_task_account`

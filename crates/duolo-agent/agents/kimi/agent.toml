@@ -27,6 +27,7 @@ usage = "kimi"
 home_env = "KIMI_CODE_HOME"
 home = "~/.kimi-code"
 login_file = { file = "credentials" }
+sign_in = ["credentials"]
 share = [
   "sessions/", "session_index.jsonl", "projects.json", "file-history", "user-history", "workspace-trust", "tui.toml",
   "mcp.json", "AGENTS.md", "skills",

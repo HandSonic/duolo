@@ -58,7 +58,7 @@ pub(crate) fn withhold(env: &mut Vec<(String, String)>, env_remove: &mut Vec<Str
     env.extend([("GIT_ALLOW_PROTOCOL", "file"), ("GIT_TERMINAL_PROMPT", "0")].map(|(k, v)| (k.into(), v.into())));
 }
 
-/// The variables from the user's settings file a review may take (see `Plugin::review_settings_env`): not those kept
+/// The variables of the user's own a review may take (see `Plugin::review_user_env`): not those kept
 /// from every agent (`env_remove`), nor, for a reviewer that may write, [`WITHHELD`] ones, which `withhold` keeps
 /// when they are set on purpose.
 pub(crate) fn settings_vars(

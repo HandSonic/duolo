@@ -511,9 +511,30 @@ impl Settings {
         self.agent_args.get(agent).and_then(|text| split_args(text)).unwrap_or_default()
     }
 
-    /// 这种 Agent 多设的环境变量。
-    pub fn env_for(&self, agent: &str) -> Vec<(String, String)> {
-        self.agent_env.get(agent).into_iter().flatten().map(|(k, v)| (k.clone(), v.clone())).collect()
+    /// The variables the user gave this kind of agent.
+    pub fn env_for(&self, agent: &str) -> UserEnv {
+        UserEnv(self.agent_env.get(agent).into_iter().flatten().map(|(k, v)| (k.clone(), v.clone())).collect())
+    }
+}
+
+/// The variables the user gave an agent in Settings. Whatever runs the agent as an account, or looks for that account's
+/// data, asks for them: they may name another folder, signed in as somebody else. A type of its own, which only
+/// [`Settings::env_for`] fills, so a caller without them doesn't compile rather than looking in the wrong place.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserEnv(Vec<(String, String)>);
+
+impl UserEnv {
+    /// Only those whose name `keep` accepts.
+    pub fn only(&self, keep: impl Fn(&str) -> bool) -> Self {
+        Self(self.0.iter().filter(|(name, _)| keep(name)).cloned().collect())
+    }
+}
+
+impl std::ops::Deref for UserEnv {
+    type Target = [(String, String)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 

@@ -22,6 +22,7 @@ usage = "grok"
 home_env = "GROK_HOME"
 home = "~/.grok"
 login_file = { file = "auth.json" }
+sign_in = ["auth.json"]
 share = [
   "sessions/", "config.toml", "pager.toml", "keybindings.toml", "sandbox.toml", "lsp.json", "trusted_folders.toml",
   "hooks", "skills", "agents", "roles", "personas", "rules", "workflows", "plugins", "installed-plugins",

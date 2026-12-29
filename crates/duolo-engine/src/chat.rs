@@ -246,7 +246,11 @@ impl Engine {
             changes: Some(self.changes()),
             authenticate: self.authenticate.remove(&key),
             acp_model_list: None,
-            allow_unlisted_model: self.accounts.used.get(&key).is_some_and(|account| !plugin.strict_models(account)),
+            allow_unlisted_model: self
+                .accounts
+                .used
+                .get(&key)
+                .is_some_and(|account| !plugin.strict_models(account, &prefs.env)),
             model,
             effort,
             connection_errors: plugin.chat_connection_errors().to_vec(),
@@ -494,7 +498,7 @@ impl Engine {
                     self.record(key.task, event_of(key, entry));
                 }
                 Update::Detail(detail) => crate::chat_files::save_call(&self.paths, key.task, &detail),
-                Update::Failed(error) => limited |= self.agent_failed(key, &error),
+                Update::Failed(error) => limited |= self.agent_failed(key, &error, ""),
                 // Running out of usage is said by switching accounts or waiting (`agent_failed`), not again as an error:
                 // switched at once (above), or reported while it already waits.
                 Update::TurnFailed(text) if !limited && !self.accounts.limits.busy(key) => {

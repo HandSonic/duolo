@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Tutup",
   "accountNote.waiting": "{agent} kehabisan kuota di semua akun. Ia akan lanjut sendiri saat kuota kembali.",
   "accountNote.waitingUntil": "{agent} kehabisan kuota di semua akun. Ia akan lanjut sendiri saat kuota kembali, sekitar {time}.",
+  "accountNote.choose": "Akun {agent} telah dihapus, dan akun yang akan dipakai berikutnya dikecualikan dari pergantian otomatis. Pilih akun untuk melanjutkan.",
   "accountNote.failed": "{agent} beralih ke {account}, tetapi tidak bisa dimulai lagi.",
   "accountNote.switched": "Kuota {from} habis, jadi {agent} lanjut dengan {to}.",
   "accountNote.switchedApart": "Kuota {from} habis, jadi {agent} melanjutkan dengan {to} di sesi baru: {to} tidak dapat membuka sesi sebelumnya. Ringkasannya sudah diberikan.",

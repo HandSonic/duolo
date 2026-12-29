@@ -37,6 +37,7 @@ home_vars = { DUOLO_USER_DATA_HOME = "{default}", OPENCODE_AUTH_CONTENT = "" }
 shared_vars = { OPENCODE_DB = "{default}/opencode/opencode.db" }
 own_vars = { XDG_STATE_HOME = "{home}/state", OPENCODE_DB = "{home}/opencode/opencode.db" }
 own_sessions_since = "2.0.0"
+sign_in = ["opencode/auth.json"]
 share = ["opencode/snapshot", "opencode/storage", "opencode/worktree", "opencode/mcp-auth.json"]
 # What it says when OpenCode Go's usage ran out: 1.x while it waits to try again, 2.0 as the turn's error (its types
 # from Orca, not yet seen here). `free_tier_limit` is left out: that

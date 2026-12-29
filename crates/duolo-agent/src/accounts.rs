@@ -125,17 +125,18 @@ pub(crate) fn share_path(dir: &Path, home: &Path, name: &str) -> std::io::Result
     std::os::unix::fs::symlink(target, link)
 }
 
-/// The folder holds something of `share` itself, rather than a link to the default account's: it wasn't there to link to
-/// when the account was added, or links aren't made here. An empty folder is nothing.
-pub(crate) fn keeps_private(dir: &Path, share: &[String]) -> bool {
-    share.iter().any(|name| {
-        let path = dir.join(name.trim_end_matches('/'));
-        match path.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => std::fs::read_dir(&path).map_or(true, |mut entries| entries.next().is_some()),
-            Ok(meta) => !meta.is_symlink(),
-            Err(_) => false,
-        }
-    })
+/// Deletes `name` in an account's `folder`, unless it is reached through a link: that is another folder's.
+pub(crate) fn delete_in(folder: &Path, name: &str) -> std::io::Result<()> {
+    let path = folder.join(name);
+    let Ok(meta) = path.symlink_metadata() else { return Ok(()) };
+    if !path.parent().unwrap_or(folder).canonicalize()?.starts_with(folder.canonicalize()?) {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -173,12 +174,14 @@ mod tests {
         assert!(!dir.join("missing").exists());
         // 再准备一次不出错。
         prepare(&dir, &home, &["projects".into()]).unwrap();
-        let share = ["projects".to_string(), "missing/".into(), "notes.md".into()];
-        std::fs::create_dir(dir.join("missing")).unwrap();
-        assert!(!keeps_private(&dir, &share), "links, an empty folder and nothing");
-        std::fs::write(dir.join("missing/session"), "x").unwrap();
-        assert!(keeps_private(&dir, &share));
-        assert!(keeps_private(&dir, &["missing/session".into()]));
+        // Only what is in the folder itself is deleted.
+        std::fs::write(home.join("projects/login"), "default's").unwrap();
+        std::fs::create_dir(dir.join("tokens")).unwrap();
+        std::fs::write(dir.join("tokens/a"), "x").unwrap();
+        for name in ["projects/login", "tokens", "missing"] {
+            delete_in(&dir, name).unwrap();
+        }
+        assert!(home.join("projects/login").is_file() && !dir.join("tokens").exists());
         assert_eq!(own(&root.join("own")), [Account { dir: Some(dir), source: AccountSource::Duolo }]);
     }
 }

@@ -28,6 +28,7 @@ home = "~/.local/share"
 home_vars = { XDG_STATE_HOME = "{home}/state" }
 not_windows = true
 own_sessions_since = "0.0.0"
+sign_in = ["devin/credentials.toml"]
 login_file = { file = "devin/credentials.toml", optional = true }
 
 [start]

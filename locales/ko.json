@@ -217,6 +217,7 @@
   "freshSession.dismiss": "닫기",
   "accountNote.waiting": "{agent}의 모든 계정 사용량이 소진되었습니다. 사용량이 복구되면 자동으로 이어서 진행합니다.",
   "accountNote.waitingUntil": "{agent}의 모든 계정 사용량이 소진되었습니다. {time}쯤 사용량이 복구되면 자동으로 이어서 진행합니다.",
+  "accountNote.choose": "{agent}의 계정이 제거되었고, 다음에 사용할 계정은 자동 전환에서 제외되어 있습니다. 계속하려면 계정을 선택하세요.",
   "accountNote.failed": "{agent}이(가) {account}(으)로 전환했지만 다시 시작하지 못했습니다.",
   "accountNote.switched": "{from}의 사용량이 소진되어 {agent}이(가) {to}(으)로 이어서 진행합니다.",
   "accountNote.switchedApart": "{from}의 사용량을 다 써서 {agent}이(가) {to}(으)로 새 세션에서 이어서 작업합니다. {to}에서는 이전 세션을 열 수 없어 요약을 전달했습니다.",

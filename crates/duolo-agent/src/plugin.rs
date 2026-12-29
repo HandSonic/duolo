@@ -1,7 +1,7 @@
 //! 一个可以用的 Agent：声明加上用户在 config.toml 里的修改。
 
 use duolo_core::process::{self, FeatureGate, OneShot};
-use duolo_core::{AgentKind, AgentOverride, AgentRole, Permission, Surface};
+use duolo_core::{AgentKind, AgentOverride, AgentRole, Permission, Surface, UserEnv};
 
 use std::path::{Path, PathBuf};
 
@@ -338,35 +338,44 @@ impl Plugin {
     }
 
     /// The account uses a model provider of the user's own (see `[account].own_provider`): it needs no sign-in.
-    pub fn uses_own_provider(&self, account: &Account) -> bool {
+    pub fn uses_own_provider(&self, account: &Account, set: &UserEnv) -> bool {
         let Some(spec) = self.manifest.account.as_ref().and_then(|a| a.own_provider.as_ref()) else { return false };
-        let Some(folder) = self.account_folder(account) else { return false };
+        let Some(folder) = self.account_folder(account, set) else { return false };
         let Ok(text) = std::fs::read_to_string(folder.join(&spec.file)) else { return false };
         let Ok(config) = text.parse::<toml::Table>() else { return false };
         config.get(&spec.key).and_then(toml::Value::as_str).is_some_and(|v| !spec.builtin.iter().any(|b| b == v))
     }
 
-    /// The account's folder: its own, or for the default one where `home_env` points, else `home`.
-    fn account_folder(&self, account: &Account) -> Option<std::path::PathBuf> {
+    /// The account's folder: its own, or for the default one where `home_env` points, in what the user set for the agent
+    /// or else in the environment, or `home`.
+    fn account_folder(&self, account: &Account, set: &UserEnv) -> Option<PathBuf> {
         if let Some(dir) = &account.dir {
             return Some(dir.clone());
         }
         let spec = self.manifest.account.as_ref()?;
-        let from_env = spec.home_env.as_deref().and_then(process::var_os).filter(|v| !v.is_empty());
-        from_env.map(std::path::PathBuf::from).or_else(|| spec.home.as_deref().map(expand))
+        let given = |env: &str| {
+            let set = set.iter().rev().find(|(name, value)| name == env && Path::new(value).is_absolute());
+            set.map(|(_, value)| value.into()).or_else(|| process::var_os(env)).filter(|v| !v.is_empty())
+        };
+        let given = spec.home_env.as_deref().and_then(given);
+        given.map(PathBuf::from).or_else(|| spec.home.as_deref().map(expand))
+    }
+
+    fn default_folder(&self, set: &UserEnv) -> PathBuf {
+        self.account_folder(&Account::default_account(), set).unwrap_or_default()
     }
 
     /// 查某个账号有没有登录的命令。
-    pub fn account_status_of(&self, account: &Account) -> Option<OneShot> {
-        Some(self.run_as(account, &[]).command(self.account_status()?))
+    pub fn account_status_of(&self, account: &Account, set: &UserEnv) -> Option<OneShot> {
+        Some(self.run_as(account, set).command(self.account_status()?))
     }
 
     /// Whether the account is signed in and who it is, from the file it keeps that in (`[account].login_file`).
     /// The default account may be signed in where Duolo doesn't look (an API key in a variable, the system's
     /// credential store), so without the file that is unknown; one added in Duolo has nothing else.
-    pub fn login_on_file(&self, account: &Account) -> (Option<bool>, Option<String>) {
+    pub fn login_on_file(&self, account: &Account, set: &UserEnv) -> (Option<bool>, Option<String>) {
         let spec = self.manifest.account.as_ref().and_then(|a| a.login_file.as_ref());
-        let (Some(spec), Some(folder)) = (spec, self.account_folder(account)) else { return (None, None) };
+        let (Some(spec), Some(folder)) = (spec, self.account_folder(account, set)) else { return (None, None) };
         if spec.until.as_ref().is_some_and(|until| self.version().is_none_or(|v| !is_older(&v, until))) {
             return (None, None);
         }
@@ -439,20 +448,20 @@ impl Plugin {
 
     /// 能用的账号：默认的、在 Duolo 里添加的（`own_root` 下）、别的软件里登录好的（`home` 是用户的家目录时）。
     /// 不支持多个账号时只有默认的。只看文件夹，很快。
-    pub fn accounts(&self, own_root: &Path, home: &Home) -> Vec<Account> {
-        self.one_per_login(self.account_folders(own_root, home), home)
+    pub fn accounts(&self, own_root: &Path, home: &Home, set: &UserEnv) -> Vec<Account> {
+        self.one_per_login(self.account_folders(own_root, home), home, set)
     }
 
     /// One folder per login, preferring the default, then Duolo's, then other apps'.
-    pub fn one_per_login(&self, mut found: Vec<Account>, home: &Home) -> Vec<Account> {
+    pub fn one_per_login(&self, mut found: Vec<Account>, home: &Home, set: &UserEnv) -> Vec<Account> {
         let mut logins = std::collections::HashSet::new();
-        found.retain(|a| self.login_at(home, a).is_none_or(|login| logins.insert(login)));
+        found.retain(|a| self.login_at(home, a, set).is_none_or(|login| logins.insert(login)));
         found
     }
 
-    fn login_at(&self, home: &Home, account: &Account) -> Option<String> {
+    fn login_at(&self, home: &Home, account: &Account, set: &UserEnv) -> Option<String> {
         let source = crate::usage_source(self.usage_source()?)?;
-        source.login(&self.usage_location(home, account)?)
+        source.login(&self.usage_location(home, account, set)?)
     }
 
     /// Number the complete list before hiding removed accounts. A duplicate revealed by a removal gets a
@@ -461,6 +470,7 @@ impl Plugin {
         &self,
         folders: Vec<Account>,
         home: &Home,
+        set: &UserEnv,
         removed: impl Fn(&Account) -> bool,
     ) -> Vec<(Account, usize)> {
         let mut all = std::collections::HashSet::new();
@@ -468,7 +478,7 @@ impl Plugin {
         let mut count = 0;
         let mut rows = Vec::new();
         for (index, account) in folders.into_iter().enumerate() {
-            let login = self.login_at(home, &account);
+            let login = self.login_at(home, &account, set);
             let first = login.as_ref().is_none_or(|v| all.insert(v.clone()));
             let number = first.then_some(count);
             count += usize::from(first);
@@ -496,9 +506,8 @@ impl Plugin {
         found
     }
 
-    /// What makes a command of this agent run as `account`. `set`: the variables the user gave the agent in Settings, for
-    /// a command that has them.
-    pub fn run_as(&self, account: &Account, set: &[(String, String)]) -> RunAs {
+    /// What makes a command of this agent run as `account`.
+    pub fn run_as(&self, account: &Account, set: &UserEnv) -> RunAs {
         let own = self.account_vars(account, set);
         let kept = set.iter().filter(|(name, _)| own.iter().all(|(other, _)| other != name));
         RunAs { vars: kept.chain(&own).cloned().collect(), args: self.account_args(account) }
@@ -506,7 +515,7 @@ impl Plugin {
 
     /// Those of `set` that say where its conversations are, for a command line the user copies: the others may hold a
     /// key.
-    pub fn data_vars(&self, set: &[(String, String)]) -> Vec<(String, String)> {
+    pub fn data_vars(&self, set: &UserEnv) -> UserEnv {
         let manifest = &self.manifest;
         let mut names: Vec<&str> = Vec::new();
         if let Some(account) = &manifest.account {
@@ -520,16 +529,16 @@ impl Plugin {
         if let Some(db) = manifest.session_list.as_ref().and_then(|list| list.database.as_ref()) {
             names.extend(std::iter::once(db.home_env.as_str()).chain(db.file_env.as_deref()));
         }
-        set.iter().filter(|(name, _)| names.contains(&name.as_str())).cloned().collect()
+        set.only(|name| names.contains(&name))
     }
 
     /// The account's own variables; none for the default one. Where `set`, or the user's environment, already says where
     /// the shared conversations are, that stays.
-    fn account_vars(&self, account: &Account, set: &[(String, String)]) -> Vec<(String, String)> {
+    fn account_vars(&self, account: &Account, set: &UserEnv) -> Vec<(String, String)> {
         let (Some(spec), Some(env), Some(dir)) = (&self.manifest.account, self.account_env(), &account.dir) else {
             return Vec::new();
         };
-        let default = self.account_folder(&Account::default_account()).unwrap_or_default().display().to_string();
+        let default = self.default_folder(set).display().to_string();
         let home = dir.display().to_string();
         let own = self.own_sessions();
         let set = |name: &str| {
@@ -562,10 +571,10 @@ impl Plugin {
         spec.home_args.iter().map(|arg| arg.replace("{home}", &dir.display().to_string())).collect()
     }
 
-    /// 准备新账号的文件夹，见 [`accounts::prepare`]。
-    pub fn prepare_account(&self, dir: &Path) -> std::io::Result<()> {
+    /// Prepares a new account's folder, see [`accounts::prepare`].
+    pub fn prepare_account(&self, dir: &Path, set: &UserEnv) -> std::io::Result<()> {
         let spec = self.manifest.account.as_ref();
-        let default = self.account_folder(&Account::default_account()).unwrap_or_default();
+        let default = self.default_folder(set);
         // The agent creates its database but may not create its parent directory.
         let own = self.own_sessions();
         let (base, prefix) = if own { (dir, "{home}/") } else { (default.as_path(), "{default}/") };
@@ -583,13 +592,13 @@ impl Plugin {
     /// Older profiles may predate the first session. Only backfill explicitly shared directories in Duolo's
     /// own profiles, leaving optional files and externally managed accounts alone.
     #[cfg(unix)]
-    pub fn repair_shared_directories(&self, own_root: &Path) {
+    pub fn repair_shared_directories(&self, own_root: &Path, set: &UserEnv) {
         let Some(spec) = &self.manifest.account else { return };
         let mut directories = spec.share.iter().filter(|name| name.ends_with('/')).peekable();
         if directories.peek().is_none() {
             return;
         }
-        let Some(default) = self.account_folder(&Account::default_account()) else { return };
+        let default = self.default_folder(set);
         for dir in accounts::own(own_root).into_iter().filter_map(|a| a.dir).filter(|d| !d.is_symlink()) {
             for name in directories.clone() {
                 if let Err(err) = accounts::share_path(&dir, &default, name) {
@@ -635,15 +644,16 @@ impl Plugin {
     }
 
     /// Resolve the account location before the provider reads credentials outside the engine lock.
-    pub fn usage_location(&self, home: &Home, account: &Account) -> Option<UsageLocation> {
+    pub fn usage_location(&self, home: &Home, account: &Account, set: &UserEnv) -> Option<UsageLocation> {
         let spec = self.manifest.account.as_ref()?;
         if matches!(home, Home::At(_)) {
             return None;
         }
+        let home = self.home_with(home, set);
         let explicit = account.dir.clone().or_else(|| spec.home_env.as_deref().and_then(|var| home.env_dir(var)));
         let default = spec.home.as_deref().map(expand).unwrap_or_else(|| home.home());
         let (mut args, mut env) = (Vec::new(), self.start_env());
-        self.run_as(account, &home.vars()).launch(&mut args, &mut env);
+        self.run_as(account, set).launch(&mut args, &mut env);
         Some(UsageLocation {
             explicit,
             added: account.dir.is_some(),
@@ -656,21 +666,19 @@ impl Plugin {
         })
     }
 
-    /// The variables its review runs with from the user's settings file (`[review] settings_env`) for `account`:
-    /// none for a review command of the user's own, or when the file is missing or unreadable.
-    pub fn review_settings_env(&self, home: &Home, account: &Account, cwd: &Path) -> Vec<(String, String)> {
-        let Some(file) = self.manifest.review.as_ref().and_then(|s| s.settings_env.as_deref()) else {
-            return Vec::new();
-        };
+    /// The variables of the user's own its review runs with for `account`: those given in Duolo's Settings (`set`), then
+    /// those of the agent's settings file (`[review] settings_env`). None for a review command of the user's own.
+    pub fn review_user_env(&self, home: &Home, account: &Account, set: &UserEnv, cwd: &Path) -> Vec<(String, String)> {
         if self.review_command.is_some() {
             return Vec::new();
         }
-        let Some(dir) = self.config_dir(home, account, cwd) else { return Vec::new() };
-        settings_env(&dir.join(file))
+        let file = self.manifest.review.as_ref().and_then(|s| s.settings_env.as_deref());
+        let file = file.and_then(|file| Some(self.config_dir(home, account, set, cwd)?.join(file)));
+        set.iter().cloned().chain(file.map(|file| settings_env(&file)).unwrap_or_default()).collect()
     }
 
     /// The account's config folder: its own, else the one the agent's variable names, else the default.
-    fn config_dir(&self, home: &Home, account: &Account, cwd: &Path) -> Option<PathBuf> {
+    fn config_dir(&self, home: &Home, account: &Account, set: &UserEnv, cwd: &Path) -> Option<PathBuf> {
         if let Some(dir) = &account.dir {
             return Some(dir.clone());
         }
@@ -678,15 +686,22 @@ impl Plugin {
         if let Home::At(root) = home {
             return Some(root.clone());
         }
+        let home = self.home_with(home, set);
         spec.home_env.as_deref().and_then(|var| home.env_path(var, cwd)).or_else(|| spec.home.as_deref().map(expand))
     }
 
-    /// 用某个账号时的数据目录（读会话记录、写信任）。
-    pub fn home_for(&self, home: &Home, account: &Account) -> Home {
-        match self.account_vars(account, &home.vars()) {
-            vars if vars.is_empty() => home.clone(),
-            vars => home.with_vars(vars),
+    /// Where the agent keeps its data as `account` (its conversations, what it trusts). `home`: the user's, without
+    /// anything of the agent's.
+    pub fn home_for(&self, home: &Home, account: &Account, set: &UserEnv) -> Home {
+        match self.account_vars(account, set) {
+            vars if vars.is_empty() => self.home_with(home, set),
+            vars => self.home_with(home, set).with_vars(vars),
         }
+    }
+
+    /// `home` as seen with the variables the agent starts with, before any account's.
+    fn home_with(&self, home: &Home, set: &UserEnv) -> Home {
+        home.with_vars(self.start_env().into_iter().chain(set.iter().cloned()))
     }
 
     /// 本机装了的、用同一个账号的桌面客户端的名字。
@@ -1032,8 +1047,8 @@ impl Plugin {
     }
 
     /// A provider configured by the user may serve models absent from the built-in catalog.
-    pub fn strict_models(&self, account: &Account) -> bool {
-        self.manifest.models.as_ref().is_some_and(|m| m.strict) && !self.uses_own_provider(account)
+    pub fn strict_models(&self, account: &Account, set: &UserEnv) -> bool {
+        self.manifest.models.as_ref().is_some_and(|m| m.strict) && !self.uses_own_provider(account, set)
     }
 
     /// The models in what [`Plugin::model_list`] printed.
@@ -1192,10 +1207,12 @@ impl Plugin {
         }
     }
 
-    /// A review command ([`Plugin::review`], [`Plugin::self_review`]) run as `account`: with its variables, and its
-    /// arguments unless the command is the user's own, which may run another program.
-    pub fn review_as(&self, command: OneShot, account: &Account) -> OneShot {
-        let mut run = self.run_as(account, &[]);
+    /// A review command ([`Plugin::review`], [`Plugin::self_review`]) run as `account`: with its variables (the user's go
+    /// before the review's own, see [`Plugin::review_user_env`]), and its arguments unless the command is the user's own,
+    /// which may run another program.
+    pub fn review_as(&self, command: OneShot, account: &Account, set: &UserEnv) -> OneShot {
+        let mut run = self.run_as(account, set);
+        run.vars = self.account_vars(account, set);
         if self.review_command.is_some() {
             run.args.clear();
         }
@@ -1421,12 +1438,14 @@ impl Plugin {
         Ok(rows)
     }
 
-    /// An account's folder holds conversations or other files of the user's own, not only links to the default
-    /// account's: removing the account must keep them. Its database counts even after downgrading the agent.
-    pub fn keeps_own_files(&self, folder: &Path) -> bool {
-        let database = self.manifest.session_list.as_ref().and_then(|list| list.database.as_ref());
-        database.is_some_and(|db| folder.join(&db.file).is_file())
-            || self.manifest.account.as_ref().is_some_and(|a| accounts::keeps_private(folder, &a.share))
+    /// Deletes the sign-in (`[account].sign_in`) in `folder`, a removed account's. What can't be deleted stays.
+    pub fn delete_sign_in(&self, folder: &Path) {
+        let Some(spec) = &self.manifest.account else { return };
+        for name in &spec.sign_in {
+            if let Err(err) = accounts::delete_in(folder, name) {
+                eprintln!("cannot delete {name} of a removed {} account: {err}", self.id());
+            }
+        }
     }
 
     fn session_database(&self, home: &Home) -> Option<PathBuf> {
@@ -1734,6 +1753,12 @@ fn list_in_folders(
 mod tests {
     use super::*;
 
+    fn set(vars: &[(&str, &str)]) -> UserEnv {
+        let mut settings = duolo_core::Settings::default();
+        settings.agent_env.insert("x".into(), vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        settings.env_for("x")
+    }
+
     /// `--gemini_dir` belongs to Antigravity's own program, not to what a command of the user's runs.
     #[test]
     fn an_accounts_arguments_go_on_the_agents_own_review_command_only() {
@@ -1743,7 +1768,7 @@ mod tests {
             let (agents, _) = crate::Registry::load(&config, Path::new("/none"));
             let plugin = agents.get(&AgentKind("antigravity".into())).unwrap().clone();
             let command = plugin.review().unwrap_or_else(|| OneShot::from(vec!["agy".to_string(), "-p".to_string()]));
-            plugin.review_as(command, &account).argv
+            plugin.review_as(command, &account, &UserEnv::default()).argv
         };
         assert!(argv("").iter().any(|a| a == "--gemini_dir"));
         let own = argv("[agents.antigravity]\nreview_command = [\"sh\", \"-c\", \"agy -p\"]\n");
@@ -1758,7 +1783,7 @@ mod tests {
         std::fs::write(dir.path().join("settings.json"), settings).unwrap();
         let claude = crate::Registry::builtin().get(&AgentKind("claude".into())).unwrap().clone();
         let account = Account { dir: Some(dir.path().to_path_buf()), source: accounts::AccountSource::Duolo };
-        let mut env = claude.review_settings_env(&Home::User, &account, dir.path());
+        let mut env = claude.review_user_env(&Home::User, &account, &UserEnv::default(), dir.path());
         env.sort();
         let expected = [
             ("ANTHROPIC_AUTH_TOKEN", "k"),
@@ -1771,9 +1796,12 @@ mod tests {
         let custom = claude
             .clone()
             .with(&AgentOverride { review_command: Some(vec!["my-review".into()]), ..Default::default() });
-        assert!(custom.review_settings_env(&Home::User, &account, dir.path()).is_empty(), "not for the user's command");
+        assert!(
+            custom.review_user_env(&Home::User, &account, &UserEnv::default(), dir.path()).is_empty(),
+            "not for the user's command"
+        );
         let empty = Account { dir: Some(dir.path().join("missing")), source: accounts::AccountSource::Duolo };
-        assert!(claude.review_settings_env(&Home::User, &empty, dir.path()).is_empty());
+        assert!(claude.review_user_env(&Home::User, &empty, &UserEnv::default(), dir.path()).is_empty());
     }
 
     #[test]
@@ -1818,7 +1846,7 @@ mod tests {
             db.execute("INSERT INTO session VALUES (?1,NULL,'/shop','Orders',1000,2000)", [id]).unwrap();
         }
         let home = Home::With(vec![("OPENCODE_DB".into(), default.clone().into())]);
-        let selected = plugin.home_for(&home, &account);
+        let selected = plugin.home_for(&home, &account, &UserEnv::default());
         let rows =
             plugin.history_everywhere(&|| panic!("unexpected fallback"), &|_| true, 10, &selected, vec![]).unwrap().0;
         assert_eq!(rows[0].1.id, "ses_other");
@@ -1836,7 +1864,7 @@ mod tests {
         spec.home = Some(default.display().to_string());
         spec.home_env = Some("DUOLO_TEST_PI_LATE".into());
         let own = dir.path().join("other");
-        plugin.prepare_account(&own).unwrap();
+        plugin.prepare_account(&own, &UserEnv::default()).unwrap();
         std::fs::create_dir_all(default.join("sessions/--shop--")).unwrap();
         std::fs::write(
             default.join("sessions/--shop--/1700_ses_old.jsonl"),
@@ -2764,34 +2792,34 @@ disable = ["--disable", "{feature}"]
 
         let p = of("status_args = [\"login\", \"--status\"]\nhome_args = [\"--dir\", \"{home}\"]\n\
                     home_vars = { X_FILE = \"1\" }");
-        let status = p.account_status_of(&own).unwrap();
+        let status = p.account_status_of(&own, &UserEnv::default()).unwrap();
         assert_eq!(status.argv, ["x", "--dir", folder.as_str(), "login", "--status"], "before the subcommand");
         assert_eq!(status.env, [("X_HOME".to_string(), folder), ("X_FILE".into(), "1".into())]);
-        assert_eq!(p.account_status_of(&default).unwrap().argv, ["x", "login", "--status"]);
-        assert!(p.account_vars(&default, &[]).is_empty(), "the default account runs as it always did");
+        assert_eq!(p.account_status_of(&default, &UserEnv::default()).unwrap().argv, ["x", "login", "--status"]);
+        assert!(p.account_vars(&default, &UserEnv::default()).is_empty(), "the default account runs as it always did");
 
         let p = of("login_file = { file = \"a.json\", key = \"user\", name = \"/user/login\" }");
-        assert_eq!(p.login_on_file(&own), (Some(false), None));
-        assert_eq!(p.login_on_file(&default), (None, None), "it may be signed in elsewhere");
+        assert_eq!(p.login_on_file(&own, &UserEnv::default()), (Some(false), None));
+        assert_eq!(p.login_on_file(&default, &UserEnv::default()), (None, None), "it may be signed in elsewhere");
         std::fs::write(dir.path().join("a.json"), "// state\n{\"other\": 1}").unwrap();
-        assert_eq!(p.login_on_file(&own), (Some(false), None));
+        assert_eq!(p.login_on_file(&own, &UserEnv::default()), (Some(false), None));
         std::fs::write(dir.path().join("a.json"), "// state\n{\"user\": {\"login\": \"octo\"}}").unwrap();
-        assert_eq!(p.login_on_file(&own), (Some(true), Some("octo".into())));
+        assert_eq!(p.login_on_file(&own, &UserEnv::default()), (Some(true), Some("octo".into())));
 
         let p = of("login_file = { file = \"auth.json\" }");
         std::fs::write(dir.path().join("auth.json"), "{}").unwrap();
-        assert_eq!(p.login_on_file(&own), (Some(false), None), "made empty before any sign-in");
+        assert_eq!(p.login_on_file(&own, &UserEnv::default()), (Some(false), None), "made empty before any sign-in");
         std::fs::write(dir.path().join("auth.json"), "{\"openai\": {}}").unwrap();
-        assert_eq!(p.login_on_file(&own), (Some(true), None));
+        assert_eq!(p.login_on_file(&own, &UserEnv::default()), (Some(true), None));
 
         let p = of("login_file = { file = \"google.json\", optional = true }");
-        assert_eq!(p.login_on_file(&own), (None, None), "it may be signed in another way");
+        assert_eq!(p.login_on_file(&own, &UserEnv::default()), (None, None), "it may be signed in another way");
 
         let p = of("login_file = { file = \"credentials\" }");
         std::fs::create_dir(dir.path().join("credentials")).unwrap();
-        assert_eq!(p.login_on_file(&own), (Some(false), None));
+        assert_eq!(p.login_on_file(&own, &UserEnv::default()), (Some(false), None));
         std::fs::write(dir.path().join("credentials/x.json"), "{}").unwrap();
-        assert_eq!(p.login_on_file(&own), (Some(true), None));
+        assert_eq!(p.login_on_file(&own, &UserEnv::default()), (Some(true), None));
 
         assert!(Manifest::parse(
             "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"x\"\n[account]\nhome_args = [\"a\"]"
@@ -2815,32 +2843,37 @@ disable = ["--disable", "{feature}"]
         let account = Account { dir: Some(own.clone()), source: crate::AccountSource::Duolo };
         let default = dir.path().join("default");
         let vars = |p: &Plugin| -> Vec<(String, PathBuf)> {
-            p.account_vars(&account, &[]).into_iter().map(|(k, v)| (k, PathBuf::from(v))).collect()
+            p.account_vars(&account, &UserEnv::default()).into_iter().map(|(k, v)| (k, PathBuf::from(v))).collect()
         };
         let shared = plugin("");
         let folder = ("DUOLO_TEST_NO_HOME".to_string(), own.clone());
         let user = ("USER".to_string(), default.clone());
         assert_eq!(vars(&shared), [folder.clone(), user.clone(), ("DB".into(), default.join("app/x.db"))]);
         let elsewhere = dir.path().join("mine.db").display().to_string();
-        let names = |set: &str| -> Vec<String> {
-            let set = [("DB".to_string(), set.to_string())];
-            shared.account_vars(&account, &set).into_iter().map(|(name, _)| name).collect()
+        let names = |db: &str| -> Vec<String> {
+            shared.account_vars(&account, &set(&[("DB", db)])).into_iter().map(|(name, _)| name).collect()
         };
         assert_eq!(names(&elsewhere), ["DUOLO_TEST_NO_HOME", "USER"], "the user's own place for them stays");
         assert_eq!(names("mine.db"), ["DUOLO_TEST_NO_HOME", "USER", "DB"], "one in each account's folder doesn't");
-        let set = [("KEY".to_string(), "secret".to_string()), ("DB".into(), elsewhere.clone())];
-        let run = shared.run_as(&account, &set);
-        assert_eq!(run.vars.iter().filter(|(name, _)| name == "DB").collect::<Vec<_>>(), [&set[1]]);
-        assert!(run.vars.contains(&set[0]));
-        assert_eq!(shared.data_vars(&set), set[1..], "a copied command line holds no key");
+        let given = set(&[("DB", &elsewhere), ("KEY", "secret")]);
+        let run = shared.run_as(&account, &given);
+        assert_eq!(run.vars.iter().filter(|(name, _)| name == "DB").collect::<Vec<_>>(), [&given[0]]);
+        assert!(run.vars.contains(&given[1]));
+        assert_eq!(shared.data_vars(&given), set(&[("DB", &elsewhere)]), "a copied command line holds no key");
+        // The default account keeps its data where the user set it: the others go to the same place.
+        let moved = set(&[("DUOLO_TEST_NO_HOME", &dir.path().join("moved").display().to_string())]);
+        let db = shared.account_vars(&account, &moved).into_iter().find(|(name, _)| name == "DB").unwrap().1;
+        assert_eq!(PathBuf::from(db), dir.path().join("moved/app/x.db"));
+        shared.prepare_account(&dir.path().join("2"), &moved).unwrap();
+        assert!(dir.path().join("moved/app").is_dir());
         assert!(!shared.sessions_apart());
-        shared.prepare_account(&own).unwrap();
+        shared.prepare_account(&own, &UserEnv::default()).unwrap();
         assert!(default.join("app").is_dir(), "the agent makes the database, not its folder");
         // Its version can't be read: as new as any.
         let apart = plugin("own_sessions_since = \"2.0.0\"\n");
         assert_eq!(vars(&apart), [folder, user, ("STATE".into(), own.join("state"))]);
         assert!(apart.sessions_apart());
-        assert!(apart.account_vars(&Account::default_account(), &[]).is_empty());
+        assert!(apart.account_vars(&Account::default_account(), &UserEnv::default()).is_empty());
     }
 
     #[test]
@@ -2850,12 +2883,15 @@ disable = ["--disable", "{feature}"]
         let p = Plugin::new(Manifest::parse(text).unwrap(), None);
         let dir = tempfile::tempdir().unwrap();
         let account = Account { dir: Some(dir.path().to_path_buf()), source: crate::AccountSource::Duolo };
-        assert!(!p.uses_own_provider(&account), "no config yet");
+        assert!(!p.uses_own_provider(&account, &UserEnv::default()), "no config yet");
         std::fs::write(dir.path().join("config.toml"), "model_provider = \"openai\"\n").unwrap();
-        assert!(!p.uses_own_provider(&account));
+        assert!(!p.uses_own_provider(&account, &UserEnv::default()));
         std::fs::write(dir.path().join("config.toml"), "model = \"m\"\nmodel_provider = \"azure\"\n[x]\n").unwrap();
-        assert!(p.uses_own_provider(&account));
-        assert!(!plugin("").uses_own_provider(&account), "not declared");
+        assert!(p.uses_own_provider(&account, &UserEnv::default()));
+        assert!(!plugin("").uses_own_provider(&account, &UserEnv::default()), "not declared");
+        // The default account's folder is where the user's settings say, for this as for running it.
+        let moved = set(&[("X_HOME", &dir.path().display().to_string())]);
+        assert!(p.uses_own_provider(&Account::default_account(), &moved));
     }
 
     #[test]
@@ -2878,11 +2914,13 @@ disable = ["--disable", "{feature}"]
             "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"x\"\n[account]\nhome_env = \"DUOLO_TEST_NO_HOME\"\n\
                     home = \"{DUOLO_TEST_LOGINS}/default\"\nusage = \"codex\"\n";
         let p = Plugin::new(Manifest::parse(text).unwrap(), None);
-        let ids: Vec<String> = p.accounts(&own, &Home::User).iter().map(Account::id).collect();
+        let ids: Vec<String> = p.accounts(&own, &Home::User, &UserEnv::default()).iter().map(Account::id).collect();
         // Alice's second folder goes; Bob's and the one not signed in stay.
         let folder = |n: &str| own.join(n).display().to_string();
         assert_eq!(ids, ["".to_string(), folder("2"), folder("3")]);
-        let rows = p.numbered_accounts(p.account_folders(&own, &Home::User), &Home::User, |a| a.dir.is_none());
+        let rows = p.numbered_accounts(p.account_folders(&own, &Home::User), &Home::User, &UserEnv::default(), |a| {
+            a.dir.is_none()
+        });
         assert_eq!(
             rows.into_iter().map(|(a, n)| (a.id(), n)).collect::<Vec<_>>(),
             [(folder("1"), 4), (folder("2"), 1), (folder("3"), 2)]

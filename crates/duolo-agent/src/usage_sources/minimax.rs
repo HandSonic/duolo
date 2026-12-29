@@ -132,7 +132,6 @@ fn parse_minimax(body: &Value, now: u64) -> StepAction {
     let chosen = items
         .iter()
         .find(|item| item.get("model_name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case("general")))
-        .or_else(|| (items.len() == 1).then_some(&items[0]))
         .or_else(|| items.first());
     let Some(item) = chosen else {
         return StepAction::Failed("empty model_remains".into());
@@ -232,6 +231,11 @@ mod tests {
             || StepInput::Http { status: 200, body: r#"{"base_resp":{"status_code":1016}}"#.into(), retry_after: None };
         let StepAction::Http(second) = stepper.step(refused()) else { panic!() };
         assert_eq!(second.url, CN_URL);
+        // Nothing in the first one's answer: the other is asked as well.
+        let mut empty = asked(&saved, &[]);
+        empty.start();
+        let none = StepInput::Http { status: 200, body: r#"{"model_remains":[]}"#.into(), retry_after: None };
+        assert!(matches!(empty.step(none), StepAction::Http(next) if next.url == CN_URL));
         assert!(matches!(stepper.step(refused()), StepAction::SignedOut(_)));
 
         let StepAction::Http(key) = asked(&[("MINIMAX_API_KEY", "mine")], &[("MINIMAX_API_KEY", "k")]).start() else {

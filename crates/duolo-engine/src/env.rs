@@ -8,10 +8,10 @@ use std::time::Duration;
 use duolo_agent::{Account, Registry};
 use duolo_core::process::{self, output_within, OneShot, Prompted};
 use duolo_core::text::{is_older, version_in};
-use duolo_core::{t, tf, AgentKind, Config, UserError};
+use duolo_core::{t, tf, AgentKind, Config, UserEnv, UserError};
 
 /// The account new tasks use, by agent ([`crate::Engine::chosen_accounts`]).
-pub type ChosenAccounts = std::collections::HashMap<AgentKind, Account>;
+pub type ChosenAccounts = std::collections::HashMap<AgentKind, (Account, UserEnv)>;
 
 /// `--version` 最长等多久。
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -118,12 +118,12 @@ pub(crate) fn agent_usable(plugin: &duolo_agent::Plugin) -> bool {
 
 /// Whether the account new tasks use is signed in (this computer's own sign-in when none is given). None when the
 /// plugin has no command that says so.
-fn signed_in_as(agents: &Registry, plugin: &duolo_agent::Plugin, account: Option<&Account>) -> Option<bool> {
-    let account = account.cloned().unwrap_or_else(Account::default_account);
-    if plugin.uses_own_provider(&account) {
+fn signed_in_as(agents: &Registry, plugin: &duolo_agent::Plugin, account: Option<&(Account, UserEnv)>) -> Option<bool> {
+    let (account, set) = account.cloned().unwrap_or_else(|| (Account::default_account(), UserEnv::default()));
+    if plugin.uses_own_provider(&account, &set) {
         return Some(true);
     }
-    signed_in(OneShot { env_remove: agents.env_remove(), ..plugin.account_status_of(&account)? })
+    signed_in(OneShot { env_remove: agents.env_remove(), ..plugin.account_status_of(&account, &set)? })
 }
 
 fn agent_check(agents: &Registry, kind: &AgentKind, accounts: &ChosenAccounts) -> Check {

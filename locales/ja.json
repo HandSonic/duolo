@@ -217,6 +217,7 @@
   "freshSession.dismiss": "閉じる",
   "accountNote.waiting": "{agent} はすべてのアカウントで利用上限に達しました。利用枠が戻ると自動で再開します。",
   "accountNote.waitingUntil": "{agent} はすべてのアカウントで利用上限に達しました。{time} ごろ利用枠が戻ると自動で再開します。",
+  "accountNote.choose": "{agent} のアカウントは削除され、次に使うアカウントは自動切り替えの対象外に設定されています。続けるにはアカウントを選んでください。",
   "accountNote.failed": "{agent} は {account} に切り替えましたが、再起動できませんでした。",
   "accountNote.switched": "{from} の利用枠がなくなったため、{agent} は {to} で続けています。",
   "accountNote.switchedApart": "{from} の使用量を使い切ったため、{agent} は {to} で新しいセッションを始めて続けています。{to} では前のセッションを開けないため、これまでの要約を渡しました。",

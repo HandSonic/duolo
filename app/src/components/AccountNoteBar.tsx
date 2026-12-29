@@ -72,8 +72,9 @@ export function AccountNoteBar({ task, onError }: { task: Task; onError(err: unk
   let action: { label: string; run(): void } | null = null;
   if (note.kind === "waiting") {
     icon = <Hourglass size={14} strokeWidth={1.75} className="dim" />;
-    text =
-      note.until != null
+    text = note.choose
+      ? t("accountNote.choose", { agent: who })
+      : note.until != null
         ? t("accountNote.waitingUntil", { agent: who, time: clock(note.until / 1000, locale) })
         : t("accountNote.waiting", { agent: who });
     action = { label: t("accountNote.tryNow"), run: restart };

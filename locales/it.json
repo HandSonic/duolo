@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Chiudi",
   "accountNote.waiting": "{agent} ha esaurito l’utilizzo su tutti gli account. Riprenderà da solo quando l’utilizzo tornerà disponibile.",
   "accountNote.waitingUntil": "{agent} ha esaurito l’utilizzo su tutti gli account. Riprenderà da solo quando l’utilizzo tornerà, verso le {time}.",
+  "accountNote.choose": "L'account di {agent} è stato rimosso e quello che userebbe dopo è escluso dal cambio automatico. Scegli un account per continuare.",
   "accountNote.failed": "{agent} è passato a {account}, ma non è riuscito a ripartire.",
   "accountNote.switched": "{from} ha esaurito l’utilizzo, quindi {agent} ha continuato con {to}.",
   "accountNote.switchedApart": "{from} ha esaurito l'utilizzo, quindi {agent} ha continuato con {to} in una nuova sessione: {to} non può aprire quella precedente. Ha ricevuto un riepilogo.",

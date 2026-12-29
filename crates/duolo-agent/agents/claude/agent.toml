@@ -28,6 +28,7 @@ home_env = "CLAUDE_CONFIG_DIR"
 home = "~/.claude"
 # 新账号的文件夹里链接到 ~/.claude 的：对话记录在这些账号之间共用，换了账号能用 --resume 接着做。
 # 登录信息（.claude.json、钥匙串里的）每个账号自己的。
+sign_in = [".credentials.json"]
 share = [
   "projects/", "history.jsonl", "file-history", "todos", "plans", "shell-snapshots", "session-env", "paste-cache",
   "settings.json", "CLAUDE.md", "agents", "commands", "skills", "plugins", "output-styles", "keybindings.json",

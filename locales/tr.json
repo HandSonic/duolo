@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Kapat",
   "accountNote.waiting": "{agent} tüm hesaplarda kullanım sınırına ulaştı. Kullanım geri geldiğinde kendiliğinden devam eder.",
   "accountNote.waitingUntil": "{agent} tüm hesaplarda kullanım sınırına ulaştı. Kullanım {time} civarında geri geldiğinde kendiliğinden devam eder.",
+  "accountNote.choose": "{agent} hesabı kaldırıldı ve sırada kullanacağı hesap otomatik geçişin dışında bırakılmış. Devam etmek için bir hesap seçin.",
   "accountNote.failed": "{agent} {account} hesabına geçti ama yeniden başlayamadı.",
   "accountNote.switched": "{from} hesabının kullanımı bitti, bu yüzden {agent} {to} ile devam etti.",
   "accountNote.switchedApart": "{from} kullanım hakkını bitirdi; {agent}, {to} ile yeni bir oturumda devam etti: {to} önceki oturumu açamıyor. Ona bir özet verildi.",

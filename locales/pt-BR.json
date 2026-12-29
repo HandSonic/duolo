@@ -217,6 +217,7 @@
   "freshSession.dismiss": "Fechar",
   "accountNote.waiting": "{agent} esgotou o uso em todas as contas. Ele continua sozinho quando o uso voltar.",
   "accountNote.waitingUntil": "{agent} esgotou o uso em todas as contas. Ele continua sozinho quando o uso voltar, por volta de {time}.",
+  "accountNote.choose": "A conta do {agent} foi removida, e a próxima que ele usaria está fora da troca automática. Escolha uma conta para continuar.",
   "accountNote.failed": "{agent} mudou para {account}, mas não conseguiu iniciar de novo.",
   "accountNote.switched": "{from} esgotou o uso, então {agent} continuou com {to}.",
   "accountNote.switchedApart": "{from} esgotou o uso, então o {agent} continuou com {to} em uma nova sessão: {to} não consegue abrir a anterior. Ele recebeu um resumo.",

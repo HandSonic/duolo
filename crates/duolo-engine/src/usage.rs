@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub use duolo_agent::ResetOutcome;
 use duolo_agent::{Account, Extra, Home, Plugin, UsageReport, UsageWindow};
 use duolo_core::settings::AccountNote;
-use duolo_core::{AgentKind, AgentRole, Settings, TaskId};
+use duolo_core::{AgentKind, AgentRole, Settings, TaskId, UserEnv};
 
 use crate::engine::Engine;
 
@@ -32,6 +32,7 @@ pub struct UsageTarget {
     /// Which values the user saved for reading its usage ([`AccountNote::usage_keys`]).
     saved: Vec<String>,
     home: Home,
+    set: UserEnv,
     env_remove: Vec<String>,
 }
 
@@ -49,12 +50,13 @@ impl UsageTarget {
         account: Account,
         note: AccountNote,
         home: Home,
+        set: UserEnv,
         env_remove: Vec<String>,
     ) -> Self {
         // One a newer or older version of the plugin asked for is left alone.
         let mut saved = note.usage_keys;
         saved.retain(|name| plugin.usage_keys().iter().any(|key| key.env == *name));
-        Self { source, plugin, account, name: note.name, saved, home, env_remove }
+        Self { source, plugin, account, name: note.name, saved, home, set, env_remove }
     }
 
     /// The account it reads ([`Account::id`]).
@@ -194,11 +196,17 @@ impl Engine {
     pub fn account_usage_target(&self, kind: &AgentKind, account: Account) -> Option<UsageTarget> {
         let plugin = self.agents.get(kind).ok()?;
         let source = duolo_agent::usage_source(plugin.usage_source()?)?;
-        let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
-        let home = self.live.home.with_vars(settings.env_for(&kind.0));
         let env_remove = self.agents.env_remove();
         let note = self.account_note(kind, &account.id());
-        Some(UsageTarget::new(source, plugin.clone(), account, note, home, env_remove))
+        Some(UsageTarget::new(
+            source,
+            plugin.clone(),
+            account,
+            note,
+            self.live.home.clone(),
+            self.user_env(kind),
+            env_remove,
+        ))
     }
 
     /// Where every agent keeps its sessions, for counting the tokens they used (`duolo_agent::tokens`): in every
@@ -212,9 +220,10 @@ impl Engine {
             .iter()
             .filter_map(|plugin| {
                 let kind = plugin.kind();
-                let home = self.live.home.with_vars(plugin.start_env().into_iter().chain(settings.env_for(&kind.0)));
+                let set = settings.env_for(&kind.0);
                 let accounts = plugin.account_folders(&self.own_accounts(&kind), &self.live.home);
-                let homes: Vec<_> = accounts.iter().map(|account| plugin.home_for(&home, account)).collect();
+                let homes: Vec<_> =
+                    accounts.iter().map(|account| plugin.home_for(&self.live.home, account, &set)).collect();
                 plugin.token_source(&homes, &cwds)
             })
             .collect()
@@ -456,7 +465,7 @@ pub fn spend_reset(target: &UsageTarget) -> Result<ResetOutcome, ResetProblem> {
     if !target.source.offers_reset() {
         return Err(ResetProblem::NotOffered);
     }
-    let at = target.plugin.usage_location(&target.home, &target.account).ok_or(ResetProblem::SignedOut)?;
+    let at = target.plugin.usage_location(&target.home, &target.account, &target.set).ok_or(ResetProblem::SignedOut)?;
     // Named once: tried again after a failed answer, it isn't spent a second time.
     let request = uuid::Uuid::new_v4().to_string();
     let outcome = spend(target, &at, &request);
@@ -518,7 +527,10 @@ const MAX_STEPS: usize = 8;
 /// Read credentials and fetch usage from the provider (never includes tokens in error strings).
 fn fetch(target: &UsageTarget, keys: Option<&dyn UsageKeys>) -> Result<Fetched, Failure> {
     let signed_out = |why: &str| Failure::new(UsageProblem::SignedOut, why);
-    let mut at = target.plugin.usage_location(&target.home, &target.account).ok_or_else(|| signed_out("no folder"))?;
+    let mut at = target
+        .plugin
+        .usage_location(&target.home, &target.account, &target.set)
+        .ok_or_else(|| signed_out("no folder"))?;
     at.env_remove = target.env_remove.clone();
     if let Some(keys) = keys {
         for name in &target.saved {

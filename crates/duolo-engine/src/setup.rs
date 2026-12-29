@@ -8,7 +8,7 @@ use anyhow::Result;
 use std::path::Path;
 
 use duolo_agent::{Account, Home, Registry, Start};
-use duolo_core::{process, AgentKind, AgentRole, Permission, UserError};
+use duolo_core::{process, AgentKind, AgentRole, Permission, UserEnv, UserError};
 use duolo_pty::{OutputSink, Rules, Session, SessionSpec, Size};
 
 use crate::install::{npm_install, NpmInstall};
@@ -39,6 +39,7 @@ pub fn start_setup(
     kind: &AgentKind,
     step: SetupStep,
     account: Option<&Account>,
+    set: &UserEnv,
     size: Size,
     sink: OutputSink,
 ) -> Result<Session> {
@@ -66,7 +67,7 @@ pub fn start_setup(
     };
     // Signing in to an account: in its folder (see `accounts.rs`).
     if let Some(account) = account.filter(|_| step == SetupStep::Login) {
-        plugin.run_as(account, &[]).launch(&mut args, &mut env);
+        plugin.run_as(account, set).launch(&mut args, &mut env);
     }
     let session = Session::spawn(SessionSpec {
         program,
@@ -102,12 +103,13 @@ pub fn helpers(agents: &Registry, preferred: &AgentKind, except: &AgentKind) -> 
 pub fn start_fix(
     agents: &Registry,
     helper: &AgentKind,
+    set: &UserEnv,
     prompt: &str,
     dir: &Path,
     size: Size,
     sink: OutputSink,
 ) -> Result<Session> {
-    start_with(agents, helper, &Account::default_account(), prompt, dir, size, sink)
+    start_with(agents, helper, &Account::default_account(), set, prompt, dir, size, sink)
 }
 
 /// Opens `kind` as `account` in the terminal with its command for using a usage-limit reset
@@ -117,19 +119,22 @@ pub fn start_limit_reset(
     agents: &Registry,
     kind: &AgentKind,
     account: &Account,
+    set: &UserEnv,
     dir: &Path,
     size: Size,
     sink: OutputSink,
 ) -> Result<Session> {
     let command = agents.get(kind)?.reset_command().ok_or(UserError::UsageResetNotOffered)?;
-    start_with(agents, kind, account, command, dir, size, sink)
+    start_with(agents, kind, account, set, command, dir, size, sink)
 }
 
 /// Starts `kind` as `account` in the terminal with `prompt` as its first message, in `dir`, trusted beforehand.
+#[allow(clippy::too_many_arguments)]
 fn start_with(
     agents: &Registry,
     kind: &AgentKind,
     account: &Account,
+    set: &UserEnv,
     prompt: &str,
     dir: &Path,
     size: Size,
@@ -138,7 +143,7 @@ fn start_with(
     let plugin = agents.get(kind)?;
     std::fs::create_dir_all(dir)?;
     // Not trusted when it can't be written down: then it asks, and still starts.
-    let _ = plugin.trust(&plugin.home_for(&Home::User.with_vars(plugin.start_env()), account), dir, dir);
+    let _ = plugin.trust(&plugin.home_for(&Home::User, account, set), dir, dir);
     let mut launch = plugin.launch(Start {
         role: AgentRole::Writer,
         resume: false,
@@ -153,7 +158,7 @@ fn start_with(
     if launch.paste.is_some() {
         return Err(UserError::CommandNotFound { program: plugin.command().into() }.into());
     }
-    plugin.run_as(account, &[]).launch(&mut launch.args, &mut launch.env);
+    plugin.run_as(account, set).launch(&mut launch.args, &mut launch.env);
     let session = Session::spawn(SessionSpec {
         program: launch.program,
         args: launch.args,
@@ -229,7 +234,9 @@ fn installs_through_a_terminal() {
             Box::new(move |bytes: &[u8]| printed.lock().unwrap().extend_from_slice(bytes))
         };
         let kind = AgentKind(kind.into());
-        let mut session = start_setup(&agents, &kind, SetupStep::Install, None, Size::new(30, 120), sink).unwrap();
+        let mut session =
+            start_setup(&agents, &kind, SetupStep::Install, None, &UserEnv::default(), Size::new(30, 120), sink)
+                .unwrap();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(300);
         let exit = loop {
             if let Some(exit) = session.poll_exit() {
@@ -267,9 +274,16 @@ mod tests {
         assert_eq!(args, ["-lc", "echo hi"]);
         // 没有这个插件时什么也不运行。
         let size = Size::new(10, 40);
-        assert!(
-            start_setup(&agents, &AgentKind("gone".into()), SetupStep::Login, None, size, Box::new(|_| {})).is_err()
-        );
+        assert!(start_setup(
+            &agents,
+            &AgentKind("gone".into()),
+            SetupStep::Login,
+            None,
+            &UserEnv::default(),
+            size,
+            Box::new(|_| {})
+        )
+        .is_err());
     }
 
     /// Its command for using a reset is run as the account, by the agent itself; one without such a command isn't started.
@@ -283,7 +297,7 @@ mod tests {
             std::fs::create_dir_all(&plugin).unwrap();
             let toml = format!(
                 "schema = 1\nid = \"{id}\"\nname = \"{id}\"\ncommand = \"sh\"\n\n[start]\n\
-                 args = [\"-c\", 'echo \"as=$TOY_ACCOUNT said=$1\"', \"sh\"]\nprompt = \"argument\"\n\n\
+                 args = [\"-c\", 'echo \"as=$TOY_ACCOUNT in=$TOY_REGION said=$1\"', \"sh\"]\nprompt = \"argument\"\n\n\
                  [account]\nhome_env = \"TOY_ACCOUNT\"\nhome = \"~/.toy-none\"\n{account}"
             );
             std::fs::write(plugin.join("agent.toml"), toml).unwrap();
@@ -293,8 +307,11 @@ mod tests {
         let (agents, _) = Registry::load(&duolo_core::Config::default(), &dir.path().join("agents"));
         let account = Account { dir: Some("/toy/2".into()), source: duolo_agent::AccountSource::Duolo };
         let work = dir.path().join("work");
+        let mut settings = duolo_core::Settings::default();
+        settings.agent_env.insert("resets".into(), [("TOY_REGION".to_string(), "eu".to_string())].into());
+        let set = settings.env_for("resets");
         let start = |id: &str, sink: OutputSink| {
-            start_limit_reset(&agents, &AgentKind(id.into()), &account, &work, Size::new(10, 80), sink)
+            start_limit_reset(&agents, &AgentKind(id.into()), &account, &set, &work, Size::new(10, 80), sink)
         };
         assert!(start("plain", Box::new(|_| {})).is_err());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -308,7 +325,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert!(text().contains("as=/toy/2 said=/limits"), "{}", text());
+        assert!(text().contains("as=/toy/2 in=eu said=/limits"), "{}", text());
     }
 
     /// The helping agent starts in the folder it is given, trusted before it starts.
@@ -346,8 +363,16 @@ mod tests {
             let printed = std::sync::Arc::clone(&printed);
             Box::new(move |bytes: &[u8]| printed.lock().unwrap().extend_from_slice(bytes))
         };
-        let mut session =
-            start_fix(&agents, &AgentKind("helper".into()), "install toy", &help, Size::new(10, 200), sink).unwrap();
+        let mut session = start_fix(
+            &agents,
+            &AgentKind("helper".into()),
+            &UserEnv::default(),
+            "install toy",
+            &help,
+            Size::new(10, 200),
+            sink,
+        )
+        .unwrap();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while session.poll_exit().is_none() {
             assert!(std::time::Instant::now() < end, "still running");

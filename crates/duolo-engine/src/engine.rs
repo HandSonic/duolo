@@ -1020,13 +1020,14 @@ impl Engine {
         // Voice input was a plugin once; whoever turned it off there keeps it off.
         let _ = Settings::migrate_voice_switch(&paths);
         let _ = Settings::migrate_account_switch(&paths);
-        #[cfg(unix)]
-        for plugin in agents.iter() {
-            plugin.repair_shared_directories(&paths.root().join("accounts").join(plugin.id()));
-        }
         let _ = Settings::migrate_dispatch_switch(&paths);
         let _ = Settings::forget_panel_plugins(&paths);
         let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+        #[cfg(unix)]
+        for plugin in agents.iter() {
+            let own = paths.root().join("accounts").join(plugin.id());
+            plugin.repair_shared_directories(&own, &settings.env_for(plugin.id()));
+        }
         for (agent, path) in &settings.agent_locations {
             if let Ok(plugin) = agents.get(&AgentKind(agent.clone())) {
                 duolo_core::process::set_chosen(plugin.command(), Some(path.clone()));
@@ -2196,7 +2197,6 @@ impl Engine {
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
         let env = settings.env_for(&kind.0);
         let run = plugin.run_as(account, &env);
-        let home = self.live.home.with_vars(plugin.start_env().into_iter().chain(env));
         // Edits without asking, to write its conclusion; asks to run commands, which ends the review. Only an agent
         // without that mode gets the permission it has for writing.
         let permission = if plugin.permissions().contains(&Permission::Edits) {
@@ -2207,7 +2207,7 @@ impl Engine {
         let args = settings.args_for(&kind.0);
         let project = self.state.project(&task.project).map(|p| p.root.clone());
         let repo = task.repo.clone().or(project).unwrap_or_else(|| task.worktree.clone());
-        let home = plugin.home_for(&home, account);
+        let home = plugin.home_for(&self.live.home, account, &env);
         Ok(Interactive { plugin, permission, args, run, env_remove: self.agents.env_remove(), home, repo })
     }
 
@@ -2313,10 +2313,11 @@ impl Engine {
                         let mut command = self.agents.clean(command);
                         let may_write = plugin.review_may_write();
                         // The user's settings come first: what the review and the account set wins.
-                        let settings = plugin.review_settings_env(&self.live.home, &account, &task.worktree);
+                        let set = self.user_env(&reviewer);
+                        let settings = plugin.review_user_env(&self.live.home, &account, &set, &task.worktree);
                         let settings = crate::reviewer::settings_vars(settings, &command.env_remove, may_write);
                         command.env.splice(0..0, settings);
-                        let mut command = plugin.review_as(command, &account);
+                        let mut command = plugin.review_as(command, &account, &set);
                         if may_write {
                             crate::reviewer::withhold(&mut command.env, &mut command.env_remove);
                         }
