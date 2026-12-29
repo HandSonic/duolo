@@ -102,6 +102,25 @@ it("offers another order only for what the agent was not handed", async () => {
   expect(move).toHaveBeenLastCalledWith({ task: 3, agent: 1 }, 3, 2);
 });
 
+it("does not move another message if the agent takes the one being dragged", async () => {
+  const move = vi.spyOn(api, "moveWaiting").mockResolvedValue(true);
+  const waiting = [message({ id: 1 }), message({ id: 2 }), message({ id: 3 })];
+  const onEdit = render(waiting);
+  const [first, second] = host.querySelectorAll<HTMLButtonElement>(".chat-waiting-grip");
+  first.setPointerCapture = () => {};
+  const point = (target: HTMLElement, type: string) =>
+    act(async () => void target.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientY: 999, bubbles: true })));
+  await point(first, "pointerdown");
+  await point(first, "pointermove");
+  expect(host.querySelector(".is-after")).not.toBeNull();
+  const agent = { id: 1, name: "Test", status: "running", waiting: waiting.slice(1) } as Agent;
+  act(() => root!.render(<WaitingMessages task={3} agent={agent} onEdit={onEdit} onError={() => {}} />));
+  // The pointer is no longer captured when the first handle disappears.
+  await point(second, "pointerup");
+  expect(move).not.toHaveBeenCalled();
+  expect(host.querySelector(".is-after")).toBeNull();
+});
+
 it("puts what waits in another order, with the keyboard or by dragging", async () => {
   const move = vi.spyOn(api, "moveWaiting").mockResolvedValue(true);
   render([message({ id: 1, text: "A" }), message({ id: 2, text: "B" }), message({ id: 3, text: "C" })]);
