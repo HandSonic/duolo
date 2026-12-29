@@ -474,7 +474,9 @@ credential store can ask the user first, so it is never used under the engine lo
 Usage-limit resets are used in one of two ways. Codex's provider takes the request from Duolo (`UsageSource::reset`).
 Claude's are left to Claude Code: `[account].reset_command` opens it as the account in the setup window
 (`start_limit_reset`), and it asks before using one; `reset_page` is the provider's page. How many the account holds is
-read with its usage, as Duolo, and not shown when the provider doesn't say. Phones only see what Duolo can spend itself.
+asked for only once a limit is used up, as Duolo, and not shown when the provider doesn't say. Usage is read in the background
+while the agent is open, so what it was is noted as it opens (`limit_reset_opened`) and compared when the user is done
+(`limit_reset_used`). Phones only see what Duolo can spend itself.
 
 ## 额度用完换账号
 
@@ -502,11 +504,6 @@ Agent 报告额度用完（`[account].limit_errors`），设置里又开着自�
 等着重试或已经失败时，不管谁启动这个 Agent 都算这次换号的重试（`Engine::start_after_switching`）：任务开着时，窗口看到
 Agent 没在运行会自己启动它，不能当成用户另起了一次，否则重试和提示都会丢。
 
-**All of them ran out** (switching is off, or every account ran out within the hour): the engine records
-`no_account_left { agent, resets_at }` and the task waits for the user (pending item `quota-<event>`, push reason `quota`, not
-urgent), saying that it goes on by itself once usage is back (`crates/duolo-engine/src/quota.rs`). The host reads the accounts'
-usage in the automation loop, outside the engine's lock (`crates/duolo-host/src/quota_wait.rs`). A window at its limit is back
-when it resets: that is what the user is shown, and until then switching skips the account. Once an account reads below all its
 **One way to go on, two ways to pick the account.** Switched, tried again, usage back or the user's button: every one ends in
 `Engine::go_on`, which starts the agent, tells it to go on and says so in the task. What differs is who picks the account. By
 itself (`account_to_retry`, `WaitCheck::next`) Duolo never picks one the user left out of switching; with none left the start is
@@ -514,6 +511,11 @@ refused with `ChooseAccount`. Only the user's word (`restart_now`) goes with wha
 whether the agent runs: `spawn_as` fails only when it doesn't, and what couldn't be saved comes apart (`Started::saved`), so an
 agent that runs is never started again over itself.
 
+**All of them ran out** (switching is off, or every account ran out within the hour): the engine records
+`no_account_left { agent, resets_at }` and the task waits for the user (pending item `quota-<event>`, push reason `quota`, not
+urgent), saying that it goes on by itself once usage is back (`crates/duolo-engine/src/quota.rs`). The host reads the accounts'
+usage in the automation loop, outside the engine's lock (`crates/duolo-host/src/quota_wait.rs`). A window at its limit is back
+when it resets: that is what the user is shown, and until then switching skips the account. Once an account reads below all its
 limits, after the wait started, the agent goes on with it, 5 minutes in at the earliest (doubled each time it runs out again
 right away, an hour at most); where usage can't be read, after an hour. Choosing another account goes on at once; sending a
 message, "Try Now" and closing the task end the wait. All of this is in memory: after a restart of Duolo nothing goes on by

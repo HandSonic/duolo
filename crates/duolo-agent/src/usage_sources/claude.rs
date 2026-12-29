@@ -54,8 +54,9 @@ impl UsageSource for ClaudeOauth {
     }
 }
 
-/// The account's usage, then how many usage-limit resets it holds. The second is extra: whatever it answers, the usage
-/// stands.
+/// The account's usage, then, once a limit is used up, how many usage-limit resets it holds: until then there is nothing
+/// to use one on, and usage is read every few minutes for every account. The second is extra: whatever it answers, the
+/// usage stands.
 #[derive(Debug)]
 struct ClaudeSteps {
     query: UsageQuery,
@@ -99,7 +100,11 @@ impl UsageStepper for ClaudeSteps {
             429 => StepAction::RateLimited { retry_after, why: "too many requests".into() },
             200..=299 => match serde_json::from_str(&body) {
                 Ok(body) => {
-                    self.report = Some(self.query.parse(&body));
+                    let report = self.query.parse(&body);
+                    if report.windows.iter().all(|w| w.percent < 100.0) {
+                        return StepAction::Done(report);
+                    }
+                    self.report = Some(report);
                     self.get(CLAUDE_RESETS)
                 }
                 Err(err) => StepAction::Failed(format!("unreadable answer: {err}")),
@@ -350,6 +355,11 @@ mod tests {
         let mut steps = ClaudeSteps { query: query(), now: NOW, report: None };
         steps.start();
         assert!(matches!(steps.step(http(401, json!({}))), StepAction::Expired(_)));
+        // With usage left there is nothing to reset: one request.
+        let mut steps = ClaudeSteps { query: query(), now: NOW, report: None };
+        steps.start();
+        let left = http(200, json!({"five_hour": {"utilization": 99.5}}));
+        assert!(matches!(steps.step(left), StepAction::Done(report) if report.reset_credits.is_none()));
     }
 
     #[test]

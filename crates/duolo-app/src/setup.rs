@@ -186,6 +186,10 @@ pub fn setup_start(
         (SetupStep::Fix, None) => return Err(UserError::CommandNotFound { program: kind.0.clone() }.into()),
         _ => None,
     };
+    if step == SetupStep::LimitReset {
+        let id = account.as_ref().map(Account::id).unwrap_or_default();
+        duolo_host::accounts::limit_reset_opened(&state.host, &kind, &id);
+    }
     let setup = &state.setup;
     let id = setup.next.fetch_add(1, Ordering::Relaxed);
     if let Some((_, Some(mut old))) = lock(&setup.running).replace((id, None)) {

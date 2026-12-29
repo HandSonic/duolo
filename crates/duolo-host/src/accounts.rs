@@ -9,6 +9,7 @@ use anyhow::Result;
 use duolo_core::settings::AccountNote;
 use duolo_core::wire::{AccountOverview, AccountsOverview, AgentAccounts, ExtraUsageOverview, UsageWindowOverview};
 use duolo_core::AgentKind;
+use duolo_engine::usage::AccountUsage;
 use duolo_engine::{Account, AccountList, AccountStatus};
 
 use crate::view::{self, ExtraUsageView, UsageView};
@@ -45,23 +46,39 @@ pub fn reset_usage_limit(host: &HostState, kind: &AgentKind, id: &str, token: bo
     }
 }
 
-/// Recheck even after an interrupted command. Only report a change when a credit was spent or usage returned.
+/// What was known of an account's usage when an agent was opened to use one of its resets, by agent and account.
+pub type OpenResets = Mutex<HashMap<(AgentKind, String), AccountUsage>>;
+
+/// An agent opens for the user to use one of the account's resets there. Its usage is read in the background meanwhile,
+/// so how it was is noted now, for [`limit_reset_used`].
+pub fn limit_reset_opened(host: &HostState, kind: &AgentKind, id: &str) {
+    let Some(target) = host.engine().usage_target_of(kind, id, false) else { return };
+    let mut resets = host.resets.lock().unwrap_or_else(|p| p.into_inner());
+    resets.insert((kind.clone(), id.to_string()), host.usage.cached(&target));
+}
+
+/// The agent opened for a reset ([`limit_reset_opened`]) is done, or was interrupted: whether a credit was spent or
+/// usage returned meanwhile. What waits for the account then goes on.
 pub fn limit_reset_used(host: &HostState, kind: &AgentKind, id: &str) -> Result<bool> {
     use duolo_core::UserError;
     let target = host.engine().usage_target_of(kind, id, false).ok_or(UserError::AccountNotFound)?;
-    let before = host.usage.cached(&target);
+    let opened = host.resets.lock().unwrap_or_else(|p| p.into_inner()).remove(&(kind.clone(), id.to_string()));
+    let Some(before) = opened else { return Ok(false) };
     let usage = host.usage.force(&target);
     if usage.problem.is_some() {
         return Ok(false);
     }
-    let available = !usage.windows.is_empty() && usage.windows.iter().all(|w| w.percent < 100.0);
-    let changed = spent(before.reset_credits, usage.reset_credits)
-        || (available && before.windows.iter().any(|w| w.percent >= 100.0));
+    let available = !usage.windows.is_empty() && !used_up(&usage);
+    let changed = spent(before.reset_credits, usage.reset_credits) || (available && used_up(&before));
     // Closed without using one: what waits keeps its wait, rather than being refused again.
     if available && changed {
         duolo_engine::ops::limit_reset(&host.engine, kind, id);
     }
     Ok(changed)
+}
+
+fn used_up(usage: &AccountUsage) -> bool {
+    usage.windows.iter().any(|w| w.percent >= 100.0)
 }
 
 /// Whether a reset was used between two readings: with none left, the provider's count is gone rather than 0.
@@ -421,6 +438,21 @@ mod tests {
     fn using_the_last_reset_counts() {
         assert!(spent(Some(2), Some(1)) && spent(Some(1), None) && spent(Some(1), Some(0)));
         assert!(!spent(Some(1), Some(1)) && !spent(None, Some(1)) && !spent(None, None));
+    }
+
+    /// What was known as the agent opened is compared with, once, not what a reading in the background found since.
+    #[test]
+    fn a_reset_is_told_from_how_the_usage_was_when_the_agent_opened() {
+        let (_dir, host, _store) = host();
+        let claude = AgentKind("claude".into());
+        let noted = || host.resets.lock().unwrap().len();
+        limit_reset_opened(&host, &claude, "/gone");
+        assert_eq!(noted(), 0);
+        limit_reset_opened(&host, &claude, "");
+        limit_reset_opened(&host, &claude, "");
+        assert_eq!(noted(), 1);
+        assert!(limit_reset_used(&host, &claude, "/gone").is_err());
+        assert_eq!(noted(), 1, "another account's");
     }
 
     #[test]
