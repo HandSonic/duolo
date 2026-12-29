@@ -377,6 +377,28 @@ it("shows what an agent wrote though the task's line counts stay as they were", 
   expect(vi.mocked(api.viewDocument).mock.calls.length).toBe(reads + 1);
 });
 
+it("detects a second removal after a refresh found the file again between polls", async () => {
+  await render();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    await open("notes.txt");
+    await type("mine");
+    const poll = () => act(async () => void vi.advanceTimersByTime(2000));
+    delete disk["notes.txt"];
+    await poll();
+    expect(host.querySelector(".files-conflict")?.textContent).toContain("removed");
+    disk["notes.txt"] = "one\n";
+    await render("2");
+    expect(host.querySelector(".files-conflict")).toBeNull();
+    delete disk["notes.txt"];
+    await poll();
+    expect(host.querySelector(".files-conflict")?.textContent).toContain("removed");
+    expect(editor().state.doc.toString()).toBe("one\nmine");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("says once that a file is gone, and in its place", async () => {
   await render();
   await open("notes.txt");
