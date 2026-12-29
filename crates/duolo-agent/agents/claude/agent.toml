@@ -20,15 +20,18 @@ npm = "@anthropic-ai/claude-code"
 [account]
 status_args = ["auth", "status"]
 login_args = ["auth", "login"]
+# On macOS the sign-in is in the keychain, an item for each config folder: signing out deletes that folder's only, and
+# leaves its settings.json alone (checked on 2.1.345).
+logout_args = ["auth", "logout"]
 apps = [
   { name = "Claude", macos = ["/Applications/Claude.app", "~/Applications/Claude.app"], windows = ["{LOCALAPPDATA}/AnthropicClaude/claude.exe"] },
 ]
 # 多个账号：每个账号一个配置文件夹，启动时用 CLAUDE_CONFIG_DIR 指过去（Orca 也是这么做的）。
 home_env = "CLAUDE_CONFIG_DIR"
 home = "~/.claude"
+sign_in = [".credentials.json"]
 # 新账号的文件夹里链接到 ~/.claude 的：对话记录在这些账号之间共用，换了账号能用 --resume 接着做。
 # 登录信息（.claude.json、钥匙串里的）每个账号自己的。
-sign_in = [".credentials.json"]
 share = [
   "projects/", "history.jsonl", "file-history", "todos", "plans", "shell-snapshots", "session-env", "paste-cache",
   "settings.json", "CLAUDE.md", "agents", "commands", "skills", "plugins", "output-styles", "keybindings.json",

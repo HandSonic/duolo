@@ -323,7 +323,16 @@ impl Plugin {
     /// The command that says whether it is signed in; None when the plugin declares none or this version lacks it.
     /// With the variables it starts with (no self-update, say), so it looks where a real run does.
     pub fn account_status(&self) -> Option<OneShot> {
-        let args = &self.manifest.account.as_ref()?.status_args;
+        self.login_step(&self.manifest.account.as_ref()?.status_args)
+    }
+
+    /// The command that signs `account` out by itself; None when the plugin declares none or this version lacks it.
+    pub fn sign_out(&self, account: &Account, set: &UserEnv) -> Option<OneShot> {
+        Some(self.run_as(account, set).command(self.login_step(&self.manifest.account.as_ref()?.logout_args)?))
+    }
+
+    /// One of the commands about its sign-in that need no terminal.
+    fn login_step(&self, args: &[String]) -> Option<OneShot> {
         (!args.is_empty() && self.has_login_commands()).then(|| OneShot {
             argv: std::iter::once(self.command().to_string()).chain(args.iter().cloned()).collect(),
             env: self.start_env(),
@@ -331,7 +340,7 @@ impl Plugin {
         })
     }
 
-    /// The installed version has `status_args` and `login_args` (see `[account].login_since`).
+    /// The installed version has the commands about its sign-in (see `[account].login_since`).
     fn has_login_commands(&self) -> bool {
         let since = self.manifest.account.as_ref().and_then(|a| a.login_since.as_deref());
         since.is_none_or(|since| self.version().is_some_and(|version| !is_older(&version, since)))

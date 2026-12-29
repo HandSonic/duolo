@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use duolo_agent::{Account, Context, Home, Registry};
+use duolo_agent::{Account, AccountSource, Context, Home, Registry};
 use duolo_core::process::{output_within, OneShot, Prompted};
 use duolo_core::settings::AccountNote;
 use duolo_core::{AgentKey, AgentKind, AgentRole, Settings, TaskId, UserEnv, UserError};
@@ -21,6 +21,8 @@ use crate::quota::Limits;
 const FRESH_SESSION_PERCENT: u64 = 15;
 /// The longest name an account can be given.
 const ACCOUNT_NAME_MAX: usize = 60;
+/// How long an agent may take to sign a removed account out.
+const SIGN_OUT_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// Said in the handoff to a session of another account.
 const APART_INTRO: &str = "An earlier session worked on it in this folder with another account, whose conversations \
 this one can't open, so you get this handoff instead.";
@@ -185,17 +187,22 @@ pub(crate) struct OwnFolder {
     dir: PathBuf,
     /// Where it goes.
     keep_in: PathBuf,
+    env_remove: Vec<String>,
+    settings: PathBuf,
 }
 
 impl OwnFolder {
-    /// Moves the folder away and deletes the sign-in in it, the only thing in it known to be of no more use: whatever
-    /// else an agent keeps there (conversations, settings) may be the only copy. Not under the engine's lock.
+    /// Signs the account out, moves the folder away and deletes the sign-in in it, the only thing in it known to be of
+    /// no more use: whatever else an agent keeps there (conversations, settings) may be the only copy. Takes seconds:
+    /// not under the engine's lock.
     pub fn put_away(self) -> Result<()> {
-        let Self { plugin, dir, keep_in } = self;
         // Never signed in to: adding it was cancelled.
-        if !holds_files(&dir) {
-            return Ok(std::fs::remove_dir_all(&dir)?);
+        if !holds_files(&self.dir) {
+            return Ok(std::fs::remove_dir_all(&self.dir)?);
         }
+        // Before the move: a sign-in in the credential store goes by the folder's path.
+        self.sign_out();
+        let Self { plugin, dir, keep_in, .. } = self;
         // Move the whole profile in one operation: the database, WAL and other session files stay together.
         // If the move fails, leave the original untouched. Never enumerate backups as active accounts.
         std::fs::create_dir_all(&keep_in)?;
@@ -207,6 +214,21 @@ impl OwnFolder {
             let _ = std::fs::remove_dir_all(&kept);
         }
         Ok(())
+    }
+
+    /// Has the agent sign the account out, where it can. The account is removed all the same when that fails: what is
+    /// in its folder is deleted next.
+    fn sign_out(&self) {
+        let account = Account { dir: Some(self.dir.clone()), source: AccountSource::Duolo };
+        let set = Settings::load(&self.settings).unwrap_or_default().env_for(self.plugin.id());
+        let Some(run) = self.plugin.sign_out(&account, &set).filter(|_| self.plugin.is_installed()) else { return };
+        let Some(run) = Prompted::new(&OneShot { env_remove: self.env_remove.clone(), ..run }, None) else { return };
+        let failed = match output_within(run, SIGN_OUT_WITHIN) {
+            Ok((exit, _)) if exit.success() => return,
+            Ok((exit, _)) => exit.to_string(),
+            Err(err) => err.to_string(),
+        };
+        eprintln!("cannot sign a removed {} account out: {failed}", self.plugin.id());
     }
 }
 
@@ -572,7 +594,8 @@ impl Engine {
             return Ok(None);
         }
         let keep_in = self.paths.root().join("removed-accounts").join(&kind.0);
-        Ok(Some(OwnFolder { plugin: self.agents.get(kind)?.clone(), dir, keep_in }))
+        let (env_remove, settings) = (self.agents.env_remove(), self.paths.settings_file());
+        Ok(Some(OwnFolder { plugin: self.agents.get(kind)?.clone(), dir, keep_in, env_remove, settings }))
     }
 
     /// Takes a sign-in from elsewhere off the list; it can be brought back.
@@ -1143,6 +1166,51 @@ mod tests {
         }
         let copy = std::fs::read_dir(&removed).unwrap().next().unwrap().unwrap().path().join("devin");
         assert!(copy.join("data.db").is_file() && !copy.join("credentials.toml").exists());
+    }
+
+    /// A sign-in in the system's credential store goes by the account's folder: the agent signs out while that is still
+    /// there, with what the user set for it, and without the engine's lock. The account goes even when that fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_account_is_signed_out_by_its_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        for exit in [0, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = duolo_core::Paths::at(dir.path().join("home"));
+            let (plugin, program, log) = (paths.agents().join("toy"), dir.path().join("toy"), dir.path().join("log"));
+            let script = format!(
+                "#!/bin/sh\n[ -f \"$TOY_HOME/auth.json\" ] && echo \"$* $TOY_SITE $TOY_HOME\" >> {:?}\nexit {exit}\n",
+                log.display().to_string()
+            );
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::create_dir_all(&plugin).unwrap();
+            let manifest = format!(
+                "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\n\
+                 home = '~/.toy'\nlogout_args = ['auth', 'logout']\nsign_in = ['auth.json']\n",
+                program.display().to_string()
+            );
+            std::fs::write(plugin.join("agent.toml"), manifest).unwrap();
+            let kind = AgentKind("toy".into());
+            let engine = Engine::open(paths.clone()).unwrap();
+            let set = |s: &mut Settings| {
+                s.agent_env
+                    .insert("toy".into(), vec![("TOY_SITE".to_string(), "eu".to_string())].into_iter().collect());
+            };
+            Settings::update(&paths.settings_file(), set).unwrap();
+            let account = engine.new_account_dir(&kind).unwrap();
+            for file in ["auth.json", "history.db"] {
+                std::fs::write(account.join(file), "x").unwrap();
+            }
+            let (engine, before) = (std::sync::Mutex::new(engine), crate::held::slow_calls());
+            crate::ops::remove_account(&engine, &kind, &account.display().to_string()).unwrap();
+            assert_eq!(crate::held::slow_calls(), before, "signed out under the engine's lock");
+            let said = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(said, format!("auth logout eu {}\n", account.display()));
+            let kept =
+                std::fs::read_dir(dir.path().join("home/removed-accounts/toy")).unwrap().next().unwrap().unwrap();
+            assert!(kept.path().join("history.db").is_file() && !kept.path().join("auth.json").exists());
+        }
     }
 
     /// The folder is put away without the engine: what the user chose meanwhile stays chosen.

@@ -97,8 +97,12 @@ pub struct AccountSpec {
     pub status_args: Vec<String>,
     /// Arguments that sign in. Run in a terminal: it opens the browser, and some want a code pasted back.
     pub login_args: Vec<String>,
-    /// The first version with `status_args` and `login_args`: an older one, or one whose version is unknown, is not
-    /// run with them (it could take them as a prompt).
+    /// Arguments that sign out, on its own, nothing asked. Run as an account being removed, for a sign-in that is (or
+    /// may be) in the system's credential store, where `sign_in` doesn't reach. Only when it leaves the sign-ins of the
+    /// other accounts alone.
+    pub logout_args: Vec<String>,
+    /// The first version with `status_args`, `login_args` and `logout_args`: an older one, or one whose version is
+    /// unknown, is not run with them (it could take them as a prompt).
     pub login_since: Option<String>,
     /// It signs in only from its own interface: the command the user types there (`/login`). Used without
     /// `login_args`: the sign-in window starts the agent and says what to type.
@@ -131,8 +135,9 @@ pub struct AccountSpec {
     /// Linked from a new account's folder to the default one (conversations and so on, `/` for one deeper): after
     /// switching accounts, earlier conversations are still there to go on with.
     pub share: Vec<String>,
-    /// The files, or folders, in it that hold a sign-in and nothing else: removing the account deletes them. Everything
-    /// else in the folder is kept (`removed-accounts/`), so one missing here leaves a sign-in behind, never loses data.
+    /// The files, or folders, in it that hold a sign-in and nothing the user would miss: removing the account deletes
+    /// them. Everything else in the folder is kept (`removed-accounts/`), so one missing here leaves a sign-in behind,
+    /// never loses data. An agent with several accounts declares this, `logout_args` or both.
     pub sign_in: Vec<String>,
     /// 别的软件里登录好的账号文件夹，路径里可以有一段 `*`（每个账号一个）。`name` 是软件名。
     pub import: Vec<AppSpec>,

@@ -35,6 +35,9 @@ npm = "@openai/codex"
 [account]
 status_args = ["login", "status"]
 login_args = ["login"]
+# For a sign-in kept in the system's credential store (its `cli_auth_credentials_store`), an entry for each
+# CODEX_HOME (codex-rs/login, auth/storage.rs).
+logout_args = ["logout"]
 # On Windows both come from the Microsoft Store: their folder under Packages (OpenAI's publisher id) says they are
 # installed; ChatGPT can also be started through its app execution alias.
 apps = [

@@ -94,7 +94,7 @@ npm = "@openai/codex"      # Package name on npm: Duolo looks up its newest rele
 [account]                  # 账号：一键登录，以及认出用同一个账号的桌面客户端
 status_args = ["auth", "status"] # 查有没有登录：已登录时退出码为 0。没有这种命令就不写，装好后直接接着登录
 login_args = ["auth", "login"]   # 登录：在终端窗口里运行，带着 [start].env；会打开浏览器，授权码可以粘贴回来
-# login_since = "1.2.0"    # The first version with status_args and login_args; an older or unknown one isn't run with them
+# login_since = "1.2.0"    # The first version with status_args, login_args and logout_args; an older or unknown one isn't run with them
 # login_command = "/login" # Instead of login_args, when it signs in only from its own interface: the sign-in window starts it and says to type this
 apps = [                   # 装了这些客户端，说明用户有这个账号：没装 CLI 时提示一键装上、用同一个账号登录
   { name = "Toy", macos = ["/Applications/Toy.app", "~/Applications/Toy.app"], windows = ["{LOCALAPPDATA}/Toy/toy.exe"] },
@@ -103,7 +103,8 @@ apps = [                   # 装了这些客户端，说明用户有这个账号
 home_env = "TOY_HOME"      # 选账号的环境变量
 home = "~/.toy"            # 不设 home_env 时它用的文件夹（默认账号）
 share = ["sessions/"]      # 新账号的文件夹里链接到默认文件夹的：对话记录共用，换了账号能接着做
-# sign_in = ["auth.json"]   # Files or folders that hold a sign-in and nothing else: deleted when the account is removed; the rest of its folder is kept
+# sign_in = ["auth.json"]   # Files or folders that hold a sign-in and nothing the user would miss: deleted when the account is removed; the rest of its folder is kept
+# logout_args = ["auth", "logout"]  # Signs out without asking, run as an account being removed: for a sign-in in the system's credential store. Only when it leaves other accounts signed in. An agent with several accounts declares sign_in, logout_args or both
 # home_args = ["--home", "{home}"]  # For an agent that takes the folder as an option: right after its command on every run as another account
 # home_vars = { TOY_TOKEN_FILE = "1" } # More variables on those runs (keep the sign-in in the folder, not in the system's credential store); `{home}` is its folder, `{default}` the default account's
 # shared_vars = { TOY_DB = "{default}/toy.db" }   # More of them: where the default account's conversations are, when links (share) can't share them
@@ -453,9 +454,11 @@ The user can name accounts, put them in order and leave some out of switching (`
 2" its number; `Engine::ordered_accounts` is the list as shown and switched.
 
 Any account can be the default, the one new tasks use (`accounts` in `settings.json`), and any other can be removed
-(`ops::remove_account`). A folder of Duolo's own is moved to `removed-accounts/`, without the files in `sign_in`, and
-deleted when nothing else was in it. `sign_in` only names files that hold a sign-in and nothing else: one left out leaves
-a sign-in behind, never loses the user's data. This computer's sign-in and other apps' get
+(`ops::remove_account`). The agent signs out of a folder of Duolo's own (`logout_args`), which is then moved to
+`removed-accounts/`, without the files in `sign_in`, and deleted when nothing else was in it. `sign_in` only names files
+that hold a sign-in and nothing the user would miss: one left out leaves a sign-in behind, never loses the user's data.
+Two sign-ins are left: Copilot's token in the credential store, which goes by user name and may be the default account's
+too, and OpenCode 2's, in the same database as the conversations. This computer's sign-in and other apps' get
 `removed` in `account_notes`, so they are off every list and never switched to, and `Engine::restore_accounts` brings
 them back. The sign-in checks (`check_environment`) and a sign-in without an account given are about the default.
 

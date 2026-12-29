@@ -35,6 +35,9 @@ home_env = "GEMINI_HOME"
 home = "~/.gemini"
 home_args = ["--gemini_dir", "{home}"]
 home_vars = { AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1" }
+# The first is the one it reads with that variable set (checked on 1.6.3 with a made-up token). No logout_args: whether
+# `agy logout` leaves the keychain, the default account's, alone isn't known.
+sign_in = ["antigravity-cli/antigravity-oauth-token", "antigravity-cli/antigravity-oauth-token-unified"]
 # Its conversations are listed the same through these links (checked on 1.6.3). Not the token files, `daemon`,
 # `presence`, `cache` and `log`: each account's own.
 share = [
