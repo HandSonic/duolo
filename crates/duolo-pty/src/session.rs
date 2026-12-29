@@ -215,6 +215,7 @@ impl SessionSpec {
     fn command(&self) -> Result<CommandBuilder> {
         let spec = self;
         let program = duolo_core::process::resolve(&spec.program);
+        let path = duolo_core::process::search_path_for(&program);
         let mut cmd = if let Some((program, script)) = duolo_core::process::npm_shim(&program) {
             // An npm shim only runs node on the package's script, or the package's native program: started directly,
             // arguments with line breaks (an agent's instructions) or quotes (JSON) get through, which cmd.exe
@@ -245,7 +246,7 @@ impl SessionSpec {
         cmd.env("COLORTERM", "truecolor");
         // Always given: on Windows portable-pty would otherwise put the registry's PATH in place of Duolo's, losing
         // what the one Duolo was started with has on top (a Node put first by the terminal it was started from).
-        if let Some(path) = duolo_core::process::search_path().or_else(|| std::env::var_os("PATH")) {
+        if let Some(path) = path.or_else(|| std::env::var_os("PATH")) {
             cmd.env("PATH", path);
         }
         // The login shell's variables read after startup (API keys, proxies); the spec's own still win.

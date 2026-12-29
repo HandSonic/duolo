@@ -510,6 +510,8 @@ mod tests {
         let root = engine.paths().root().to_path_buf();
         let engine = Mutex::new(engine);
         expect_holder(&engine);
+        // As `ops::start_agent` does before the lock.
+        duolo_core::process::find_before_start("sh");
         let slow = crate::held::slow_calls();
         let asked = Instant::now();
         lock(&engine).start_agent(early).unwrap();

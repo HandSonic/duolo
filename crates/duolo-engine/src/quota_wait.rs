@@ -17,7 +17,7 @@ use crate::accounts::account_token;
 use crate::engine::Engine;
 
 /// How long after a failed start it is tried again.
-const RETRY_AFTER: Duration = Duration::from_secs(5);
+pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Going on after a wait and running out again within this long makes the next wait longer.
 const TRIES_FOR: Duration = Duration::from_secs(30 * 60);
 
@@ -65,6 +65,11 @@ impl Waits {
 
     pub(crate) fn retry_later(&mut self, key: AgentKey, from: &str, fresh: bool, to: Option<Account>) {
         self.retry.insert(key, Retry { at: Instant::now(), from: from.to_string(), fresh, to });
+    }
+
+    /// The agents whose start is tried again ([`Engine::retry_restarts`]).
+    pub(crate) fn retried(&self) -> impl Iterator<Item = AgentKey> + '_ {
+        self.retry.keys().copied()
     }
 
     fn forget_task(&mut self, task: TaskId) {

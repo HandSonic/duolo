@@ -1,7 +1,7 @@
 //! 要花好几秒的操作：建 worktree、关任务。界面和后台循环共用一个加锁的 [`Engine`]，
 //! 拿着锁做这些事，所有任务的按键和画面都会跟着卡住，所以分成几步，只在改状态时拿锁。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,8 +44,11 @@ fn decide_finding(
     decision: &str,
     seen: Option<(u32, u64)>,
 ) -> Result<()> {
-    let mut engine = lock(engine);
     let must_fix = decision == "must_fix";
+    if must_fix {
+        get_writer_ready(engine, task);
+    }
+    let mut engine = lock(engine);
     let decision = if must_fix { Decision::MustFix } else { Decision::Accepted };
     let before = engine
         .state()
@@ -130,6 +133,20 @@ pub fn send_findings(
     )
 }
 
+/// Finds what a review by `kind` (the task's own reviewer when None) runs, before the lock is taken to start it.
+pub fn find_reviewer(engine: &Mutex<Engine>, task: TaskId, kind: Option<&AgentKind>) {
+    // Bound first: the lock is let go here.
+    let programs = lock(engine).review_programs(task, kind);
+    programs.iter().for_each(duolo_core::process::find_before_start);
+}
+
+/// [`Engine::start_self_review`], what it runs found before the lock is taken.
+pub fn start_self_review(engine: &Mutex<Engine>, writer: AgentKey) -> Result<()> {
+    // Which release runs there says whether it can review its own work.
+    make_ready(engine, writer, true);
+    lock(engine).start_self_review(writer)
+}
+
 /// Reviews the task with `reviewer` when given (remembered, like `duolo handoff --review`) or its own reviewer.
 /// Everything is checked before anything changes (docs/design/mobile-architecture-rules.md, rule 5): one that arrives
 /// while a review runs is refused (`reviewChanged`) rather than changing the reviewer and dropping its focus.
@@ -140,6 +157,8 @@ pub fn review_with(
     reason: Option<String>,
     focus: Option<String>,
 ) -> Result<()> {
+    let kind = reviewer.clone().map(AgentKind);
+    find_reviewer(engine, task, kind.as_ref());
     let mut engine = lock(engine);
     if engine.review_started_at(task).is_some() {
         return Err(UserError::ReviewChanged.into());
@@ -380,6 +399,7 @@ fn handoff(
             Ok(Some(id))
         }
         HandoffMode::Relay => {
+            make_kind_ready(engine, task, &kind);
             let worktree = {
                 let engine = lock(engine);
                 unchanged(&engine, task, seen)?;
@@ -466,6 +486,7 @@ pub fn switch_writer(engine: &Mutex<Engine>, id: TaskId, kind: AgentKind, reques
 
 /// [`switch_writer`], None when the writer already is `kind` (maybe switched meanwhile): `request` was not given.
 fn switch_writer_if(engine: &Mutex<Engine>, id: TaskId, kind: AgentKind, request: &str) -> Result<Option<AgentKey>> {
+    make_kind_ready(engine, id, &kind);
     let Some(worktree) = lock(engine).prepare_switch(id, &kind)? else { return Ok(None) };
     let snapshot = duolo_git::snapshot_commit(&worktree, crate::switch::SNAPSHOT_MESSAGE).ok();
     lock(engine).switch_writer_at(id, kind, snapshot, request)
@@ -556,7 +577,10 @@ pub fn send_comments(engine: &Mutex<Engine>, task: TaskId, comments: &[crate::Li
     };
     match running {
         Some(key) => submit(engine, key, &crate::changes::comments_message(&comments)),
-        None => lock(engine).send_comments(task, &comments),
+        None => {
+            get_writer_ready(engine, task);
+            lock(engine).send_comments(task, &comments)
+        }
     }
 }
 
@@ -786,6 +810,7 @@ fn send_checked_with(
     let _in_order = turn.lock().unwrap_or_else(|p| p.into_inner());
     let hooks = lock(engine).prompt_hooks().filter(|_| !from_plugin(origin) && !text.is_empty());
     let transform = crate::hooks::transform(hooks.as_deref(), key, text);
+    make_ready(engine, key, false);
     let mut engine = lock(engine);
     if engine.writer_key(task)? != key {
         return Err(UserError::AgentNotRunning.into());
@@ -823,7 +848,7 @@ fn reset_usage_limit(engine: &Mutex<Engine>, kind: &AgentKind, token: &str) -> R
     let target = lock(engine).usage_target_of(kind, token, true).ok_or(UserError::AccountNotFound)?;
     match crate::usage::spend_reset(&target) {
         Ok(ResetOutcome::Reset { .. }) => {
-            lock(engine).limit_reset(kind, &target.account_id());
+            limit_reset(engine, kind, &target.account_id());
             Ok(())
         }
         Ok(ResetOutcome::NothingToReset) => Err(UserError::UsageResetNothing.into()),
@@ -1050,12 +1075,15 @@ pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Comma
             let mut engine = lock(engine);
             engine.writer_key(task).and_then(|key| engine.send_waiting_now(key, message)).map(|()| None)
         }
-        Command::StartReview { task } => lock(engine).start_review(task).map(|()| None),
+        Command::StartReview { task } => {
+            find_reviewer(engine, task, None);
+            lock(engine).start_review(task).map(|()| None)
+        }
         Command::SwitchWriter { task, agent } => {
             // 和新建任务一样：没人在电脑前点开，直接启动接手的 Agent。
             switch_writer(engine, task, AgentKind(agent), "").and_then(|key| start_agent(engine, key)).map(|()| None)
         }
-        Command::ResumeSession { task } => lock(engine).resume_earlier_session(task).map(|_| None),
+        Command::ResumeSession { task } => resume_earlier_session(engine, task).map(|_| None),
         Command::SetTaskAccount { task, account, restart } => {
             if restart {
                 find_writer(engine, task);
@@ -1194,10 +1222,46 @@ fn started_result(engine: &Mutex<Engine>, task: TaskId) -> CommandResult {
     CommandResult { ok: error.is_none(), task: Some(task), error, ..Default::default() }
 }
 
-/// [`Engine::start_agent`], with its program found before the lock is taken: looking through the PATH takes 100 ms and
-/// more on some Windows computers.
+/// [`Engine::start_reviewer`], its reviewer's version known before the lock is taken: whether it can review in the
+/// terminal depends on it.
+pub fn start_reviewer(engine: &Mutex<Engine>, task: TaskId) -> Result<AgentKey> {
+    loop {
+        // Bound first: the lock is let go here.
+        let kind = lock(engine).reviewer_of(task)?;
+        make_kind_ready(engine, task, &kind);
+        let key = {
+            let mut engine = lock(engine);
+            // Another reviewer picked meanwhile: that one then, got ready first.
+            if engine.reviewer_of(task)? != kind {
+                continue;
+            }
+            engine.add_reviewer(task, kind)?
+        };
+        make_startable(engine, key, false);
+        lock(engine).start_agent(key)?;
+        return Ok(key);
+    }
+}
+
+/// The agent for small jobs ([`Engine::quick_agent`]), its version known: one too old for its command makes way for the
+/// next. Runs them, without the lock.
+pub fn quick_agent(engine: &Mutex<Engine>) -> Option<duolo_core::process::OneShot> {
+    let mut asked = HashSet::new();
+    loop {
+        // Bound first: the lock is let go here.
+        let choice = lock(engine).quick_choice();
+        match choice {
+            Some((plugin, _)) if asked.insert(plugin.kind()) => plugin.learn_version(),
+            Some((_, command)) => return Some(command),
+            None => return lock(engine).quick_agent(),
+        }
+    }
+}
+
+/// [`Engine::start_agent`], with its program found and asked its version before the lock is taken: looking through the
+/// PATH takes 100 ms and more on some Windows computers.
 pub fn start_agent(engine: &Mutex<Engine>, key: AgentKey) -> Result<()> {
-    find_programs(engine, key, false);
+    make_ready(engine, key, false);
     lock(engine).start_agent(key)
 }
 
@@ -1211,10 +1275,64 @@ pub fn is_to_resume(engine: &Mutex<Engine>, key: AgentKey) -> bool {
 pub fn resume_after_restart(engine: &Mutex<Engine>) -> Vec<AgentKey> {
     let marked = lock(engine).marked_for_restart();
     let started = marked.into_iter().filter(|&key| {
-        find_programs(engine, key, false);
+        make_ready(engine, key, false);
         lock(engine).resume_marked(key)
     });
     started.collect()
+}
+
+/// Gives the messages left on tasks to their writers ([`Engine::deliver_inbox`]), and gets ready what Duolo may start by
+/// itself (`Engine::not_asked`). Asking an agent its version may take seconds: in a loop of its own.
+pub fn deliver_messages(engine: &Mutex<Engine>) -> Vec<TaskId> {
+    // Bound first: the lock is let go here.
+    let not_asked = lock(engine).not_asked();
+    not_asked.into_iter().for_each(|key| make_ready(engine, key, true));
+    let messaged = lock(engine).messaged();
+    messaged.into_iter().for_each(|key| make_ready(engine, key, false));
+    lock(engine).deliver_inbox()
+}
+
+/// [`Engine::resume_earlier_session`], the agent it goes back to got ready first.
+pub fn resume_earlier_session(engine: &Mutex<Engine>, task: TaskId) -> Result<AgentKey> {
+    // Bound first: the lock is let go here.
+    let kind = lock(engine).earlier_kind(task);
+    if let Some(kind) = kind {
+        make_kind_ready(engine, task, &kind);
+    }
+    lock(engine).resume_earlier_session(task)
+}
+
+/// [`Engine::set_bot_agent`], the agent got ready first: a bot that runs goes on with it at once.
+pub fn set_bot_agent(engine: &Mutex<Engine>, kind: AgentKind) -> Result<()> {
+    // Bound first: the lock is let go here.
+    let bot = lock(engine).state().bot;
+    if let Some(bot) = bot {
+        make_kind_ready(engine, bot, &kind);
+    }
+    lock(engine).set_bot_agent(kind)
+}
+
+/// [`Engine::limit_reset`], what waits for that account got ready first: it goes on now.
+pub fn limit_reset(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) {
+    // Bound first: the lock is let go here.
+    let waits = lock(engine).quota_waits();
+    waits.iter().filter(|w| w.kind == *kind).for_each(|w| make_ready(engine, w.key, true));
+    lock(engine).limit_reset(kind, id);
+}
+
+/// [`Engine::end_quota_wait`], the agent got ready first: hours may have passed since it was started.
+pub fn end_quota_wait(engine: &Mutex<Engine>, wait: &crate::QuotaWait, account: Option<crate::Account>) {
+    make_ready(engine, wait.key, true);
+    lock(engine).end_quota_wait(wait.key, wait.seq, account);
+}
+
+/// Gets the task's writer ready before the lock is taken to send it something, which starts it when it doesn't run.
+pub(crate) fn get_writer_ready(engine: &Mutex<Engine>, task: TaskId) {
+    // Bound first: the lock is let go here.
+    let key = lock(engine).writer_key(task);
+    if let Ok(key) = key {
+        make_ready(engine, key, false);
+    }
 }
 
 /// Finds the program of the task's writer before the lock is taken to start it again, maybe another way (chat or
@@ -1223,19 +1341,46 @@ pub fn find_writer(engine: &Mutex<Engine>, task: TaskId) {
     // Bound first: the lock is let go here.
     let key = lock(engine).writer_key(task);
     if let Ok(key) = key {
-        find_programs(engine, key, true);
+        make_ready(engine, key, true);
     }
 }
 
-fn find_programs(engine: &Mutex<Engine>, key: AgentKey, either: bool) {
+/// What starting `key` needs and is slow, before the lock is taken for it.
+fn make_ready(engine: &Mutex<Engine>, key: AgentKey, either: bool) {
+    // Bound first: the lock is let go here.
+    let kind = lock(engine).starts(key, either);
+    if let Some(kind) = kind {
+        make_kind_ready(engine, key.task, &kind);
+        make_startable(engine, key, either);
+    }
+}
+
+/// Which release of `kind` runs in the task, also for one that isn't in it yet (`release.rs`).
+fn make_kind_ready(engine: &Mutex<Engine>, task: TaskId, kind: &AgentKind) {
+    let ask = lock(engine).release_ask(task, kind);
+    if let Some(ask) = ask {
+        let answer = ask.answer();
+        lock(engine).learned(ask, answer);
+    }
+}
+
+/// The programs it starts, found; for a reviewer, where the work it reads begins.
+fn make_startable(engine: &Mutex<Engine>, key: AgentKey, either: bool) {
     let programs = lock(engine).programs_of(key, either);
     programs.iter().for_each(duolo_core::process::find_before_start);
+    // Not for one that runs already and stays: nothing would use it.
+    let starts = lock(engine).starts(key, either).is_some();
+    let review = lock(engine).to_review(key).filter(|_| starts);
+    if let Some((worktree, base)) = review {
+        let fork = crate::engine::fork_of(&worktree, &base);
+        lock(engine).reviewed_from.insert(key, fork);
+    }
 }
 
 /// 手机上建的任务没人在电脑前点开，直接启动 Agent（已经在运行的不动）。
 pub(crate) fn start_unattended(engine: &Mutex<Engine>, id: TaskId) -> Result<()> {
     let keys = lock(engine).unattended(id)?;
-    keys.iter().for_each(|&key| find_programs(engine, key, false));
+    keys.iter().for_each(|&key| make_ready(engine, key, false));
     let mut engine = lock(engine);
     // Asked again: another writer may have taken over while the lock was let go.
     let key = engine.writer_key(id)?;
@@ -1341,6 +1486,18 @@ mod tests {
         // Found through the PATH, by its name.
         let manifest = "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = \"cat\"\n[start]\nprompt = \"paste\"\n";
         std::fs::write(agent.join("agent.toml"), manifest).unwrap();
+        let other = home.join("agents/other");
+        std::fs::create_dir_all(&other).unwrap();
+        // How it is started depends on its version.
+        let versioned = "review_env = { READ_ONLY = \"1\" }\n[permissions.since]\nauto = \"1.0.0\"\n";
+        let manifest = manifest.replace("idle", "other").replace("Idle", "Other");
+        std::fs::write(other.join("agent.toml"), manifest + versioned).unwrap();
+        let selfish = home.join("agents/selfish");
+        std::fs::create_dir_all(&selfish).unwrap();
+        let manifest =
+            "schema = 1\nid = \"selfish\"\nname = \"Selfish\"\ncommand = \"cat\"\n[start]\nprompt = \"paste\"\n\
+                        [review]\nargs = [\"-\"]\nself_review_args = [\"--self\"]\n";
+        std::fs::write(selfish.join("agent.toml"), manifest).unwrap();
         let folder = dir.path().join("project");
         repo_at(&folder.join("api"));
         repo_at(&folder.join("web"));
@@ -1408,6 +1565,58 @@ mod tests {
             assert!(lock(&engine).is_running(key));
         };
         assert_eq!(slow_calls_held(restart), 0, "restarting");
+        let to = std::cell::Cell::new("idle");
+        let switch = || {
+            to.set(if to.get() == "idle" { "other" } else { "idle" });
+            let key = switch_writer(&engine, task, AgentKind(to.get().into()), "").unwrap();
+            assert!(lock(&engine).is_running(key));
+        };
+        assert_eq!(slow_calls_held(switch), 0, "switching the agent");
+        lock(&engine).set_reviewer(task, AgentKind("other".into())).unwrap();
+        let review = || {
+            let key = start_reviewer(&engine, task).unwrap();
+            assert!(lock(&engine).is_running(key));
+            assert_eq!(start_reviewer(&engine, task).unwrap(), key, "it runs already");
+            assert!(lock(&engine).reviewed_from.is_empty(), "nothing is left for a later start");
+            lock(&engine).stop_agent(key);
+        };
+        assert_eq!(slow_calls_held(review), 0, "starting a reviewer");
+        let in_background = || {
+            review_with(&engine, task, None, None, None).unwrap();
+            lock(&engine).cancel_review(task);
+        };
+        assert_eq!(slow_calls_held(in_background), 0, "reviewing in the background");
+        let opts = TaskOptions {
+            writer: Some(AgentKind("selfish".into())),
+            repo: Some(both[0].clone()),
+            ..Default::default()
+        };
+        let own = create_task(&engine, &project, "Export orders", &opts).unwrap();
+        let writer = lock(&engine).writer_key(own).unwrap();
+        let self_review = || {
+            start_self_review(&engine, writer).unwrap();
+            lock(&engine).cancel_review(own);
+        };
+        assert_eq!(slow_calls_held(self_review), 0, "reviewing its own work");
+        let stopped = || {
+            let mut engine = lock(&engine);
+            let key = engine.writer_key(task).unwrap();
+            engine.stop_agent(key);
+            key
+        };
+        let message = || {
+            let key = stopped();
+            send_message(&engine, task, "Go on").unwrap();
+            assert!(lock(&engine).is_running(key));
+        };
+        assert_eq!(slow_calls_held(message), 0, "a message that starts it");
+        let left = || {
+            let key = stopped();
+            lock(&engine).post_message(task, "Go on", false).unwrap();
+            assert_eq!(deliver_messages(&engine), [task]);
+            assert!(lock(&engine).is_running(key));
+        };
+        assert_eq!(slow_calls_held(left), 0, "a message left for it");
         // As a phone or an automation makes one: its agent and the project's setup command start with it.
         let setup = |state: &mut duolo_core::State| {
             state.project_mut(&project).unwrap().setup = Some("true".into());
@@ -1425,6 +1634,95 @@ mod tests {
         stop();
     }
 
+    /// Every way an agent that doesn't run gets started: got ready without the lock, on the release its task's folder
+    /// asks for, though the one elsewhere is older.
+    #[test]
+    fn however_an_agent_is_started_it_is_the_release_of_its_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let agent = home.join("agents/old");
+        std::fs::create_dir_all(&agent).unwrap();
+        let program = agent.join("old-agent");
+        let script =
+            "#!/bin/sh\n[ \"$1\" = --version ] && { cat .version 2>/dev/null || echo 1.1.0; exit; }\nexec cat\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let command = program.display().to_string();
+        let manifest = format!(
+            "schema = 1\nid = \"old\"\nname = \"Old\"\ncommand = {command:?}\n[start]\nprompt = \"paste\"\n\
+             [permissions.since]\nauto = \"1.4.0\"\n"
+        );
+        std::fs::write(agent.join("agent.toml"), manifest).unwrap();
+        let folder = dir.path().join("project");
+        repo_at(&folder);
+        let mut engine = Engine::open(Paths::at(&home)).unwrap();
+        let project = engine.add_project(&folder).unwrap();
+        let engine = Mutex::new(engine);
+        let kind = AgentKind("old".into());
+        let opts = TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let comment = crate::LineComment {
+            path: "orders.rs".into(),
+            start: 1,
+            end: 1,
+            old: false,
+            code: String::new(),
+            body: "Rename it".into(),
+        };
+        let failed = |key: AgentKey| {
+            let mut engine = lock(&engine);
+            engine.stop_agent(key);
+            engine.accounts.waits.retry_later(key, "", false, None);
+            engine.ask_again(key);
+        };
+        type Way<'a> = (&'a str, Box<dyn Fn(AgentKey) + 'a>);
+        let ways: Vec<Way> = vec![
+            ("opened", Box::new(|key| start_agent(&engine, key).unwrap())),
+            ("made on a phone", Box::new(|key| start_unattended(&engine, key.task).unwrap())),
+            ("sent a message", Box::new(|key| send_message(&engine, key.task, "Go on").unwrap())),
+            (
+                "sent comments",
+                Box::new(|key| send_comments(&engine, key.task, std::slice::from_ref(&comment)).unwrap()),
+            ),
+            (
+                "left a message",
+                Box::new(|key| {
+                    lock(&engine).post_message(key.task, "Go on", false).unwrap();
+                    assert!(lock(&engine).has_deliveries());
+                    assert_eq!(deliver_messages(&engine), [key.task]);
+                }),
+            ),
+            (
+                "kept from an earlier Duolo",
+                Box::new(|key| {
+                    lock(&engine).start_agent(key).unwrap();
+                    assert_eq!(lock(&engine).not_asked(), [key]);
+                    deliver_messages(&engine);
+                }),
+            ),
+            (
+                "tried again",
+                Box::new(|key| {
+                    failed(key);
+                    deliver_messages(&engine);
+                    std::thread::sleep(crate::quota_wait::RETRY_AFTER);
+                    lock(&engine).retry_restarts();
+                }),
+            ),
+        ];
+        for (way, start) in ways {
+            let task = create_task(&engine, &project, "Export orders", &opts).unwrap();
+            let key = lock(&engine).writer_key(task).unwrap();
+            std::fs::write(lock(&engine).state().task(task).unwrap().folder().join(".version"), "1.5.0").unwrap();
+            start(key);
+            let mut engine = lock(&engine);
+            assert!(engine.is_running(key), "{way}");
+            assert_eq!(engine.plugin_in(task, &kind).unwrap().version().as_deref(), Some("1.5.0"), "{way}");
+            assert!(engine.not_asked().is_empty() && !engine.has_deliveries(), "{way}: asked once");
+            engine.stop_agent(key);
+        }
+        assert_eq!(lock(&engine).agents().get(&kind).unwrap().version().as_deref(), Some("1.1.0"), "elsewhere");
+    }
+
     /// The lock is let go between the steps: tasks made at once still get branches and folders of their own, an agent
     /// started from everywhere at once runs once, and one whose start comes after Duolo began to quit doesn't run.
     #[test]
@@ -1435,7 +1733,11 @@ mod tests {
         std::fs::create_dir_all(&agent).unwrap();
         let starts = dir.path().join("starts");
         let script = dir.path().join("idle");
-        std::fs::write(&script, format!("#!/bin/sh\necho started >> '{}'\nexec cat\n", starts.display())).unwrap();
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\n[ \"$1\" = --version ] && exit\necho started >> '{}'\nexec cat\n", starts.display()),
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let manifest = format!(
             "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = {:?}\n[start]\nprompt = \"paste\"\n",

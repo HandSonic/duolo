@@ -22,7 +22,7 @@ impl Engine {
         }
         let Some(agent) = self.state.task(key.task).and_then(|t| t.agent(key.agent)) else { return false };
         let chat = agent.surface == Surface::Chat || self.chat_only(&agent.kind);
-        chat && agent.role == AgentRole::Writer && self.supports_chat(&agent.kind)
+        chat && agent.role == AgentRole::Writer && self.plugin_of(key).is_ok_and(|p| p.chat().is_some())
     }
 
     /// This kind of agent runs only in chat mode: it has no terminal interface.
@@ -35,11 +35,16 @@ impl Engine {
         self.agents.get(kind).is_ok_and(|p| p.chat().is_some())
     }
 
-    /// 新的写代码的 Agent 用什么方式运行：想要聊天但它不支持时用终端。
-    pub(crate) fn surface_for(&self, kind: &AgentKind, wanted: Surface) -> Surface {
+    /// How a new writer runs, in `task` when it is there already: in the terminal when it is wanted in chat mode and
+    /// the release that runs there has none.
+    pub(crate) fn surface_for(&self, task: Option<TaskId>, kind: &AgentKind, wanted: Surface) -> Surface {
+        let chats = match task {
+            Some(task) => self.plugin_in(task, kind).is_ok_and(|p| p.chat().is_some()),
+            None => self.supports_chat(kind),
+        };
         match wanted {
             _ if self.chat_only(kind) => Surface::Chat,
-            Surface::Chat if self.supports_chat(kind) => Surface::Chat,
+            Surface::Chat if chats => Surface::Chat,
             _ => Surface::Terminal,
         }
     }
@@ -78,7 +83,7 @@ impl Engine {
     fn check_surface(&mut self, task: TaskId, surface: Surface) -> Result<AgentKind> {
         let key = self.writer_key(task)?;
         let kind = self.state.task(task).and_then(|t| t.agent(key.agent)).map(|a| a.kind.clone()).context("agent")?;
-        if surface == Surface::Chat && !self.supports_chat(&kind) {
+        if surface == Surface::Chat && !self.plugin_in(task, &kind).is_ok_and(|p| p.chat().is_some()) {
             return Err(UserError::ChatUnsupported.into());
         }
         if surface == Surface::Terminal && self.chat_only(&kind) {
@@ -177,7 +182,8 @@ impl Engine {
         self.use_account(key);
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
         let agent = task.agent(key.agent).context("agent not found")?.clone();
-        let plugin = self.agents.get(&agent.kind)?;
+        let authenticate = self.authenticate.remove(&key);
+        let plugin = self.plugin_of(key)?;
         let mut launch = plugin.chat().ok_or(UserError::ChatUnsupported)?;
         let text = self.instructions(task.id).filter(|_| agent.role == AgentRole::Writer);
         let instructions = text.as_deref().map(|text| plugin.chat_instructions_args(text)).unwrap_or_default();
@@ -192,7 +198,7 @@ impl Engine {
         let prefs = self.launch_prefs(key);
         let env: Vec<_> = [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
             .into_iter()
-            .chain(self.cli_path_var())
+            .chain(self.cli_path_var(&launch.program))
             .chain(launch.env)
             .chain(prefs.env)
             .chain(self.account_vars(key))
@@ -240,7 +246,7 @@ impl Engine {
             prompt_delivery: None,
             permission: prefs.permission,
             changes: Some(self.changes()),
-            authenticate: self.authenticate.remove(&key),
+            authenticate,
             acp_model_list: None,
             allow_unlisted_model: default.is_some()
                 || self.accounts.used.get(&key).is_some_and(|account| !plugin.strict_models(account)),

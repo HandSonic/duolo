@@ -6,7 +6,7 @@ import { CircleCheck, Copy, ExternalLink, Sparkles, TriangleAlert } from "lucide
 
 import { errorMessage, useT } from "../i18n";
 import { api, type Check, type SetupExit, type SetupStep } from "../lib/api";
-import { agentOptions, firstSetupStep, type AgentOption } from "../lib/agents";
+import { agentIssue, agentOptions, firstSetupStep, type AgentOption } from "../lib/agents";
 import { notifySetupReady } from "../lib/setup";
 import { terminalFamily, terminalTheme } from "../lib/terminals";
 import { AgentIcon } from "./AgentIcon";
@@ -203,7 +203,9 @@ export function SetupDialog({
       return;
     }
     if (!fresh?.installed || (installing && fresh.tooOld)) {
-      const why = fresh?.tooOld ? t("newTask.tooOld", fresh.tooOld) : t("setup.notFound", { agent: agent.name });
+      // There, but too old or unable to run: restarting Duolo wouldn't help.
+      const unusable = fresh && (fresh.tooOld || fresh.broken);
+      const why = unusable ? agentIssue(t, fresh) : t("setup.notFound", { agent: agent.name });
       return setPhase({ kind: "failed", why, helpers: installing ? (exit.helpers ?? []) : undefined });
     }
     const needsSignIn = initialStep === "install" && installing && fresh.canSignIn && fresh.signedIn !== true;

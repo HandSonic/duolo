@@ -86,7 +86,10 @@ pub fn resume_due(host: &HostState) {
         match next {
             Step::Wait { until } if until != wait.until => engine.set_quota_until(wait.key, wait.seq, until),
             Step::Wait { .. } => {}
-            Step::GoOn(account) => engine.end_quota_wait(wait.key, wait.seq, account),
+            Step::GoOn(account) => {
+                drop(engine);
+                duolo_engine::ops::end_quota_wait(&host.engine, &wait, account);
+            }
         }
     }
 }

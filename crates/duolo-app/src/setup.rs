@@ -352,8 +352,8 @@ impl Run {
         if outcome.success {
             agent_path::refresh_path();
             // `curl … | sh` ends well when the download failed (the shell was given nothing to run): why, when it
-            // still isn't found.
-            if agents.get(kind).is_ok_and(|p| p.is_installed()) {
+            // still isn't found, or can't be run.
+            if agents.get(kind).is_ok_and(duolo_engine::agent_usable_now) {
                 return Ok(outcome);
             }
         }

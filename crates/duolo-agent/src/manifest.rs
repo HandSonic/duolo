@@ -95,6 +95,9 @@ pub struct Manifest {
 pub struct AccountSpec {
     /// 查有没有登录的参数：已登录时退出码为 0。没写时不查。
     pub status_args: Vec<String>,
+    /// The first version with that check. An older one isn't asked: it may take the arguments for a prompt and run it
+    /// on the user's quota (Claude Code before 2.1.41).
+    pub status_since: Option<String>,
     /// 登录的参数。在终端里运行：它会打开浏览器，有时要用户把授权码粘贴回来。
     pub login_args: Vec<String>,
     /// 用同一个账号的桌面客户端。
@@ -162,6 +165,13 @@ pub struct Install {
     /// The command inside desktop apps that carry it (full paths), used only when the user installed none of their
     /// own: found there, it needs no install. `{package:<family>}` is where that Microsoft Store app is installed.
     pub bundled: Vec<String>,
+    /// Other programs that go by the command's name: parts of the paths they live at (`/` between folders, any case).
+    /// One found there, linked to there or only starting a file there is passed over (an editor's launcher from
+    /// before the agent took the name).
+    pub namesakes: Vec<String>,
+    /// How it is asked for its version, when not by `--version` alone: one that keeps newer copies of itself says the
+    /// newest one's, not that of the one Duolo starts (Copilot without `--no-auto-update`).
+    pub version_args: Vec<String>,
     /// 太旧时一键升级的参数（例如 `update`）：它自己的升级会照原来的安装方式（npm、Homebrew、安装脚本）来，
     /// 不会再装一份。没写时只能复制安装命令手动升级。
     pub update_args: Vec<String>,
@@ -244,8 +254,11 @@ pub struct StartSpec {
     pub resume_creates_session: bool,
     /// 新开会话时指定会话编号的参数，`{session}` 换成 Duolo 生成的 UUID。写了就不用从会话记录里认编号。
     pub session_id_args: Vec<String>,
-    /// 作为审阅者启动时追加的参数，例如只读沙箱。
+    /// Added when started as a reviewer, e.g. a read-only sandbox.
     pub review_args: Vec<String>,
+    /// The first version whose terminal no longer takes `review_args` (OpenCode 2.0 dropped `--agent` from its TUI):
+    /// from it on, it isn't offered as a reviewer in the terminal. Also while the version isn't known yet.
+    pub review_until: Option<String>,
     /// Environment variables set when started as a reviewer, for agents whose read-only mode is set that way.
     pub review_env: std::collections::BTreeMap<String, String>,
     /// Options that give a writing agent Duolo's instructions, added to its system prompt rather than replacing it:
@@ -291,6 +304,9 @@ pub struct PermissionsSpec {
     /// Environment variables each level sets, for agents that take their permission mode from the environment.
     /// A level counts as available when it has arguments or variables.
     pub env: PermissionEnv,
+    /// Levels only versions from this one on have (level → version, e.g. `auto = "1.3.5"`): an older one can't be put
+    /// on it. Available when the version can't be read.
+    pub since: std::collections::HashMap<duolo_core::Permission, String>,
 }
 
 /// Environment variables per permission level (see [`PermissionsSpec::env`]).
@@ -447,10 +463,16 @@ pub(crate) fn parse_models(format: ListFormat, output: &str) -> Vec<duolo_core::
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HeadlessSpec {
+    /// Older versions can't run it, though they run in the terminal: there it is as if it weren't declared. Runs
+    /// when the version can't be read.
+    pub minimum_version: Option<String>,
     pub args: Vec<String>,
     /// Arguments of `args` only versions from this one on take (argument → version, e.g. `"--restricted" = "2.1.248"`):
     /// left out for an older version, which would refuse to run. Kept when the version can't be read.
     pub args_since: std::collections::BTreeMap<String, String>,
+    /// Arguments of `args` versions from this one on no longer take (argument → version, e.g. `"--pure" = "2.0.0"`):
+    /// left out for these, and when the version can't be read.
+    pub args_until: std::collections::BTreeMap<String, String>,
     /// Extra arguments selecting the native code review subcommand for the writer's first pass.
     pub self_review_args: Vec<String>,
     /// 放在提示词前面的参数，同 [`StartSpec::separator`]。
@@ -918,6 +940,34 @@ impl Manifest {
         manifest
     }
 
+    /// Every version that decides how it runs, with the field that says so. A new such field goes here: it is checked
+    /// by this list, and an agent with nothing on it isn't asked its version before each start.
+    pub(crate) fn versions(&self) -> Vec<(String, &str)> {
+        let mut all: Vec<(String, &str)> = Vec::new();
+        fn one<'a>(field: &str, version: Option<&'a String>) -> Option<(String, &'a str)> {
+            version.map(|v| (field.to_string(), v.as_str()))
+        }
+        all.extend(one("minimum_version", self.minimum_version.as_ref()));
+        all.extend(one("account.status_since", self.account.as_ref().and_then(|a| a.status_since.as_ref())));
+        all.extend(
+            self.permissions.since.iter().map(|(level, v)| (format!("permissions.since.{level:?}"), v.as_str())),
+        );
+        all.extend(one("start.review_until", self.start.review_until.as_ref()));
+        for (name, spec) in [("review", &self.review), ("quick", &self.quick)] {
+            let Some(spec) = spec else { continue };
+            all.extend(one(&format!("{name}.minimum_version"), spec.minimum_version.as_ref()));
+            all.extend(spec.args_since.iter().map(|(arg, v)| (format!("{name}.args_since.{arg}"), v.as_str())));
+            all.extend(spec.args_until.iter().map(|(arg, v)| (format!("{name}.args_until.{arg}"), v.as_str())));
+        }
+        if let Some(hooks) = &self.hooks {
+            all.extend(one("hooks.private_server.since", hooks.private_server.as_ref().map(|s| &s.since)));
+            all.extend(hooks.events.iter().map(|(event, v)| (format!("hooks.events.{event}"), v.as_str())));
+        }
+        all.extend(one("models.until", self.models.as_ref().and_then(|m| m.until.as_ref())));
+        all.extend(one("chat.minimum_version", self.chat.as_ref().and_then(|c| c.minimum_version.as_ref())));
+        all
+    }
+
     fn validate(&self) -> Result<()> {
         let id_ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
         ensure!(!self.id.is_empty() && self.id.chars().all(id_ok), "invalid id {:?}: use a-z, 0-9, - and _", self.id);
@@ -997,8 +1047,8 @@ impl Manifest {
                 "features.disable must contain {{feature}}"
             );
         }
-        if let Some(minimum) = &self.minimum_version {
-            ensure!(duolo_core::text::parse_version(minimum).is_some(), "minimum_version must look like 1.2.3");
+        for (field, version) in self.versions() {
+            ensure!(duolo_core::text::parse_version(version).is_some(), "{field} must be a version like 1.2.3");
         }
         if let Some(since) = &self.install.update_since {
             ensure!(duolo_core::text::parse_version(since).is_some(), "install.update_since must look like 1.2.3");
@@ -1006,23 +1056,16 @@ impl Manifest {
         if let Some(npm) = &self.install.npm {
             ensure!(!npm.trim().is_empty() && !npm.contains(char::is_whitespace), "install.npm must be a package name");
         }
+        ensure!(self.install.namesakes.iter().all(|p| p.len() > 1), "install.namesakes must be parts of paths");
         for spec in [&self.review, &self.quick].into_iter().flatten() {
-            for (arg, since) in &spec.args_since {
-                ensure!(spec.args.contains(arg), "args_since names {arg:?}, which is not in args");
-                ensure!(
-                    duolo_core::text::parse_version(since).is_some(),
-                    "args_since.{arg} must be a version like 1.2.3"
-                );
+            for (field, versions) in [("args_since", &spec.args_since), ("args_until", &spec.args_until)] {
+                for arg in versions.keys() {
+                    ensure!(spec.args.contains(arg), "{field} names {arg:?}, which is not in args");
+                }
             }
         }
         if let Some(hooks) = &self.hooks {
             ensure!(crate::hooks::format(&hooks.format).is_some(), "unknown hooks format {:?}", hooks.format);
-            if let Some(server) = &hooks.private_server {
-                ensure!(
-                    duolo_core::text::parse_version(&server.since).is_some(),
-                    "hooks.private_server.since must look like 1.2.3"
-                );
-            }
             match &hooks.file {
                 Some(file) => {
                     ensure!(hooks.args.is_empty(), "hooks takes args or file, not both");
@@ -1047,12 +1090,6 @@ impl Manifest {
             }
             for event in hooks.matchers.keys() {
                 ensure!(hooks.events.contains_key(event), "hooks.matchers.{event} is not in hooks.events");
-            }
-            for (event, since) in &hooks.events {
-                ensure!(
-                    duolo_core::text::parse_version(since).is_some(),
-                    "hooks.events.{event} must be a version like 1.2.3"
-                );
             }
         }
         if let Some(ask) = &self.ask {
@@ -1092,9 +1129,6 @@ impl Manifest {
                 );
             }
             ensure!(models.args.iter().any(|a| a.contains(MODEL)), "models.args must contain {MODEL}");
-            if let Some(until) = &models.until {
-                ensure!(duolo_core::text::parse_version(until).is_some(), "models.until must look like 1.2.3");
-            }
             ensure!(
                 models.effort_args.is_empty() || models.effort_args.iter().any(|a| a.contains(EFFORT)),
                 "models.effort_args must contain {EFFORT}"
@@ -1106,12 +1140,6 @@ impl Manifest {
             );
         }
         if let Some(chat) = &self.chat {
-            if let Some(minimum) = &chat.minimum_version {
-                ensure!(
-                    duolo_core::text::parse_version(minimum).is_some(),
-                    "chat.minimum_version must look like 1.2.3"
-                );
-            }
             ensure!(CHAT_PROTOCOLS.contains(&chat.protocol.as_str()), "unknown chat protocol {:?}", chat.protocol);
         }
         if let Some(color) = &self.icon_color {
@@ -1150,6 +1178,41 @@ mod tests {
     use super::*;
 
     const MINIMAL: &str = "schema = 1\nid = \"aider\"\nname = \"Aider\"\ncommand = \"aider\"\n";
+
+    /// A version declared anywhere in a shipped agent is on the list that decides whether it is asked before a start.
+    #[test]
+    fn every_declared_version_is_listed() {
+        fn versions(value: &toml::Value, at: &str, found: &mut Vec<(String, String)>) {
+            match value {
+                toml::Value::String(text) if text.split('.').count() == 3 && parse(text) => {
+                    found.push((at.to_string(), text.clone()));
+                }
+                toml::Value::Table(table) => {
+                    table.iter().for_each(|(key, value)| versions(value, &format!("{at}/{key}"), found));
+                }
+                _ => {}
+            }
+        }
+        fn parse(text: &str) -> bool {
+            text.split('.').all(|part| part.parse::<u32>().is_ok())
+        }
+        let mut seen = 0;
+        for entry in std::fs::read_dir("agents").unwrap() {
+            let file = entry.unwrap().path().join("agent.toml");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let manifest = Manifest::parse(&text).unwrap();
+            let listed: Vec<&str> = manifest.versions().into_iter().map(|(_, version)| version).collect();
+            let mut found = Vec::new();
+            versions(&toml::Value::Table(text.parse().unwrap()), "", &mut found);
+            // About updating it, not running it.
+            found.retain(|(at, _)| at != "/install/update_since");
+            seen += found.len();
+            for (at, version) in found {
+                assert!(listed.contains(&version.as_str()), "{}: {at} = {version}", file.display());
+            }
+        }
+        assert!(seen > 20, "{seen}");
+    }
 
     #[test]
     fn windows_install_uses_native_or_portable_commands_only() {

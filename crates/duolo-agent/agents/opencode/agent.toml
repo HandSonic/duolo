@@ -27,8 +27,10 @@ prompt_flag = "--prompt="
 # 不写 resume_args：它的 --continue 接的是同一个仓库里最近的会话，会接到别的任务（另一个 worktree）的会话上。
 # 会话编号用它自己的命令列出来（见下面的 [session_list]），按编号恢复。
 resume_session_args = ["--session", "{session}"]
-# 在终端里审阅时用它自带的只读 agent。
+# Reviewing in the terminal: its own read-only agent. OpenCode 2.0 dropped --agent from its TUI (only `opencode run`
+# keeps it) and exits on it, so from 2.0 it reviews in the background only.
 review_args = ["--agent", "plan"]
+review_until = "2.0.0"
 # 不在启动时自己升级。
 env = { OPENCODE_DISABLE_AUTOUPDATE = "true" }
 
@@ -36,24 +38,38 @@ env = { OPENCODE_DISABLE_AUTOUPDATE = "true" }
 # 只有"都不问"：没明确拒绝的都允许。其余按 opencode.json 里的 permission。
 full = ["--auto"]
 
-# 后台审阅：临时定义一个 agent，先关掉全部工具（`"*": false`，用户配置的 MCP 工具也一起关掉），只打开读文件、搜索的；
-# 写文件、运行命令、联网、碰项目外的目录一律拒绝：没人回答的询问会让它一直等着。--pure 不加载外部插件。
+# Background review: defines an agent for this run, with every tool off (`"*": false`, the user's MCP tools too) but the
+# ones that read and search. Writing, running commands, the network and folders outside the project are denied, not
+# asked for: a question nobody answers would keep it waiting forever.
+# Outside plugins aren't started: with --pure on 1.x (1.19.6 still imports the files in the reviewed code's
+# .opencode/plugins, which runs their top level). 2.0 has no such option and refuses to run with it; there `plugins`
+# turns off the user's (imported still), and OPENCODE_CONFIG_PROJECT_DISABLE skips the settings and plugins in the
+# reviewed code altogether. 1.x ignores both.
+# On 2.x the shared background service doesn't get these variables and says the agent isn't found: --standalone runs a
+# server of its own. (All checked on 1.19.6, 2.0.0, 2.1.0, 2.3.1 and 2.6.7.)
 [review]
-args = ["run", "--pure", "--agent", "duolo-review"]
+args = ["run", "--pure", "--standalone", "--agent", "duolo-review"]
+args_since = { "--standalone" = "2.0.0" }
+args_until = { "--pure" = "2.0.0" }
 separator = "--"
 
 [review.env]
 OPENCODE_DISABLE_AUTOUPDATE = "true"
-OPENCODE_CONFIG_CONTENT = '{"agent":{"duolo-review":{"mode":"primary","description":"Duolo read-only review","tools":{"*":false,"read":true,"grep":true,"glob":true,"list":true},"permission":{"edit":"deny","bash":"deny","webfetch":"deny","external_directory":"deny","doom_loop":"deny"}}}}'
+OPENCODE_CONFIG_PROJECT_DISABLE = "1"
+OPENCODE_CONFIG_CONTENT = '{"plugins":["-*","opencode.*"],"agent":{"duolo-review":{"mode":"primary","description":"Duolo read-only review","tools":{"*":false,"read":true,"grep":true,"glob":true,"list":true},"permission":{"edit":"deny","bash":"deny","webfetch":"deny","external_directory":"deny","doom_loop":"deny"}}}}'
 
-# 起分支名、整理口述：只要它回一句话。只留读文件一个工具：一个工具都不给的 agent 它会一直卡着不回答（1.19.6）。
+# Naming branches, tidying dictation: a one-line answer, started the same way. It keeps one tool, reading files: an agent
+# with no tools at all hangs without answering (1.19.6).
 [quick]
-args = ["run", "--pure", "--agent", "duolo-quick"]
+args = ["run", "--pure", "--standalone", "--agent", "duolo-quick"]
+args_since = { "--standalone" = "2.0.0" }
+args_until = { "--pure" = "2.0.0" }
 separator = "--"
 
 [quick.env]
 OPENCODE_DISABLE_AUTOUPDATE = "true"
-OPENCODE_CONFIG_CONTENT = '{"agent":{"duolo-quick":{"mode":"primary","description":"Duolo short answers","tools":{"*":false,"read":true},"permission":{"edit":"deny","bash":"deny","webfetch":"deny","external_directory":"deny"}}}}'
+OPENCODE_CONFIG_PROJECT_DISABLE = "1"
+OPENCODE_CONFIG_CONTENT = '{"plugins":["-*","opencode.*"],"agent":{"duolo-quick":{"mode":"primary","description":"Duolo short answers","tools":{"*":false,"read":true},"permission":{"edit":"deny","bash":"deny","webfetch":"deny","external_directory":"deny"}}}}'
 
 [screen]
 # 它不报告状态（OSC 7501），只能认画面。确认框的选项没有编号（Allow once / Allow always / Reject），

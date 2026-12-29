@@ -874,6 +874,9 @@ pub(crate) fn builtins() -> &'static duolo_plugin_host::Builtins {
 
 /// CLI and TUI processes resolve native contributions from the same registry as the desktop host.
 fn engine_with_plugins(paths: Paths) -> Result<Engine> {
+    // Agents are looked for where the desktop app does, whatever the command: one would find an agent that another
+    // can't start otherwise.
+    duolo_host::agent_path::refresh_quick();
     let mut engine = Engine::open(paths.clone())?;
     host_actions::register(&mut engine);
     host_actions::register_cli_tools(&mut engine, &paths);
@@ -911,7 +914,7 @@ fn host_state(paths: Paths) -> Result<std::sync::Arc<duolo_host::HostState>> {
     let agents = engine.available_agents();
     std::thread::scope(|scope| {
         for plugin in agents.iter() {
-            scope.spawn(move || plugin.probe_hook_version());
+            scope.spawn(move || plugin.learn_version());
         }
     });
     for notice in engine.take_notices() {
@@ -1136,6 +1139,7 @@ fn run(cli: Cli) -> Result<()> {
             let id = TaskId(task);
             // 只改状态：Agent 在桌面应用里跑的话，由它停掉原来的、在打开任务时启动新的。
             if let Some(kind) = writer.map(AgentKind) {
+                engine.learn_release(id, &kind);
                 engine.switch_writer(id, kind.clone())?;
                 println!("{}", tf("cli.writerSwitched", &[("id", &id), ("agent", &engine.agents().name(&kind))]));
             }
@@ -1163,7 +1167,9 @@ fn run(cli: Cli) -> Result<()> {
                 println!("  {}", tf("cli.taskBranch", &[("branch", &task.branch)]));
                 println!("  {}", t("cli.taskHint"));
             } else {
-                // 只改状态：Agent 在桌面应用里跑的话，由它停掉原来的、在打开任务时启动新的。
+                // Only changes the state: with the agents in the desktop app, it stops the old one, and starts the new
+                // one when the task is opened.
+                engine.learn_release(id, &kind);
                 engine.switch_writer_with(id, kind, &request)?;
                 println!("{}", tf("cli.writerSwitched", &[("id", &id), ("agent", &name)]));
                 duolo_engine::kept::end_replaced(&Mutex::new(engine));

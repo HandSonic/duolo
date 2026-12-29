@@ -294,6 +294,25 @@ describe("SetupDialog", () => {
     }
   });
 
+  // The installer ended well, but the copy found first still has no Node to run with: restarting Duolo wouldn't help.
+  it("says the command can't be run when it is there but broken", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const start = vi.spyOn(api, "setupStart").mockResolvedValue({ run: 8, account: null });
+    vi.spyOn(api, "setupStop").mockResolvedValue();
+    vi.spyOn(api, "setupResize").mockResolvedValue();
+    vi.spyOn(api, "setupAiPrompt").mockResolvedValue("help");
+    const env = [{ ...agent("reviewer-a", "Reviewer A", false), broken: true }];
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(<SetupDialog agent={agentOptions(env)[0]} step="install" checkEnv={async () => env} onClose={() => {}} />));
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await act(() => emit("setup-exit", { run: 8, success: true }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("reviewer-a is installed but can't be run"));
+    expect(document.body.textContent).not.toContain("Restart Duolo");
+    act(() => root!.unmount());
+    root = null;
+    await settle();
+  });
+
   // The old version still runs: an update that failed, and a helper that failed too, didn't make it ready.
   it("doesn't call a failed update done while the old version is there", async () => {
     mockIPC(() => undefined, { shouldMockEvents: true });

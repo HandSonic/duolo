@@ -3020,6 +3020,8 @@ impl Engine {
         self.live.diff.remove(&task);
         self.launch_env.retain(|k, _| k.task != task);
         self.forget_quota_waits(task);
+        self.releases.retain(|(t, _), _| *t != task);
+        self.reviewed_from.retain(|k, _| k.task != task);
     }
 }
 
@@ -4163,6 +4165,259 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         engine.state().task(task).unwrap().review.clone().unwrap()
+    }
+
+    /// The agent `old` at a script of its own: `says` prints its version, `rest` is what it does otherwise.
+    #[cfg(unix)]
+    fn versioned_agent(home: &std::path::Path, says: &str, rest: &str, manifest: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let plugin = home.join("agents/old");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let program = plugin.join("old-agent");
+        let script = format!("#!/bin/sh\nif [ \"$1\" = --version ]; then {says}; exit; fi\n{rest}\n");
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let screen = "[screen]\napproval = []\nbusy = []\nchoosing = []\n";
+        let head = format!("schema = 1\nid = \"old\"\nname = \"Old\"\ncommand = {:?}\n", program.display().to_string());
+        std::fs::write(plugin.join("agent.toml"), format!("{head}{manifest}{screen}")).unwrap();
+        program
+    }
+
+    /// Nothing asked for its version before, as in `duolo review`: the review asks, in its copy, where the project may
+    /// ask for another release than the computer's.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_asks_which_release_runs_it_where_it_runs() {
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let home = dir.path().join("home");
+        let rest = "if [ \"$1\" = --settings ]; then echo '[PASS] by command'; exit; fi\n\
+                    end=$(printf %s \"$1\" | grep -o '\\[END OF REVIEW [0-9a-f]*\\]') || exit 5\n\
+                    printf '[PASS] in a terminal\\n%s\\n' \"$end\" > DUOLO_CONCLUSION.md; cat";
+        let manifest =
+            "[start]\nprompt = \"argument\"\n[review]\nargs = [\"--settings\"]\nminimum_version = \"1.4.10\"\n";
+        versioned_agent(&home, "cat .version 2>/dev/null || echo 1.5.0", rest, manifest);
+        let mut engine = Engine::open(Paths::at(&home)).unwrap();
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        engine.set_reviewer(task, duolo_core::AgentKind("old".into())).unwrap();
+        let review = reviewed(&mut engine, task);
+        assert!(review.ok && review.output.contains("by command"), "{}", review.output);
+        let worktree = engine.state().task(task).unwrap().worktree.clone();
+        std::fs::write(worktree.join(".version"), "1.1.0").unwrap();
+        let review = reviewed(&mut engine, task);
+        assert!(review.ok && review.output.contains("in a terminal"), "{}", review.output);
+        engine.shutdown();
+    }
+
+    /// The project's release counts, not the one known for the whole computer: the read-only command of a newer one is
+    /// used, what an older one does instead is said while it runs, and one too old for Duolo doesn't review.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_goes_by_the_release_of_the_project() {
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let home = dir.path().join("home");
+        let rest = "if [ \"$1\" = --settings ]; then echo '[PASS] by command'; exit; fi\n\
+                    end=$(printf %s \"$1\" | grep -o '\\[END OF REVIEW [0-9a-f]*\\]') || exit 5\n\
+                    while [ ! -e \"${0%/*}/go\" ]; do sleep 0.05; done\n\
+                    printf '[PASS] in a terminal\\n%s\\n' \"$end\" > DUOLO_CONCLUSION.md; cat";
+        let manifest = "minimum_version = \"1.1.0\"\n[start]\nprompt = \"argument\"\n\
+                        [review]\nargs = [\"--settings\"]\nminimum_version = \"1.4.10\"\n";
+        let program = versioned_agent(&home, "cat .version 2>/dev/null || echo 1.1.0", rest, manifest);
+        let mut engine = Engine::open(Paths::at(&home)).unwrap();
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let kind = duolo_core::AgentKind("old".into());
+        engine.set_reviewer(task, kind.clone()).unwrap();
+        engine.agents().get(&kind).unwrap().learn_version();
+        assert_eq!(engine.agents().get(&kind).unwrap().version().as_deref(), Some("1.1.0"));
+        let worktree = engine.state().task(task).unwrap().worktree.clone();
+        let project_asks_for = |version: &str| std::fs::write(worktree.join(".version"), version).unwrap();
+
+        project_asks_for("1.5.0");
+        let review = reviewed(&mut engine, task);
+        assert!(review.ok && review.output.contains("by command"), "{}", review.output);
+
+        project_asks_for("1.2.0");
+        engine.start_review(task).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while engine.review_only_reads(task).is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(engine.review_only_reads(task), Some(false));
+        std::fs::write(program.with_file_name("go"), "").unwrap();
+        while engine.poll_reviews().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let review = engine.state().task(task).unwrap().review.clone().unwrap();
+        assert!(review.ok && review.output.contains("in a terminal"), "{}", review.output);
+
+        project_asks_for("1.0.0");
+        let review = reviewed(&mut engine, task);
+        assert!(!review.ok && review.output.contains("1.0.0") && review.output.contains("1.1.0"), "{}", review.output);
+        engine.shutdown();
+    }
+
+    /// A review command of the user's own for one agent isn't the agent: it isn't asked its version, which would start
+    /// it once more, nor held to the agent's.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_command_of_the_users_own_is_only_run_to_review() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let home = dir.path().join("home");
+        versioned_agent(&home, "echo 1.5.0", "cat", "minimum_version = \"1.1.0\"\n");
+        let (own, runs) = (dir.path().join("my-review"), dir.path().join("runs"));
+        let script = format!("#!/bin/sh\necho run >> '{}'\necho '[PASS] my-review 0.3.0'\n", runs.display());
+        std::fs::write(&own, script).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = format!("[agents.old]\nreview_command = [{:?}]\n", own.display().to_string());
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let mut engine = Engine::open(Paths::at(&home)).unwrap();
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let kind = duolo_core::AgentKind("old".into());
+        engine.set_reviewer(task, kind.clone()).unwrap();
+        assert_eq!(engine.review_programs(task, None), [own.display().to_string()]);
+        let review = reviewed(&mut engine, task);
+        assert!(review.ok && review.output.contains("my-review 0.3.0"), "{}", review.output);
+        assert_eq!(std::fs::read_to_string(&runs).unwrap(), "run\n");
+        engine.shutdown();
+    }
+
+    /// A terminal reviewer is started, and opened again, by the release its task's folder asks for: also when the one
+    /// elsewhere is another, or when it couldn't say its version the first time.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_reviewer_goes_by_the_release_in_its_task() {
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let home = dir.path().join("home");
+        let manifest = "[start]\nreview_args = [\"--plan\"]\nreview_until = \"2.0.0\"\n";
+        let says = "[ -e .broken ] && exit 1; cat .version 2>/dev/null || echo 2.6.7";
+        versioned_agent(&home, says, "cat", manifest);
+        let engine = Mutex::new(Engine::open(Paths::at(&home)).unwrap());
+        let lock = || engine.lock().unwrap();
+        let task = lock().create_task(&project, "Export orders").unwrap();
+        let kind = duolo_core::AgentKind("old".into());
+        lock().set_reviewer(task, kind.clone()).unwrap();
+        let folder = lock().state().task(task).unwrap().folder().to_path_buf();
+        std::fs::write(folder.join(".version"), "1.19.6").unwrap();
+
+        std::fs::write(folder.join(".broken"), "").unwrap();
+        let refused = crate::ops::start_reviewer(&engine, task).unwrap_err();
+        assert_eq!(refused.downcast_ref::<UserError>(), Some(&UserError::ReviewNotConfigured));
+        std::fs::remove_file(folder.join(".broken")).unwrap();
+        let reviewer = crate::ops::start_reviewer(&engine, task).unwrap();
+        assert!(lock().is_running(reviewer));
+        assert_eq!(lock().agents().get(&kind).unwrap().version().as_deref(), Some("2.6.7"), "elsewhere");
+
+        // The project moves on; the launcher is the same file.
+        lock().stop_agent(reviewer);
+        std::fs::write(folder.join(".version"), "2.6.7").unwrap();
+        let refused = crate::ops::start_agent(&engine, reviewer).unwrap_err();
+        assert_eq!(refused.downcast_ref::<UserError>(), Some(&UserError::ReviewNotConfigured));
+        lock().shutdown();
+    }
+
+    /// A small job asked for before any environment check: an agent too old for its command makes way for the next.
+    #[cfg(unix)]
+    #[test]
+    fn a_small_job_goes_to_an_agent_new_enough_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        versioned_agent(&home, "echo 1.1.0", "exit 2", "[quick]\nargs = [\"--new\"]\nminimum_version = \"1.4.10\"\n");
+        let next = home.join("agents/others");
+        std::fs::create_dir_all(&next).unwrap();
+        let manifest = "schema = 1\nid = \"others\"\nname = \"Others\"\ncommand = \"cat\"\n[quick]\nargs = [\"-\"]\n";
+        std::fs::write(next.join("agent.toml"), manifest).unwrap();
+        // Whatever this computer has installed.
+        let (builtin, _) = duolo_agent::Registry::load(&Default::default(), dir.path());
+        let missing = |p: &duolo_agent::Plugin| format!("[agents.{}]\ncommand = \"duolo-no-such-command\"\n", p.id());
+        std::fs::write(home.join("config.toml"), builtin.iter().map(missing).collect::<String>()).unwrap();
+        let engine = Mutex::new(Engine::open(Paths::at(&home)).unwrap());
+        assert_eq!(crate::ops::quick_agent(&engine).unwrap().argv, ["cat", "-"]);
+        versioned_agent(&home, "echo 1.5.0", "exit 2", "[quick]\nargs = [\"--new\"]\nminimum_version = \"1.4.10\"\n");
+        assert_eq!(crate::ops::quick_agent(&engine).unwrap().argv[1], "--new");
+    }
+
+    /// The lock is let go while a reviewer is asked its version: another one picked meanwhile stays picked.
+    #[cfg(unix)]
+    #[test]
+    fn a_reviewer_picked_while_another_starts_is_kept() {
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let home = dir.path().join("home");
+        let says = "touch \"${0%/*}/asked\"; while [ ! -e \"${0%/*}/go\" ]; do sleep 0.05; done; echo 1.19.6";
+        let program = versioned_agent(&home, says, "cat", "[start]\nreview_args = [\"--plan\"]\n");
+        let other = home.join("agents/other");
+        std::fs::create_dir_all(&other).unwrap();
+        let manifest = "schema = 1\nid = \"other\"\nname = \"Other\"\ncommand = \"cat\"\n\
+                        [start]\nprompt = \"paste\"\nreview_env = { READ_ONLY = \"1\" }\n";
+        std::fs::write(other.join("agent.toml"), manifest).unwrap();
+        let engine = Mutex::new(Engine::open(Paths::at(&home)).unwrap());
+        let lock = || engine.lock().unwrap();
+        let task = lock().create_task(&project, "Export orders").unwrap();
+        lock().set_reviewer(task, duolo_core::AgentKind("old".into())).unwrap();
+        let picked = duolo_core::AgentKind("other".into());
+        let started = std::thread::scope(|scope| {
+            let starting = scope.spawn(|| crate::ops::start_reviewer(&engine, task).unwrap());
+            while !program.with_file_name("asked").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            lock().set_reviewer(task, picked.clone()).unwrap();
+            std::fs::write(program.with_file_name("go"), "").unwrap();
+            starting.join().unwrap()
+        });
+        assert_eq!(lock().reviewer_of(task).unwrap(), picked);
+        let kinds: Vec<_> = lock().state().task(task).unwrap().agents.iter().map(|a| (a.id, a.kind.clone())).collect();
+        assert!(kinds.contains(&(started.agent, picked)) && kinds.len() == 2, "{kinds:?}");
+        lock().shutdown();
+    }
+
+    /// A reviewer already in the task is opened again after an update that dropped what keeps it read-only: refused, as
+    /// adding it would be, rather than started with an option it exits on.
+    #[cfg(unix)]
+    #[test]
+    fn a_reviewer_updated_since_is_not_opened_again() {
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let home = dir.path().join("home");
+        let manifest = "[start]\nreview_args = [\"--plan\"]\nreview_until = \"2.0.0\"\n";
+        versioned_agent(&home, "echo 1.19.6", "cat", manifest);
+        let engine = Mutex::new(Engine::open(Paths::at(&home)).unwrap());
+        let lock = || engine.lock().unwrap();
+        let task = lock().create_task(&project, "Export orders").unwrap();
+        lock().set_reviewer(task, duolo_core::AgentKind("old".into())).unwrap();
+        let reviewer = crate::ops::start_reviewer(&engine, task).unwrap();
+        lock().stop_agent(reviewer);
+        crate::ops::start_agent(&engine, reviewer).unwrap();
+        lock().stop_agent(reviewer);
+        versioned_agent(&home, "echo opencode 2.6.7", "exit 2", manifest);
+        let refused = crate::ops::start_agent(&engine, reviewer).unwrap_err();
+        assert_eq!(refused.downcast_ref::<UserError>(), Some(&UserError::ReviewNotConfigured));
+        lock().shutdown();
+    }
+
+    /// Handed a running task before anything asked its version: asked first, as its version decides what it is started
+    /// with.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_taking_over_is_asked_its_version_first() {
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let home = dir.path().join("home");
+        versioned_agent(&home, "echo 1.0.0", "cat", "[permissions]\n[permissions.since]\nauto = \"2.0.0\"\n");
+        let engine = Mutex::new(Engine::open(Paths::at(&home)).unwrap());
+        let lock = || engine.lock().unwrap();
+        let task = lock().create_task(&project, "Export orders").unwrap();
+        let writer = lock().writer_key(task).unwrap();
+        crate::ops::start_agent(&engine, writer).unwrap();
+        let kind = duolo_core::AgentKind("old".into());
+        let version = || lock().agents().get(&kind).unwrap().version();
+        assert_eq!(version(), None);
+        let next = crate::ops::switch_writer(&engine, task, kind.clone(), "").unwrap();
+        assert!(lock().is_running(next) && version().as_deref() == Some("1.0.0"));
+        lock().shutdown();
     }
 
     /// An agent without a review command or a chat mode reviews in a terminal of its own, in the copy, and leaves its
@@ -6724,6 +6979,41 @@ pub(crate) mod tests {
         let next = engine.writer_key(other).unwrap();
         engine.start_agent(next).unwrap();
         wait_screen(&mut engine, next, "args:-- Next");
+        engine.shutdown();
+    }
+
+    /// Installed with a Node nvm doesn't use now: a task starts it with that Node, as the environment check does.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_of_another_node_starts_with_that_node() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, _) = engine("cat");
+        drop(engine);
+        let bin = dir.path().join("v20/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let node = "#!/bin/sh\necho \"its own node\"; cat";
+        for (name, text) in [("duolo-test-agent20", "#!/usr/bin/env duolo-test-node20\n"), ("duolo-test-node20", node)]
+        {
+            std::fs::write(bin.join(name), text).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        duolo_core::process::add_lookup_dirs([bin.clone()]);
+        let home = dir.path().join("home");
+        std::fs::write(home.join("config.toml"), "[agents.claude]\ncommand = \"duolo-test-agent20\"\n").unwrap();
+        let mut engine = Engine::open(Paths::at(&home)).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        engine.set_cli_dir(dir.path().join("bin"));
+        // Chat gets the same variable.
+        let dirs = |program: &str| -> Vec<_> {
+            std::env::split_paths(&engine.cli_path_var(program).unwrap().1).take(2).collect()
+        };
+        assert_eq!(dirs("duolo-test-agent20"), [dir.path().join("bin"), bin.clone()]);
+        assert!(!dirs("sh").contains(&bin));
+        let project = engine.state().projects[0].id.clone();
+        let task = engine.create_task(&project, "").unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        wait_screen(&mut engine, key, "its own node");
         engine.shutdown();
     }
 

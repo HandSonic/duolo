@@ -659,7 +659,7 @@ host_commands! {
 
     fn start_reviewer(host, task: u64) -> u32 {
         launches();
-        Ok(host.engine().start_reviewer(TaskId(task))?.agent)
+        Ok(ops::start_reviewer(&host.engine, TaskId(task))?.agent)
     }
 
     /// Switches the writing agent: the current one stops and `kind` continues in the same worktree, with `request`
@@ -679,7 +679,7 @@ host_commands! {
     /// After an account switch started a new session, goes back to the earlier one. Returns the agent resumed.
     fn resume_earlier_session(host, task: u64) -> u32 {
         launches();
-        Ok(host.engine().resume_earlier_session(TaskId(task))?.agent)
+        Ok(ops::resume_earlier_session(&host.engine, TaskId(task))?.agent)
     }
 
     /// The task's agent waiting for usage to come back, or that failed to start after switching accounts, goes on
@@ -894,7 +894,7 @@ host_commands! {
 
     fn start_self_review(host, task: u64, agent: u32) -> () {
         launches();
-        host.engine().start_self_review(key(task, agent))
+        ops::start_self_review(&host.engine, key(task, agent))
     }
 
     fn cancel_review(host, task: u64) -> () {

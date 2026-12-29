@@ -195,6 +195,8 @@ export interface Task {
   checkouts?: Checkout[];
   /** 正在后台审阅时的开始时间（Unix 秒）。 */
   reviewingSince: number | null;
+  /** Whether the running review only reads; null before that is known, missing from older hosts. */
+  reviewingReadOnly?: boolean | null;
   /** The base branch the running review compares with; the task's base may have changed since it started. */
   reviewingBase: string | null;
   /** What the running review's reviewer did lately (what it said, the files it read), oldest first. */
@@ -728,6 +730,8 @@ export interface Check {
   appOpens?: boolean;
   /** Not installed, but this other command of the same product is (`dsh` without `dsh-tui`); missing from older hosts. */
   part?: string;
+  /** Its command is there but can't be run (a script whose Node is gone). */
+  broken?: boolean;
   /** The file the user said it is, while that one is in use; missing from older hosts. */
   location?: string;
   /** 有没有登录；不知道时为 null。 */

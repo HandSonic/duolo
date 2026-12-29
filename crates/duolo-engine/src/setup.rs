@@ -162,6 +162,7 @@ pub fn signed_in(agents: &Registry, kind: &AgentKind) -> Option<bool> {
     if plugin.uses_own_provider(&duolo_agent::Account::default_account()) {
         return Some(true);
     }
+    plugin.probe_status_version();
     let status = plugin.account_status()?;
     crate::env::signed_in(duolo_core::process::OneShot { env_remove: agents.env_remove(), ..status })
 }

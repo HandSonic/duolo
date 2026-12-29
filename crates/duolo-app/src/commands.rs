@@ -1193,7 +1193,7 @@ pub fn bot_agent(state: State<'_, AppState>) -> String {
 
 #[tauri::command]
 pub fn set_bot_agent(state: State<'_, AppState>, kind: String) -> Res<()> {
-    Ok(state.engine().set_bot_agent(duolo_core::AgentKind(kind))?)
+    Ok(duolo_engine::ops::set_bot_agent(&state.engine, duolo_core::AgentKind(kind))?)
 }
 
 #[tauri::command]
@@ -1765,9 +1765,8 @@ pub async fn refuses_frames(url: String) -> Res<bool> {
 #[tauri::command]
 pub async fn open_agent_app(app: AppHandle, agent: String) -> Res<()> {
     blocking(app, move |state| {
-        let engine = state.engine();
-        let agents = engine.agents();
-        let plugin = agents.get(&AgentKind(agent))?;
+        // The engine is let go at once: starting the app can take a while.
+        let plugin = state.engine().agents().get(&AgentKind(agent))?.clone();
         // Gone since it was found (uninstalled): named by the agent, as it has no path any more.
         let path = plugin.installed_app_path().ok_or(UserError::CannotOpenFile { path: plugin.name().to_string() })?;
         if crate::platform::open_app(&path) {

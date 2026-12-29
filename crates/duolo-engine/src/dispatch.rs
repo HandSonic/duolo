@@ -252,8 +252,14 @@ impl Engine {
 
     /// How Duolo Bot runs on `kind`: where its instructions get through best ([`Plugin::bot_surface`]).
     fn bot_surface(&self, kind: &AgentKind) -> Surface {
-        let plugin = self.agents.get(kind).ok();
-        plugin.map_or_else(|| self.surface_for(kind, Surface::Chat), |p| self.surface_for(kind, p.bot_surface().0))
+        let plugin = match self.state().bot {
+            Some(bot) => self.plugin_in(bot, kind).ok(),
+            None => self.agents.get(kind).ok(),
+        };
+        plugin.map_or_else(
+            || self.surface_for(self.state().bot, kind, Surface::Chat),
+            |p| self.surface_for(self.state().bot, kind, p.bot_surface().0),
+        )
     }
 
     /// Runs Duolo Bot on `kind` from now on (Settings → Duolo Bot). A bot already there starts a new conversation
@@ -647,14 +653,21 @@ impl Engine {
         })
     }
 
-    /// 给 bot 发一句话（方案批准了、取消了）。bot 不在或者发不出去就算了：它下次 `duolo status` 也看得到。
+    /// Tells the bot something (a plan approved or discarded). No bot, or it can't be told: never mind, `duolo status`
+    /// shows it too. One that doesn't run gets it with the messages left for it, which start it.
     fn tell_bot(&mut self, text: &str) {
         if !self.dispatch_enabled() {
             return;
         }
         if let Some(bot) = self.state().bot.filter(|id| self.state().task(*id).is_some()) {
-            self.told_bot(bot, text);
-            if let Err(err) = self.send_message(bot, text) {
+            let told = match self.writer_key(bot).is_ok_and(|key| self.is_running(key)) {
+                true => {
+                    self.told_bot(bot, text);
+                    self.send_message(bot, text)
+                }
+                false => self.post_message(bot, text, false),
+            };
+            if let Err(err) = told {
                 eprintln!("dispatch: cannot tell the bot: {err:#}");
             }
         }
@@ -691,24 +704,27 @@ impl Engine {
         })
     }
 
-    /// 桌面应用调用：把记在任务上的话发给写代码的 Agent（没在运行的接着上次的会话启动）。返回发了的任务。
+    /// The writers that messages left on their tasks can go to now ([`Engine::deliver_inbox`]).
+    pub(crate) fn messaged(&self) -> Vec<AgentKey> {
+        let waiting = |task: &&duolo_core::Task| !task.inbox.is_empty();
+        if !self.state().tasks.iter().any(|task| waiting(&task)) {
+            return Vec::new();
+        }
+        let paused = self.state().bot.filter(|_| !self.dispatch_enabled());
+        let running = |key: &AgentKey| self.sessions.contains_key(key) || self.chats.contains_key(key);
+        let writers = self.state().tasks.iter().filter(waiting).filter(|task| paused != Some(task.id));
+        writers
+            .filter_map(|task| task.agent_with_role(AgentRole::Writer).map(|agent| (task.key(agent.id), &agent.kind)))
+            .filter(|(key, kind)| self.available_agent(kind).is_ok() || running(key))
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    /// Gives the messages left on tasks to their writers, starting those that don't run, on their last session.
+    /// Returns the tasks that got theirs. With an engine others wait for: `ops::deliver_messages`.
     pub fn deliver_inbox(&mut self) -> Vec<TaskId> {
         self.deliver_answers();
-        let paused = self.state().bot.filter(|_| !self.dispatch_enabled());
-        let waiting: Vec<_> = self
-            .state()
-            .tasks
-            .iter()
-            .filter(|task| !task.inbox.is_empty() && paused != Some(task.id))
-            .filter_map(|task| {
-                task.agent_with_role(AgentRole::Writer).map(|agent| (task.key(agent.id), agent.kind.clone()))
-            })
-            .collect();
-        let ready: std::collections::HashSet<_> = waiting
-            .into_iter()
-            .filter(|(key, kind)| self.available_agent(kind).is_ok() || self.is_running(*key))
-            .map(|(key, _)| key.task)
-            .collect();
+        let ready: std::collections::HashSet<_> = self.messaged().into_iter().map(|key| key.task).collect();
         if ready.is_empty() {
             return Vec::new();
         }
@@ -1043,6 +1059,7 @@ fn apply_automation(engine: &mut Engine, plan: PlanId, n: usize, a: &PlanAutomat
 fn start_item(engine: &Mutex<Engine>, plan: &Plan, item: &PlanItem) -> Result<TaskId> {
     let follow = !plan.by_others;
     if let Some(task) = item.task {
+        crate::ops::get_writer_ready(engine, task);
         let mut engine = lock(engine);
         if let Some(reviewer) = item.reviewer.clone() {
             engine.set_reviewer(task, reviewer)?;
@@ -1847,6 +1864,7 @@ mod tests {
         assert_eq!((status(0), status(1)), (Some(ActionStatus::Done), Some(ActionStatus::Skipped)));
         assert!(engine.state().task(old).is_some(), "the unticked archive wasn't done");
         let bot_key = engine.writer_key(bot).unwrap();
+        assert_eq!(engine.deliver_inbox(), [bot]);
         let told = engine.queued_texts(bot_key).unwrap_or_default();
         assert!(told.iter().any(|m| m.contains(&format!("#{old}"))), "{told:?}");
         engine.shutdown();
@@ -1905,8 +1923,10 @@ mod tests {
         let writer = engine.writer_key(tasks[0]).unwrap();
         assert!(engine.agent_status(writer).is_live(), "批准后就开始干活");
 
-        // 批准后告诉 bot 建好了哪些：bot 还没启动过，这句话等它准备好再发，不当成需求丢掉。
+        // The bot is told what was made. It never ran: starting it is left to the loop that gets agents ready, and the
+        // words wait until it takes messages rather than become its request.
         let bot_key = engine.writer_key(bot).unwrap();
+        assert_eq!(engine.deliver_inbox(), [bot]);
         assert!(engine.agent_status(bot_key).is_live());
         assert!(engine.state().task(bot).unwrap().prompt.is_empty());
         let told = engine.queued_texts(bot_key).unwrap_or_default();

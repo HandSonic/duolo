@@ -4,12 +4,16 @@ schema = 1
 id = "grok"
 name = "Grok"
 command = "grok"
-minimum_version = "1.0.92"
+# Older ones run too: 1.0.0, 1.0.30, 1.0.50, 1.0.67, 1.0.77 and 1.0.88 take every option used here and answer ACP's
+# initialize. winget doesn't update it by itself, so old ones are around. The hooks name their own version.
+minimum_version = "1.0.0"
 
 [install]
 default = "curl -fsSL https://x.ai/cli/install.sh | bash"
 windows = "winget install --id xAI.GrokBuild -e"
 bin_dirs = ["~/.grok/bin"]
+# The regular expression tool (Homebrew's `grok`).
+namesakes = ["/Cellar/grok/"]
 update_args = ["update"]
 
 # 它没有查登录状态的命令：装好后直接接着登录。

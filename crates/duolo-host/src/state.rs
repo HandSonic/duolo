@@ -24,6 +24,8 @@ pub struct HostState {
     pub remote: crate::remote::Remote,
     /// The built-in plugins, whose themes browsers get (`duolo serve --web`); set by the program that has them.
     pub builtins: OnceLock<&'static duolo_plugin_host::Builtins>,
+    /// Raised when something waits for `live::deliver_messages`.
+    pub(crate) deliveries: duolo_core::wake::Signal,
     changes: Arc<duolo_core::wake::Signal>,
     paths: duolo_core::Paths,
 }
@@ -43,6 +45,7 @@ impl HostState {
         phone.raise_on_change(changes.clone());
         Self {
             changes,
+            deliveries: Default::default(),
             paths: engine.paths().clone(),
             engine: Mutex::new(engine),
             projects_by_recent: AtomicBool::new(settings.projects_by_recent()),

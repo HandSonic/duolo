@@ -325,7 +325,20 @@ pub fn trash(path: &Path) -> io::Result<()> {
 }
 
 /// Opens a desktop app (an agent's, which its plugin names); whether it opened.
+///
+/// On Linux it is the program itself: `xdg-open` opens documents, and would show a launcher script in an editor.
 pub fn open_app(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let mut cmd = duolo_core::process::command(path);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        let Ok(mut child) = cmd.spawn() else { return false };
+        std::thread::spawn(move || child.wait());
+        true
+    }
+    #[cfg(not(target_os = "linux"))]
     launch_viewer(path)
 }
 

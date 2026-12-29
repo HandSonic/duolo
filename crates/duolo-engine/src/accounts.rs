@@ -97,7 +97,7 @@ impl Engine {
 
     /// One of the account's usage-limit resets was spent: it no longer counts as run out when switching, and what
     /// waits for it goes on now.
-    pub fn limit_reset(&mut self, kind: &AgentKind, id: &str) {
+    pub(crate) fn limit_reset(&mut self, kind: &AgentKind, id: &str) {
         self.accounts.exhausted.remove(&(kind.clone(), id.to_string()));
         self.accounts.exhausted_until.remove(&(kind.clone(), id.to_string()));
         self.reset_quota_waits(kind, id);
@@ -498,6 +498,7 @@ impl Engine {
                         self.switched(next, from, &to, true, true);
                     } else {
                         self.accounts.waits.retry_later(next, from, true, target);
+                        self.ask_again(next);
                     }
                     return;
                 }
@@ -512,6 +513,7 @@ impl Engine {
             self.switched(key, from, &to, false, true);
         } else {
             self.accounts.waits.retry_later(key, from, false, target);
+            self.ask_again(key);
         }
     }
 
@@ -571,16 +573,19 @@ pub struct AccountStatus {
 
 /// 查一个账号的登录状态。要一小会儿，不要拿着引擎的锁调用。
 pub fn account_status(agents: &Registry, kind: &AgentKind, account: &Account) -> AccountStatus {
-    if agents.get(kind).is_ok_and(|p| p.uses_own_provider(account)) {
+    let Ok(plugin) = agents.get(kind) else { return AccountStatus::default() };
+    if plugin.uses_own_provider(account) {
         return AccountStatus { signed_in: Some(true), email: None };
     }
-    let Some((plugin, status)) = agents.get(kind).ok().and_then(|p| Some((p, p.account_status_of(account)?))) else {
+    if !plugin.has_account_status() {
         return AccountStatus::default();
-    };
+    }
     // Its sign-in check can't run without its command: nothing on this computer can use the account yet.
     if !plugin.is_installed() {
         return AccountStatus { signed_in: Some(false), email: None };
     }
+    plugin.probe_status_version();
+    let Some(status) = plugin.account_status_of(account) else { return AccountStatus::default() };
     let status = OneShot { env_remove: agents.env_remove(), ..status };
     let Some(run) = Prompted::new(&status, None) else { return AccountStatus::default() };
     let Ok((exit, out)) = output_within(run, std::time::Duration::from_secs(10)) else {
@@ -590,7 +595,7 @@ pub fn account_status(agents: &Registry, kind: &AgentKind, account: &Account) ->
         .ok()
         .and_then(|v| v["email"].as_str().map(str::to_string))
         .filter(|e| !e.is_empty());
-    AccountStatus { signed_in: Some(exit.success()), email }
+    AccountStatus { signed_in: crate::env::says_signed_in(exit), email }
 }
 
 #[cfg(test)]
