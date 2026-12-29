@@ -271,6 +271,36 @@ const many = (op: DatabaseOperation) => {
   return answer(["id", "body"], page, { truncated: from + page.length < rows.length, cut: from ? undefined : [[1, 1]] });
 };
 
+it("uses the available measure when the previous one is not numeric on a new page", async () => {
+  const w = await open({
+    library: [entry("a", "A")],
+    run: (op) => op.action === "query"
+      ? answer(["name", "units", "cost"], op.offset ? [["east", "12", null]] : [["west", "3", "9"], ["north", "4", "8"]], { truncated: !op.offset })
+      : null,
+  });
+  try {
+    await w.query("SELECT name, units, cost FROM sales ORDER BY name");
+    await run(w);
+    await w.press("Chart");
+    const metric = w.all<HTMLSelectElement>(".db-plot select")[0];
+    metric.value = "2";
+    await act(async () => void metric.dispatchEvent(new Event("change", { bubbles: true })));
+    const plot = () => w.box.querySelector(".db-plot svg")!;
+    expect(plot().getAttribute("aria-label")).toBe("cost");
+    const release = w.hold("run");
+    await w.press("Next page");
+    await act(async () => void plot().dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: plot().getBoundingClientRect().right })));
+    expect(w.box.querySelector(".db-plot strong")!.textContent).toBe("8");
+    await release();
+    expect(w.box.querySelector(".db-plot strong")).toBeNull();
+    expect(plot().getAttribute("aria-label")).toBe("units");
+    await act(async () => void plot().dispatchEvent(new PointerEvent("pointermove", { bubbles: true })));
+    expect(w.box.querySelector(".db-plot strong")!.textContent).toBe("12");
+  } finally {
+    await w.close();
+  }
+});
+
 it("turns pages that hold different numbers of rows, and starts over with a new run", async () => {
   const w = await open({ library: [entry("a", "A", { target: postgres })], run: many });
   const range = () => w.box.querySelector(".db-pager small")?.textContent;
