@@ -154,7 +154,20 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
     const { [key]: __, ...othersWas } = edits.was;
     change({ ...edits, ...(Object.keys(mine).length ? { changed: { ...others, [key]: mine }, was: { ...othersWas, [key]: was } } : { changed: others, was: othersWas }) });
   };
-  const typed = (row: number, column: Column, text: string) => set(row, column.name, text === "" && column.nullable && !isText(column.type) ? null : text);
+  const typed = ({ row, column }: Cell, text: string) => {
+    const before = rows[row].cells[column] ?? "";
+    // A textarea reads every line ending as LF. Keep the original breaks, even in a mixed value.
+    if (before.includes("\r")) {
+      const breaks = before.match(/\r\n?|\n/g)!;
+      let i = 0;
+      const restored = text.replace(/\n/g, () => breaks[i++] ?? breaks[0]);
+      // Deleting the text between a CR and an LF must not turn two breaks into one.
+      if (restored.replace(/\r\n?/g, "\n") === text) text = restored;
+    }
+    if (text === before) return;
+    const field = shown[column].column;
+    set(row, field.name, text === "" && field.nullable && !isText(field.type) ? null : text);
+  };
   const canEdit = ({ row, column }: Cell) => {
     const r = rows[row];
     return editable && !!r && r.key !== null && r.state !== "removed" && !r.cut?.has(column) && !isBinary(shown[column].column.type);
@@ -353,7 +366,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
                 sort={sort}
                 onSort={(column) => update({ sort: sort?.column !== column ? { column, down: false } : sort.down ? null : { column, down: true }, passing: false })}
                 editable={canEdit}
-                onEdit={({ row, column }, text) => typed(row, shown[column].column, text)}
+                onEdit={typed}
                 onRemove={editable ? () => remove() : undefined}
                 onInspect={() => setInspecting(!inspecting)}
                 onOpen={(c) => setValue({ result: page.result, cell: c })}
@@ -379,13 +392,13 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
                   readOnly: readonly,
                   spellCheck: false,
                   onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-                    if (!readonly && e.currentTarget.value !== (v ?? "")) typed(cursor.row, column, e.currentTarget.value);
+                    if (!readonly) typed({ row: cursor.row, column: i }, e.currentTarget.value);
                   },
                 };
                 return (
                   <label key={column.name}>
                     <span>{column.name}<small>{column.type}</small></span>
-                    {(v?.length ?? 0) > 40 || v?.includes("\n") ? <textarea key={box} {...props} /> : <input key={box} {...props} />}
+                    {(v?.length ?? 0) > 40 || /[\r\n]/.test(v ?? "") ? <textarea key={box} {...props} /> : <input key={box} {...props} />}
                   </label>
                 );
               })}

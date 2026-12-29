@@ -425,29 +425,64 @@ it("doesn't write over what somebody else changed meanwhile, and saves the rest"
   }
 });
 
+async function saveTyped(w: Page, el: HTMLElement) {
+  const e = new KeyboardEvent("keydown", { key: "s", code: "KeyS", bubbles: true, cancelable: true, ...(isMac ? { metaKey: true } : { ctrlKey: true }) });
+  await act(async () => void el.dispatchEvent(e));
+  await w.settle();
+  return e.defaultPrevented;
+}
+
 it("saves what is still being typed, in a cell and in the row's details", async () => {
   const { w, cell } = await table(() => 1);
-  const save = async (el: HTMLElement) => {
-    const e = new KeyboardEvent("keydown", { key: "s", code: "KeyS", bubbles: true, cancelable: true, ...(isMac ? { metaKey: true } : { ctrlKey: true }) });
-    await act(async () => void el.dispatchEvent(e));
-    await w.settle();
-    return e.defaultPrevented;
-  };
   const saved = () => w.ran().filter((op) => op.action === "execute").map((op) => op.sql).slice(-1)[0];
   try {
     await act(async () => cell(0, 1).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
     const box = w.box.querySelector<HTMLInputElement>(".db-cell-box")!;
     await act(async () => type(box, "in the cell"));
-    expect(await save(box)).toBe(true);
+    expect(await saveTyped(w, box)).toBe(true);
     expect(saved()).toContain("'in the cell'");
     await act(async () => cell(0, 1).dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
     await w.press("Row details");
     const field = w.all<HTMLInputElement>(".db-inspector input")[1];
     field.focus();
     await act(async () => type(field, "in the details"));
-    expect(await save(field)).toBe(true);
+    expect(await saveTyped(w, field)).toBe(true);
     expect(saved()).toContain("'in the details'");
     expect(w.box.querySelector(".db-pending")).toBeNull();
+  } finally {
+    await w.close();
+  }
+});
+
+it.each([
+  ["one\ntwo", "one\nthree"],
+  ["one\r\ntwo", "one\r\nthree"],
+  ["one\rtwo", "one\rthree"],
+  ["one\rtwo\nthree", "one\n\nthree"],
+])("preserves line breaks in %j in a cell and in the row's details", async (value, changed) => {
+  const w = await open({
+    library: [entry("a", "A", { target: postgres })],
+    run: (op) => op.action === "query" && op.sql!.includes("items") ? answer(["id", "body"], [["1", value]]) : null,
+  });
+  const writes = () => w.ran().filter((op) => op.action === "execute").map((op) => op.sql);
+  try {
+    await w.click(w.all(".db-item.is-table button")[0]);
+    const cell = () => w.box.querySelector<HTMLElement>('tr[data-row="0"] td:nth-child(3)')!;
+    await act(async () => void cell().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    const box = w.box.querySelector<HTMLTextAreaElement>(".db-cell-box")!;
+    expect(box.value).toBe(value.replace(/\r\n?/g, "\n"));
+    await saveTyped(w, box);
+    expect(writes()).toEqual([]);
+    await act(async () => void cell().dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await w.press("Row details");
+    const field = w.box.querySelector<HTMLTextAreaElement>(".db-inspector textarea")!;
+    field.focus();
+    await saveTyped(w, field);
+    expect(writes()).toEqual([]);
+    field.focus();
+    await act(async () => type(field, changed.replace(/\r\n?/g, "\n")));
+    await saveTyped(w, field);
+    expect(writes()).toEqual([`UPDATE "public"."items" SET "body" = '${changed}' WHERE "id" = 1`]);
   } finally {
     await w.close();
   }
