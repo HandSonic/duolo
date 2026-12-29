@@ -2,7 +2,7 @@
 // install one (a plugin that runs code is installed off and the consent dialog follows), install from a git URL,
 // or ask Duolo Bot to make one.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Download, RefreshCw, Search, Sparkles } from "lucide-react";
 
 import { useT } from "../i18n";
@@ -30,18 +30,33 @@ export function PluginDiscover({
   const [source, setSource] = useState("");
   const [botOn, setBotOn] = useState(false);
   useEffect(() => void api.dispatchEnabled().then(setBotOn, () => {}), []);
-  // Searching is local (the index is cached), so it follows the typing with a short pause.
+  // Refresh and install can finish after the search changes. Only the latest read for this query can update the list.
+  const read = useRef<((refresh?: boolean) => Promise<void>) | null>(null);
   useEffect(() => {
-    const timer = window.setTimeout(() => void api.pluginCatalog(query).then(setView, onError), 150);
-    return () => window.clearTimeout(timer);
+    let revision = 0;
+    const load = async (refresh = false) => {
+      window.clearTimeout(timer);
+      const request = ++revision;
+      try {
+        const next = await api.pluginCatalog(query, refresh);
+        if (request === revision) setView(next);
+      } catch (err) {
+        if (request === revision) onError(err);
+      }
+    };
+    const timer = window.setTimeout(() => void load(), 150);
+    read.current = load;
+    return () => {
+      window.clearTimeout(timer);
+      revision++;
+      read.current = null;
+    };
   }, [query, onError]);
 
   const refresh = () => {
+    if (!read.current) return;
     setRefreshing(true);
-    api
-      .pluginCatalog(query, true)
-      .then(setView, onError)
-      .finally(() => setRefreshing(false));
+    void read.current(true).finally(() => setRefreshing(false));
   };
   const install = (key: string, target: { id: string } | { source: string }) => {
     setInstalling(key);
@@ -50,7 +65,7 @@ export function PluginDiscover({
       .then((installed) => {
         onInstalled(installed);
         if ("source" in target) setSource("");
-        return api.pluginCatalog(query).then(setView);
+        return read.current?.();
       })
       .catch(onError)
       .finally(() => setInstalling(null));
@@ -80,7 +95,10 @@ export function PluginDiscover({
             placeholder={t("plugin.searchPlaceholder")}
             aria-label={t("plugin.searchPlaceholder")}
             spellCheck={false}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setView(null);
+              setQuery(e.target.value);
+            }}
           />
         </label>
         <button
