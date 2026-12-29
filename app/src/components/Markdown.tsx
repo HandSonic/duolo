@@ -110,6 +110,7 @@ function Link({ href, id, children }: { href: string; id?: string; children: Rea
     return (
       <button
         type="button"
+        id={id}
         className="md-document"
         title={path}
         onClick={(event) => !(isMac && event.ctrlKey) && request(event, modKey(event.nativeEvent) ? "other" : "click")}
@@ -135,7 +136,7 @@ function Link({ href, id, children }: { href: string; id?: string; children: Rea
   };
   return (
     <>
-      <a href={url} title={url} onClick={open}>
+      <a id={id} href={url} title={url} onClick={open}>
         {rest ? url : children}
       </a>
       {rest}
