@@ -10,7 +10,7 @@ use duolo_core::settings::AccountNote;
 use duolo_core::wire::{AccountOverview, AccountsOverview, AgentAccounts, ExtraUsageOverview, UsageWindowOverview};
 use duolo_core::AgentKind;
 use duolo_engine::usage::AccountUsage;
-use duolo_engine::{Account, AccountList, AccountStatus};
+use duolo_engine::{Account, AccountList, AccountStatus, UsageWindow};
 
 use crate::view::{self, ExtraUsageView, UsageView};
 use crate::HostState;
@@ -68,8 +68,8 @@ pub fn limit_reset_used(host: &HostState, kind: &AgentKind, id: &str) -> Result<
     if usage.problem.is_some() {
         return Ok(false);
     }
-    let available = !usage.windows.is_empty() && !used_up(&usage);
-    let changed = spent(before.reset_credits, usage.reset_credits) || (available && used_up(&before));
+    let changed = spent(before.reset_credits, usage.reset_credits) || fell(&before.windows, &usage.windows);
+    let available = !usage.windows.is_empty() && usage.windows.iter().all(|w| w.percent < 100.0);
     // Closed without using one: what waits keeps its wait, rather than being refused again.
     if available && changed {
         duolo_engine::ops::limit_reset(&host.engine, kind, id);
@@ -77,8 +77,11 @@ pub fn limit_reset_used(host: &HostState, kind: &AgentKind, id: &str) -> Result<
     Ok(changed)
 }
 
-fn used_up(usage: &AccountUsage) -> bool {
-    usage.windows.iter().any(|w| w.percent >= 100.0)
+/// Whether usage returned in a window between two readings: within a window it only grows, and one that is gone hasn't
+/// started again. Says so also where the number of resets isn't known, which is asked for only once a limit is used up.
+fn fell(before: &[UsageWindow], after: &[UsageWindow]) -> bool {
+    let now = |w: &UsageWindow| after.iter().find(|a| (a.minutes, &a.model) == (w.minutes, &w.model));
+    !after.is_empty() && before.iter().any(|w| now(w).map_or(0.0, |now| now.percent) < w.percent)
 }
 
 /// Whether a reset was used between two readings. A count that couldn't be read says nothing.
@@ -438,6 +441,20 @@ mod tests {
     fn using_the_last_reset_counts() {
         assert!(spent(Some(2), Some(1)) && spent(Some(1), Some(0)));
         assert!(!spent(Some(1), Some(1)) && !spent(None, Some(1)) && !spent(Some(1), None), "not known is not used");
+    }
+
+    /// Before a limit is used up the number of resets isn't known, and the reading may be from before it was.
+    #[test]
+    fn a_reset_shows_in_the_usage_that_returned() {
+        let window = |minutes, percent| UsageWindow { minutes, percent, resets_at: None, model: None };
+        let opus = |percent| UsageWindow { model: Some("Opus".into()), ..window(10080, percent) };
+        let before = [window(300, 50.0), window(10080, 30.0), opus(20.0)];
+        assert!(fell(&before, &[window(300, 0.0), window(10080, 30.0), opus(20.0)]));
+        assert!(fell(&before, &[window(10080, 30.0), opus(20.0)]), "the 5 hours haven't started again");
+        // Another one is still used up.
+        assert!(fell(&[window(300, 100.0), window(10080, 100.0)], &[window(300, 0.0), window(10080, 100.0)]));
+        assert!(!fell(&before, &before) && !fell(&before, &[window(300, 51.0), window(10080, 30.0), opus(20.5)]));
+        assert!(!fell(&before, &[]) && !fell(&[], &before), "nothing to compare");
     }
 
     /// What was known as the agent opened is compared with, once, not what a reading in the background found since.

@@ -478,7 +478,8 @@ Claude's are left to Claude Code: `[account].reset_command` opens it as the acco
 (`start_limit_reset`), and it asks before using one; `reset_page` is the provider's page. How many the account holds is
 asked for only once a limit is used up, as Duolo, and not shown when the provider doesn't say. Usage is read in the background
 while the agent is open, so what it was is noted as it opens (`limit_reset_opened`) and compared when the user is done
-(`limit_reset_used`). Phones only see what Duolo can spend itself.
+(`limit_reset_used`): a window's usage only falls when it returned, which tells also where the count isn't known.
+Phones only see what Duolo can spend itself.
 
 ## 额度用完换账号
 
