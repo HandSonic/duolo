@@ -655,10 +655,27 @@ function drawWithWebgl(entry: Entry) {
     });
     entry.term.loadAddon(addon);
     webgl.canvases = [...entry.el.querySelectorAll("canvas")].filter((canvas) => !before.has(canvas));
+    webgl.canvases.forEach(keepTextOpaque);
     entry.webgl = webgl;
   } catch {
     // Without WebGL the default renderer draws.
   }
+}
+
+/**
+ * Makes the WebGL renderer draw translucent text (dim words, the soft edges of every letter) as dark as it should be.
+ *
+ * It blends the canvas's opacity the way it blends colors, so half-transparent text leaves the canvas more transparent
+ * than it was, even over a cell with a background of its own, and the page behind shines through. Behind a dark theme
+ * that adds next to nothing; behind a light one it bleached dim text to about a quarter of its strength.
+ */
+function keepTextOpaque(canvas: HTMLCanvasElement) {
+  // The link layer is a 2D canvas, for which this returns null.
+  const gl = canvas.getContext("webgl2") as WebGL2RenderingContext | null;
+  if (!gl) return;
+  // Replaced on the context, not only set once: the renderer sets it again after the system restores a lost context.
+  gl.blendFunc = (source, destination) => gl.blendFuncSeparate(source, destination, gl.ONE, destination);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 }
 
 /**
