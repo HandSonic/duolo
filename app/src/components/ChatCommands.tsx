@@ -21,27 +21,23 @@ export function matching(commands: ChatCommand[], typed: string): ChatCommand[] 
 /** The agent's own commands and skills, asked for when first needed: they can be many and don't change in a chat. */
 export function useChatCommands(task: number, agent: Agent) {
   const [commands, setCommands] = useState<ChatCommand[] | null>(null);
-  const asked = useRef(false);
+  const asked = useRef<Promise<ChatCommand[]> | null>(null);
   const live = agent.status === "running" || agent.status === "idle" || agent.status === "needs_input";
   // Another process may know others.
   useEffect(() => {
-    asked.current = false;
     setCommands(null);
-  }, [task, agent.id, live]);
+    return () => { asked.current = null; };
+  }, [task, agent.id, agent.kind, live]);
   const load = () => {
     if (asked.current || !live) return;
-    asked.current = true;
-    api.chatCommands({ task, agent: agent.id }).then(
-      (found) => {
-        setCommands(found);
-        // It didn't tell in time: ask again next time.
-        if (found.length === 0) asked.current = false;
-      },
-      () => {
-        setCommands([]);
-        asked.current = false;
-      },
-    );
+    const request = api.chatCommands({ task, agent: agent.id });
+    asked.current = request;
+    request.catch(() => []).then((found) => {
+      if (asked.current !== request) return;
+      setCommands(found);
+      // It didn't tell in time: ask again next time.
+      if (found.length === 0) asked.current = null;
+    });
   };
   return { commands, load };
 }

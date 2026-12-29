@@ -116,6 +116,24 @@ it("offers the agent's commands while the first word is one", async () => {
   expect(matching(names, "/comp").map((c) => c.name)).toEqual(["/compact", "/precompact"]);
 });
 
+it("ignores commands arriving from a previous process after the agent restarts", async () => {
+  let finish = () => {};
+  const command = (name: string) => ({ name, description: "", hint: "" });
+  const ask = vi.spyOn(api, "chatCommands")
+    .mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve([command("/restart")]); }))
+    .mockResolvedValue([command("/review")]);
+  await show([]);
+  await type("/");
+  await show([], { status: "failed" });
+  await show([]);
+  await type("/r");
+  expect(one(".chat-command-name").textContent).toBe("/review");
+  await act(async () => finish());
+  await press(one(".chat-input textarea"), "Tab");
+  expect((one(".chat-input textarea") as HTMLTextAreaElement).value).toBe("/review ");
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
 it("shows how full the context is and compacts it", async () => {
   vi.spyOn(api, "chatCommands").mockResolvedValue([{ name: "/compact", description: "", hint: "" }]);
   const execute = vi.spyOn(api, "execute").mockResolvedValue({ ok: true });
