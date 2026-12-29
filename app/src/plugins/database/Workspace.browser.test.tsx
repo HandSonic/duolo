@@ -344,6 +344,56 @@ it("asks for all of a value that was cut short, and says when another one is in 
   }
 });
 
+it("lets a fresh result page independently of a previous run that is still paging", async () => {
+  const pages: ((value: unknown) => void)[] = [];
+  const w = await open({
+    library: [entry("a", "A")],
+    run: (op) => {
+      if (op.action !== "query") return null;
+      if (!op.offset) return answer(["id"], [["first"]], { truncated: true });
+      return new Promise((resolve) => pages.push(resolve));
+    },
+  });
+  try {
+    await w.query("SELECT id FROM items ORDER BY id");
+    await run(w);
+    await w.press("Next page");
+    expect(w.button("Next page").disabled).toBe(true);
+    await run(w);
+    expect(w.button("Next page").disabled).toBe(false);
+    await w.press("Next page");
+    await act(async () => pages[0](answer(["id"], [["outdated"]])));
+    expect(w.button("Next page").disabled).toBe(true);
+    expect(w.box.querySelector(".db-grid")!.textContent).not.toContain("outdated");
+    await act(async () => pages[1](answer(["id"], [["latest"]])));
+    expect(w.box.querySelector(".db-grid")!.textContent).toContain("latest");
+    expect(w.button("Previous page").disabled).toBe(false);
+  } finally {
+    await w.close();
+  }
+});
+
+it("clears an earlier paging error when a query returns a new result", async () => {
+  const w = await open({
+    library: [entry("a", "A")],
+    run: (op) => {
+      if (op.action !== "query") return null;
+      if (op.offset) throw new Error("Page unavailable");
+      return answer(["id"], [["first"]], { truncated: true });
+    },
+  });
+  try {
+    await w.query("SELECT id FROM items ORDER BY id");
+    await run(w);
+    await w.press("Next page");
+    expect(w.box.querySelector(".db-result [role=alert]")).not.toBeNull();
+    await run(w);
+    expect(w.box.querySelector(".db-result [role=alert]")).toBeNull();
+  } finally {
+    await w.close();
+  }
+});
+
 it("runs a statement that changes data only after it is confirmed", async () => {
   const w = await open({ library: [entry("a", "A")], run: (op) => (op.action === "execute" ? answer([], [], { affected: 3 }) : null) });
   try {
