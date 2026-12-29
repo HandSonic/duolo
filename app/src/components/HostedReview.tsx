@@ -65,7 +65,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
     let live = true;
     start();
     setConfirm(null);
-    setFiles(null);
+    // The dialog is keyed by revision. Keep its diff and unfinished line comments during a status refresh.
     call({ kind: "details" }).then((result) => live && load(result), (e) => live && fail(e)).finally(end);
     return () => { live = false; };
   }, [task, repo, pr.url, pr.head, pr.checks, pr.state]);

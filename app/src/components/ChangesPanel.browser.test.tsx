@@ -21,7 +21,7 @@ const task = {
   ],
 } as unknown as Task;
 
-const file = (path: string) => ({ path, oldPath: null, kind: "modified", insertions: 1, deletions: 0, binary: false });
+const file = (path: string) => ({ path, oldPath: null, kind: "modified" as const, insertions: 1, deletions: 0, binary: false });
 const changes = {
   from: "multi:{}",
   to: "multi:{}",
@@ -60,6 +60,50 @@ afterEach(() => {
 
 const chip = (text: string) => [...host.querySelectorAll<HTMLButtonElement>(".chip")].find((c) => c.textContent?.includes(text))!;
 const listed = () => [...host.querySelectorAll(".changes-files li")].map((li) => li.textContent);
+
+it("keeps a draft on the same review when CI finishes and resets files when accepting a new base", async () => {
+  const pr = { ...prs[0].pr!, head: "aaaa1111", base: "main", checks: "pending" as const };
+  vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], pr }]);
+  const diff = { binary: false, tooLarge: false, truncated: false, hunks: [{ oldStart: 0, newStart: 1, section: "", lines: [
+    { kind: "added" as const, old: null, new: 1, text: "const id = 1;" },
+  ] }] };
+  const action = vi.spyOn(api, "hostedReview").mockImplementation(async (_task, _repo, _pr, what) => ({
+    people: [], below: [], above: [], retargeted: [], watching: null, reviewers: [], autoMerge: false, body: "", merged: null,
+    log: null, errors: [], threads: [], checks: [],
+    files: what.kind === "files" ? { files: [{ file: file("form.ts"), diff, viewed: false }], more: false } : null,
+  }));
+  await act(async () => root.render(<ChangesPanel task={task} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={vi.fn()} />));
+  act(() => chip("1/1").click());
+  await act(async () => host.querySelector<HTMLButtonElement>(".pr-row button")!.click());
+  const dialog = () => document.querySelector<HTMLElement>(".dialog")!;
+  const files = [...dialog().querySelectorAll("details")].find((d) => d.querySelector("summary")!.textContent === "Files changed")!;
+  await act(async () => {
+    const toggled = new Promise<void>((resolve) => files.addEventListener("toggle", () => resolve(), { once: true }));
+    files.querySelector("summary")!.click();
+    await toggled;
+  });
+  act(() => files.querySelector<HTMLButtonElement>(".changes-file")!.click());
+  act(() => files.querySelector<HTMLElement>(".diff-num.is-new")!.click());
+  const field = () => dialog().querySelector<HTMLTextAreaElement>(".diff-compose textarea");
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(), "Use a stable id");
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const poll = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  const passed = { ...pr, checks: "success" as const };
+  vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], pr: passed }]);
+  await poll();
+  expect(action).toHaveBeenLastCalledWith(task.id, "api", passed, { kind: "details" });
+  expect(field()?.value).toBe("Use a stable id");
+
+  const retargeted = { ...passed, base: "develop" };
+  vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], pr: retargeted }]);
+  await poll();
+  expect(field()?.value).toBe("Use a stable id");
+  await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Load new commits")!.click());
+  expect(action).toHaveBeenLastCalledWith(task.id, "api", retargeted, { kind: "details" });
+  expect(dialog().querySelector(".changes-file")).toBeNull();
+});
 
 it("shows one repository's files and rolls its pull requests up", async () => {
   await act(async () =>
