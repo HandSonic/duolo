@@ -113,6 +113,24 @@ it("finds the foreign keys in a SQLite table's statement", () => {
   expect(keysSql(click, table)).toBeNull();
 });
 
+it("keeps SQLite foreign keys separate from quoted text and punctuation", () => {
+  const ddl = `CREATE TABLE logs (
+    note TEXT DEFAULT 'it''s REFERENCES fake(id), -- not a comment',
+    "order,id" INTEGER REFERENCES "order--items"("item,id"),
+    owner INTEGER,
+    CHECK(note <> 'FOREIGN KEY (note) REFERENCES fake(id)'),
+    FOREIGN KEY(owner) REFERENCES users(id))`;
+  expect(sqliteKeys(ddl).sort()).toEqual([
+    ["order,id", "main", "order--items", "item,id"],
+    ["owner", "main", "users", "id"],
+  ]);
+  expect(sqliteKeys(ddl.slice(0, ddl.indexOf(", --"))), "truncated literal").toEqual([]);
+  expect(sqliteKeys(ddl.slice(0, ddl.indexOf("--items"))), "truncated table name").toEqual([]);
+  expect(sqliteKeys("CREATE TABLE t (cafe TEXT, cafe\u0301 INTEGER REFERENCES users(id))")).toEqual([
+    ["cafe\u0301", "main", "users", "id"],
+  ]);
+});
+
 it("runs the statement at the cursor, not the ones around it", () => {
   const sql = "SELECT ';' AS a;\n-- one; two\nSELECT 2;\nUPDATE t SET a = 1";
   expect(statementAt("postgres", sql, 3, 3)).toBe("SELECT ';' AS a");
