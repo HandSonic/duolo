@@ -14,15 +14,79 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng Việt</a> · <b>Bahasa Indonesia</b></p>
 
-<p align="center"><img src="server/site/shots/desktop.webp" width="900" alt="Seluruh jendela Duolo: empat tugas berdampingan, Claude Code sedang menulis, Codex menunggu persetujuan Anda, perubahan Gemini CLI sedang ditinjau, dan tinjauan Claude Code yang menemukan dua masalah"></p>
-
-<p align="center">
-  <img src="server/site/shots/phone-bot.webp" height="420" alt="Duolo Bot di iPhone: Anda bilang apa yang harus dikerjakan, ia memberi tahu apa yang menunggu Anda">
-  &nbsp;&nbsp;
-  <img src="server/site/shots/phone-tasks.webp" height="420" alt="Duolo di iPhone: tugas dari semua proyek, dua di antaranya menunggu Anda">
-</p>
+<p align="center"><img src="docs/images/tasks.webp" width="900" alt="Duolo dengan delapan tugas dari dua proyek di sebelah kiri dan dua di antaranya berdampingan: Claude Code di chat dan Codex di terminalnya"></p>
 
 Duolo adalah aplikasi desktop untuk menjalankan agen coding secara paralel. Setiap tugas mendapat branch git dan worktree sendiri, dengan CLI asli agen di dalamnya. Model kedua meninjau hasil kerjanya, dan satu bot bisa menjalankan semuanya untuk Anda. Semuanya berjalan di komputer atau server Anda sendiri, dengan akun Anda sendiri. macOS, Windows, dan Linux, plus aplikasi untuk [iPhone](https://apps.apple.com/id/app/duolo/id6839929556) dan [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
+
+<p align="center">
+  <a href="https://github.com/OtterMind/duolo"><img src="docs/images/star.svg" width="220" height="72" alt="Star"></a><br>
+  Jika Duolo menghemat waktu Anda, sebuah bintang membantu orang lain menemukannya.
+</p>
+
+## Instalasi
+
+| macOS 12+ | Windows 10 / 11 | Linux |
+|---|---|---|
+| **[Unduh .dmg](https://duolo.ottermind.cn/download/mac)** | **[Unduh .exe](https://duolo.ottermind.cn/download/windows)** | **[Unduh .AppImage](https://duolo.ottermind.cn/download/appimage)** |
+| Apple silicon dan Intel | x64 · [.msi](https://duolo.ottermind.cn/download/windows-msi) | x86_64 · [.deb](https://duolo.ottermind.cn/download/deb) · [.rpm](https://duolo.ottermind.cn/download/rpm) · [ARM dan semua paket](https://github.com/OtterMind/duolo/releases/latest) |
+
+Lebih suka baris perintah? Satu perintah juga bisa memasangnya.
+
+**macOS dan Linux**, di terminal:
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh
+```
+
+**Homebrew** (macOS):
+
+```sh
+brew install --cask ottermind/duolo/duolo
+```
+
+**Windows**, di PowerShell:
+
+```powershell
+irm https://duolo.ottermind.cn/install.ps1 | iex
+```
+
+Skrip memilih build untuk sistem Anda, memeriksanya, memasang aplikasi, dan menaruh perintah `duolo` di PATH Anda. Duolo memperbarui dirinya sendiri.
+
+**Ponsel:** pindai kode QR unduhan di Pengaturan → Ponsel di komputer Anda, atau pasang Duolo dari [App Store](https://apps.apple.com/id/app/duolo/id6839929556) atau [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (atau `.apk` di rilis terbaru). Lalu pasangkan dengan kode QR di tempat yang sama.
+
+**Di server Linux, untuk dipakai dari browser:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # terus berjalan sampai Anda menghentikannya
+duolo web link      # di terminal lain: mencetak tautan untuk masuk dari browser
+```
+
+Duolo mendengarkan di `127.0.0.1:7420` pada server. Akses dari tempat lain, systemd, dan Docker ada di [Panduan](docs/guide.md#duolo-in-a-browser) (bahasa Inggris).
+
+Anda juga memerlukan git dan setidaknya satu CLI agen. Duolo bisa memasang Claude Code dan Codex untuk Anda dan memasukkan Anda dengan akun Claude atau ChatGPT. Opsi instalasi, semua paket, instalasi khusus baris perintah untuk server, dan build dari kode sumber ada di [Panduan](docs/guide.md#install) (bahasa Inggris).
+
+## Mulai cepat
+
+1. **Tambahkan proyek** (`⌘O`): buka folder, clone satu atau beberapa repositori dari GitHub atau GitLab, atau pilih repositori yang ditemukan Duolo di komputer Anda. Untuk pekerjaan sekali jalan tanpa proyek, tekan `⌘⌥N` untuk tugas cepat.
+2. **Jelaskan tugasnya** (`⌘N`): ketik atau ucapkan apa yang Anda inginkan lalu tekan Enter. Duolo membuat branch dan worktree lalu memulai agen. Atau beri tahu Duolo Bot, dan ia akan memulai tugas untuk Anda.
+3. **Tinjau** (`⌘⇧R`): agen kedua meninjau perubahan dan Anda mengirim balik temuannya. Lalu buka Perubahan untuk me-merge branch atau membuat pull request.
+
+Dari baris perintah:
+
+```sh
+cd ~/code/shop
+duolo                                                                # buka Duolo dengan repositori ini
+duolo new "Ekspor pesanan sebagai CSV, filter berdasarkan tanggal"   # buat tugas tanpa membuka aplikasi
+duolo new --issue 123                                                # buat tugas dari issue #123 GitHub atau GitLab
+duolo new --repo api --repo web "Ganti nama userId"                  # satu tugas di dua repositori
+duolo new --no-project "Ubah CSV ini menjadi JSON"                   # tugas cepat, tanpa proyek atau git
+duolo review 3 -r codex                                              # minta Codex meninjau tugas 3
+duolo handoff 3 --to gemini --fork                                   # Gemini mencoba di tugas baru; tugas 3 tetap berjalan
+duolo pr 3                                                           # push branch tugas 3 dan buka pull request
+duolo tui                                                            # antarmuka terminal, praktis lewat SSH
+duolo serve --web                                                    # pakai Duolo di browser, dari server Anda sendiri
+```
 
 ## Prinsip desain
 
@@ -47,9 +111,29 @@ Duolo adalah aplikasi desktop untuk menjalankan agen coding secara paralel. Seti
 
 Anda tidak perlu membaca setiap diff sendiri. Agen mana pun bisa meninjau pekerjaan agen lain di salinan sekali pakai yang mencakup perubahan yang belum di-commit. Temuan diberi nomor, dari P0 (rusak setelah di-merge) hingga P2, dan dikembalikan ke penulis dengan sekali klik. Penulis menjawab masing-masing: sudah diperbaiki, atau tidak diubah dan alasannya. Anda memutuskan yang ditolaknya. Putaran berikutnya memeriksa perbaikan dan apa yang berubah sejak itu, tanpa membuka kembali yang sudah beres. Jika sudah puas, merge atau buka pull request dari jendela yang sama.
 
+<p align="center"><img src="docs/images/review.webp" width="900" alt="Tinjauan Codex di samping hasil kerja Claude Code: satu hal yang perlu diperbaiki, dikirim balik dengan satu klik"></p>
+
 ### Satu bot untuk semua tugas Anda
 
 Disematkan di bagian atas bilah samping, Duolo Bot adalah tempat Anda memulai. Katakan apa yang Anda inginkan, di semua proyek Anda. Bot membagi pekerjaan menjadi tugas, menjaga langkah yang saling bergantung dalam satu tugas, memilih agen dan memulainya, lalu memberi tahu dalam satu baris siapa mendapat apa. Setelah itu ia menindaklanjuti: memasang pengingat untuk dirinya sendiri, memeriksa tugas saat berhenti, dan hanya kembali kepada Anda ketika ada keputusan yang diperlukan. Rencana besar menunggu persetujuan Anda. Merge, push, pull request, dan pemasangan plugin selalu menunggu, dan aturan ini ditegakkan oleh kode, bukan diserahkan kepada bot. Ia berjalan di agen yang Anda pilih, mengingat cara kerja yang Anda sukai di `memory.md` yang bisa Anda edit, dan di ponsel, itulah layar pertama yang Anda lihat.
+
+<p align="center"><img src="docs/images/bot.webp" width="900" alt="Duolo Bot: satu pesan menjadi tiga tugas untuk tiga agen, dan ia memberi tahu perkembangan masing-masing"></p>
+
+### Ponsel Anda, terenkripsi end-to-end
+
+Pantau tugas, jawab agen, mulai tugas baru, merge atau buka pull request, dan buka halaman server pengembangan Anda. Lihat terminal agen mana pun persis seperti di komputer Anda dan ketik langsung di sana. Server Duolo hanya meneruskan pesan yang tidak bisa dibacanya.
+
+<p align="center">
+  <img src="docs/images/phone-bot.webp" width="23%" alt="Duolo Bot di iPhone: tanyakan perkembangannya, dan ia memberi tahu apa yang menunggu Anda">
+  &nbsp;
+  <img src="docs/images/phone-ask.webp" width="23%" alt="iPhone: Claude Code meminta izin menjalankan pengujian, dan Anda mengizinkan atau menolaknya">
+  &nbsp;
+  <img src="docs/images/phone-review.webp" width="23%" alt="iPhone: tinjauan Codex, dengan tombol yang mengirim masalahnya ke Claude Code">
+  &nbsp;
+  <img src="docs/images/phone-tokens.webp" width="23%" alt="iPhone: token yang dipakai dalam 7 hari terakhir, per hari dan per model">
+</p>
+
+<p align="center"><sub>Tanyakan perkembangan · Izinkan perintah · Kirim balik tinjauan · Lihat token yang terpakai</sub></p>
 
 ### Di server Anda sendiri, dari browser mana pun
 
@@ -71,7 +155,6 @@ Duolo adalah inti Rust dalam cangkang Tauri yang memakai WebView bawaan sistem, 
 - **Tidak berhenti di batas penggunaan.** Masuk ke beberapa akun Claude atau ChatGPT. Ketika satu habis, tugas pindah ke akun berikutnya dan melanjutkan percakapan yang sama.
 - **Lihat ke mana token Anda pergi.** Satu halaman menampilkan token yang dipakai agen Anda dalam sehari, seminggu, atau hingga 90 hari, per agen dan model, termasuk sesi yang dijalankan di luar Duolo.
 - **Tidak ada yang hilang.** Menutup tugas akan meng-commit perubahan yang belum di-commit ke branch-nya terlebih dahulu. Merge tidak pernah menyentuh salinan kerja Anda jika hal itu bisa menghilangkan sesuatu.
-- **Ponsel Anda, terenkripsi end-to-end.** Pantau tugas, jawab agen, mulai tugas baru, merge atau buka pull request, dan buka halaman server pengembangan Anda. Lihat terminal agen mana pun persis seperti di komputer Anda dan ketik langsung di sana. Server Duolo hanya meneruskan pesan yang tidak bisa dibacanya.
 - **Otomatisasi.** Jalankan sesuatu sesuai jadwal. Anda juga cukup bilang ke agen "setiap hari kerja jam 9, …".
 - **14 bahasa** di aplikasi, baris perintah, antarmuka terminal, dan aplikasi ponsel.
 
@@ -115,64 +198,6 @@ Aplikasi Electron membawa Chromium dan Node.js sendiri; jendela Duolo memakai We
 
 Diukur di Mac Apple silicon dengan [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 melawan Orca 1.4.301, masing-masing dengan sepuluh tugas Claude Code, menghitung proses aplikasi itu sendiri dan perintah git yang dijalankannya, bukan agennya. Ukuran unduhan adalah Duolo 0.2.30 dan Orca 1.4.309; ukuran ponsel adalah ukuran di App Store dan APK universal. Fitur Orca diambil dari README dan situs webnya pada Desember 2026; "–" berarti kami tidak menemukannya di sana.
 
-## Instalasi
-
-**macOS dan Linux**, di terminal:
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh
-```
-
-**Homebrew** (macOS):
-
-```sh
-brew install --cask ottermind/duolo/duolo
-```
-
-**Windows**, di PowerShell:
-
-```powershell
-irm https://duolo.ottermind.cn/install.ps1 | iex
-```
-
-Skrip memilih build untuk sistem Anda, memeriksanya, memasang aplikasi, dan menaruh perintah `duolo` di PATH Anda. Anda juga bisa mengunduh paket (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) dari [rilis terbaru](https://github.com/OtterMind/duolo/releases/latest). Duolo memperbarui dirinya sendiri.
-
-**Ponsel:** pindai kode QR unduhan di Pengaturan → Ponsel di komputer Anda, atau pasang Duolo dari [App Store](https://apps.apple.com/id/app/duolo/id6839929556) atau [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (atau `.apk` di rilis terbaru). Lalu pasangkan dengan kode QR di tempat yang sama.
-
-**Di server Linux, untuk dipakai dari browser:**
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
-duolo serve --web   # terus berjalan sampai Anda menghentikannya
-duolo web link      # di terminal lain: mencetak tautan untuk masuk dari browser
-```
-
-Duolo mendengarkan di `127.0.0.1:7420` pada server. Akses dari tempat lain, systemd, dan Docker ada di [Panduan](docs/guide.md#duolo-in-a-browser) (bahasa Inggris).
-
-Anda juga memerlukan git dan setidaknya satu CLI agen. Duolo bisa memasang Claude Code dan Codex untuk Anda dan memasukkan Anda dengan akun Claude atau ChatGPT. Opsi instalasi, semua paket, instalasi khusus baris perintah untuk server, dan build dari kode sumber ada di [Panduan](docs/guide.md#install) (bahasa Inggris).
-
-## Mulai cepat
-
-1. **Tambahkan proyek** (`⌘O`): buka folder, clone satu atau beberapa repositori dari GitHub atau GitLab, atau pilih repositori yang ditemukan Duolo di komputer Anda. Untuk pekerjaan sekali jalan tanpa proyek, tekan `⌘⌥N` untuk tugas cepat.
-2. **Jelaskan tugasnya** (`⌘N`): ketik atau ucapkan apa yang Anda inginkan lalu tekan Enter. Duolo membuat branch dan worktree lalu memulai agen. Atau beri tahu Duolo Bot, dan ia akan memulai tugas untuk Anda.
-3. **Tinjau** (`⌘⇧R`): agen kedua meninjau perubahan dan Anda mengirim balik temuannya. Lalu buka Perubahan untuk me-merge branch atau membuat pull request.
-
-Dari baris perintah:
-
-```sh
-cd ~/code/shop
-duolo                                                                # buka Duolo dengan repositori ini
-duolo new "Ekspor pesanan sebagai CSV, filter berdasarkan tanggal"   # buat tugas tanpa membuka aplikasi
-duolo new --issue 123                                                # buat tugas dari issue #123 GitHub atau GitLab
-duolo new --repo api --repo web "Ganti nama userId"                  # satu tugas di dua repositori
-duolo new --no-project "Ubah CSV ini menjadi JSON"                   # tugas cepat, tanpa proyek atau git
-duolo review 3 -r codex                                              # minta Codex meninjau tugas 3
-duolo handoff 3 --to gemini --fork                                   # Gemini mencoba di tugas baru; tugas 3 tetap berjalan
-duolo pr 3                                                           # push branch tugas 3 dan buka pull request
-duolo tui                                                            # antarmuka terminal, praktis lewat SSH
-duolo serve --web                                                    # pakai Duolo di browser, dari server Anda sendiri
-```
-
 ## Komunitas
 
 - **Di dalam aplikasi.** Tombol bergambar orang di bagian atas bilah samping membuka komunitas Duolo di samping tugas Anda. Laporkan bug, minta fitur, dan dapatkan jawaban di sana, tanpa meninggalkan pekerjaan.
@@ -180,6 +205,26 @@ duolo serve --web                                                    # pakai Duo
 - **GitHub.** [Issue](https://github.com/OtterMind/duolo/issues) juga kami baca.
 
 <p align="center"><img src="docs/images/wechat-group.png" width="280" alt="Kode QR grup WeChat Duolo"></p>
+
+## Kontributor
+
+Terima kasih kepada semua orang yang membuat Duolo lebih baik lewat pull request mereka:
+
+<p>
+  <a href="https://github.com/openai0229"><img src="https://github.com/openai0229.png?size=96" width="48" height="48" alt="openai0229" title="openai0229"></a>
+  <a href="https://github.com/veyliss"><img src="https://github.com/veyliss.png?size=96" width="48" height="48" alt="veyliss" title="veyliss"></a>
+  <a href="https://github.com/HandSonic"><img src="https://github.com/HandSonic.png?size=96" width="48" height="48" alt="HandSonic" title="HandSonic"></a>
+  <a href="https://github.com/InsaneLighter"><img src="https://github.com/InsaneLighter.png?size=96" width="48" height="48" alt="InsaneLighter" title="InsaneLighter"></a>
+  <a href="https://github.com/shanhexi"><img src="https://github.com/shanhexi.png?size=96" width="48" height="48" alt="shanhexi" title="shanhexi"></a>
+  <a href="https://github.com/psxjoy"><img src="https://github.com/psxjoy.png?size=96" width="48" height="48" alt="psxjoy" title="psxjoy"></a>
+  <a href="https://github.com/wolfboys"><img src="https://github.com/wolfboys.png?size=96" width="48" height="48" alt="wolfboys" title="wolfboys"></a>
+  <a href="https://github.com/krasuschen"><img src="https://github.com/krasuschen.png?size=96" width="48" height="48" alt="krasuschen" title="krasuschen"></a>
+  <a href="https://github.com/liuyaanng"><img src="https://github.com/liuyaanng.png?size=96" width="48" height="48" alt="liuyaanng" title="liuyaanng"></a>
+  <a href="https://github.com/Pika-Yalei"><img src="https://github.com/Pika-Yalei.png?size=96" width="48" height="48" alt="Pika-Yalei" title="Pika-Yalei"></a>
+  <a href="https://github.com/wavexzore"><img src="https://github.com/wavexzore.png?size=96" width="48" height="48" alt="wavexzore" title="wavexzore"></a>
+  <a href="https://github.com/xiangmingAI"><img src="https://github.com/xiangmingAI.png?size=96" width="48" height="48" alt="xiangmingAI" title="xiangmingAI"></a>
+  <a href="https://github.com/Yuzuru0822"><img src="https://github.com/Yuzuru0822.png?size=96" width="48" height="48" alt="Yuzuru0822" title="Yuzuru0822"></a>
+</p>
 
 ## Berkontribusi
 

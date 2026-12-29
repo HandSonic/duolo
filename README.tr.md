@@ -14,15 +14,79 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <b>Türkçe</b> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
-<p align="center"><img src="server/site/shots/desktop.webp" width="900" alt="Duolo penceresinin tamamı: yan yana dört görev, yazan Claude Code, onayınızı bekleyen Codex, incelenen Gemini CLI değişikliği ve iki sorun bulan bir Claude Code incelemesi"></p>
-
-<p align="center">
-  <img src="server/site/shots/phone-bot.webp" height="420" alt="iPhone'da Duolo Bot: ne yapılacağını söylersiniz, o da sizi neyin beklediğini söyler">
-  &nbsp;&nbsp;
-  <img src="server/site/shots/phone-tasks.webp" height="420" alt="iPhone'da Duolo: tüm projelerin görevleri, ikisi sizi bekliyor">
-</p>
+<p align="center"><img src="docs/images/tasks.webp" width="900" alt="Duolo: solda iki projenin sekiz görevi, sağda yan yana çalışan ikisi: sohbette Claude Code, terminalinde Codex"></p>
 
 Duolo, kodlama ajanlarını paralel çalıştırmak için bir masaüstü uygulamasıdır. Her görevin kendi git dalı ve worktree'si vardır, içinde ajanın gerçek CLI'ı çalışır. İkinci bir model işi inceler ve tüm bunları tek bir bot sizin yerinize yürütebilir. Her şey kendi bilgisayarınızda veya sunucunuzda, kendi hesaplarınızla çalışır. macOS, Windows ve Linux, ayrıca [iPhone](https://apps.apple.com/tr/app/duolo/id6839929556) ve [Android](https://play.google.com/store/apps/details?id=io.duolo.app) uygulamaları.
+
+<p align="center">
+  <a href="https://github.com/OtterMind/duolo"><img src="docs/images/star.svg" width="220" height="72" alt="Star"></a><br>
+  Duolo size zaman kazandırıyorsa, bir yıldız başkalarının da onu bulmasına yardımcı olur.
+</p>
+
+## Kurulum
+
+| macOS 12+ | Windows 10 / 11 | Linux |
+|---|---|---|
+| **[İndir .dmg](https://duolo.ottermind.cn/download/mac)** | **[İndir .exe](https://duolo.ottermind.cn/download/windows)** | **[İndir .AppImage](https://duolo.ottermind.cn/download/appimage)** |
+| Apple silicon ve Intel | x64 · [.msi](https://duolo.ottermind.cn/download/windows-msi) | x86_64 · [.deb](https://duolo.ottermind.cn/download/deb) · [.rpm](https://duolo.ottermind.cn/download/rpm) · [ARM ve tüm paketler](https://github.com/OtterMind/duolo/releases/latest) |
+
+Komut satırını mı tercih edersiniz? Tek bir komutla da kurulur.
+
+**macOS ve Linux**, bir terminalde:
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh
+```
+
+**Homebrew** (macOS):
+
+```sh
+brew install --cask ottermind/duolo/duolo
+```
+
+**Windows**, PowerShell'de:
+
+```powershell
+irm https://duolo.ottermind.cn/install.ps1 | iex
+```
+
+Betik sisteminize uygun sürümü seçer, doğrular, uygulamayı kurar ve `duolo` komutunu PATH'inize ekler. Duolo kendini günceller.
+
+**Telefon:** bilgisayarınızda Ayarlar → Telefon'daki indirme QR kodunu taratın ya da Duolo'yu [App Store](https://apps.apple.com/tr/app/duolo/id6839929556) veya [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)'den (ya da en son sürümdeki `.apk` ile) yükleyin. Ardından aynı yerdeki QR koduyla eşleyin.
+
+**Bir Linux sunucusunda, tarayıcıdan kullanmak için:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # siz durdurana kadar çalışır
+duolo web link      # başka bir terminalde: tarayıcıda oturum açan bir bağlantı yazdırır
+```
+
+Sunucunun `127.0.0.1:7420` adresini dinler. Başka yerden erişim, systemd ve Docker [Kılavuz](docs/guide.md#duolo-in-a-browser)'da (İngilizce).
+
+Ayrıca git ve en az bir ajan CLI'ı gerekir. Duolo, Claude Code ve Codex'i sizin için kurabilir ve Claude veya ChatGPT hesabınızla giriş yapmanızı sağlayabilir. Kurulum seçenekleri, tüm paketler, sunucular için yalnızca komut satırı kurulumu ve kaynaktan derleme [Kılavuz](docs/guide.md#install)'da (İngilizce).
+
+## Hızlı başlangıç
+
+1. **Proje ekleyin** (`⌘O`): bir klasör açın, GitHub'dan veya GitLab'dan bir ya da daha fazla depo klonlayın veya Duolo'nun bilgisayarınızda bulduğu bir depoyu seçin. Projesiz tek seferlik bir iş için hızlı görev açmak üzere `⌘⌥N`'ye basın.
+2. **Görevi anlatın** (`⌘N`): ne istediğinizi yazın ya da söyleyin ve Enter'a basın. Duolo bir dal ve worktree oluşturur ve ajanı başlatır. Ya da Duolo Bot'a söyleyin, görevleri sizin için o başlatsın.
+3. **İnceleyin** (`⌘⇧R`): ikinci bir ajan değişikliği inceler, siz de bulgularını geri gönderirsiniz. Sonra dalı birleştirmek ya da pull request oluşturmak için Değişiklikler'i açın.
+
+Komut satırından:
+
+```sh
+cd ~/code/shop
+duolo                                                                 # Duolo'yu bu depoyla aç
+duolo new "Siparişleri CSV olarak dışa aktar, tarihe göre filtrele"   # uygulamayı açmadan görev oluştur
+duolo new --issue 123                                                 # GitHub veya GitLab issue #123'ten görev oluştur
+duolo new --repo api --repo web "userId'yi yeniden adlandır"          # iki depoya yayılan tek görev
+duolo new --no-project "Bu CSV'leri JSON'a dönüştür"                  # hızlı görev, proje ve git yok
+duolo review 3 -r codex                                               # 3. görevi Codex'e incelet
+duolo handoff 3 --to gemini --fork                                    # Gemini yeni bir görevde dener; 3. görev devam eder
+duolo pr 3                                                            # 3. görevin dalını push'la ve pull request aç
+duolo tui                                                             # terminal arayüzü, SSH üzerinden kullanışlı
+duolo serve --web                                                     # Duolo'yu kendi sunucunuzdan tarayıcıda kullanın
+```
 
 ## Tasarım ilkeleri
 
@@ -47,9 +111,29 @@ Duolo, kodlama ajanlarını paralel çalıştırmak için bir masaüstü uygulam
 
 Her diff'i kendiniz okumak zorunda değilsiniz. Herhangi bir ajan, commit edilmemiş değişiklikleri de içeren geçici bir kopyada başka bir ajanın işini inceleyebilir. Bulgular P0'dan (birleştirilince bozulur) P2'ye kadar numaralanır ve tek tıkla yazana geri gider. Yazan her birini yanıtlar: düzeltildi ya da değiştirilmeyecek ve nedeni. Reddettiklerine siz karar verirsiniz. Sonraki tur düzeltmeleri ve o zamandan beri değişenleri kontrol eder, çözülmüş olanı yeniden açmaz. Memnun kaldığınızda aynı pencereden birleştirin ya da pull request açın.
 
+<p align="center"><img src="docs/images/review.webp" width="900" alt="Claude Code'un işinin yanında Codex'in incelemesi: düzeltilecek tek şey, tek tıkla geri gönderilir"></p>
+
 ### Tüm görevleriniz için tek bir bot
 
 Kenar çubuğunun en üstüne sabitlenmiş Duolo Bot, başlangıç noktanızdır. Tüm projelerinizde ne istediğinizi ona söyleyin. İşi görevlere böler, birbirine bağlı adımları tek görevde tutar, ajanları seçip başlatır ve kimin neyi aldığını tek satırda söyler. Sonra takip eder: kendine hatırlatıcılar kurar, görevler durduğunda onlara bakar ve yalnızca bir karar gerektiğinde size döner. Büyük planlar onayınızı bekler. Birleştirme, push, pull request ve eklenti kurma her zaman bekler; bu kural bota bırakılmaz, kodla zorunlu kılınır. Seçtiğiniz ajan üzerinde çalışır, nasıl çalışmayı sevdiğinizi düzenleyebileceğiniz bir `memory.md` dosyasında hatırlar ve telefonunuzda gördüğünüz ilk ekran odur.
+
+<p align="center"><img src="docs/images/bot.webp" width="900" alt="Duolo Bot: tek bir mesaj üç ajan için üç göreve dönüştü ve her birinin nasıl gittiğini söylüyor"></p>
+
+### Telefonunuz, uçtan uca şifreli
+
+Görevleri takip edin, ajanlara yanıt verin, yenilerini başlatın, birleştirin ya da pull request açın ve geliştirme sunucunuzun sayfasını açın. Herhangi bir ajanın terminalini bilgisayarınızdaki haliyle görün ve içine yazın. Duolo sunucusu yalnızca okuyamadığı mesajları iletir.
+
+<p align="center">
+  <img src="docs/images/phone-bot.webp" width="23%" alt="iPhone'da Duolo Bot: nasıl gittiğini sorun, sizi neyin beklediğini söylesin">
+  &nbsp;
+  <img src="docs/images/phone-ask.webp" width="23%" alt="iPhone: Claude Code testleri çalıştırmak istiyor, siz izin veriyor ya da reddediyorsunuz">
+  &nbsp;
+  <img src="docs/images/phone-review.webp" width="23%" alt="iPhone: Codex'in incelemesi ve sorunu Claude Code'a gönderen bir düğme">
+  &nbsp;
+  <img src="docs/images/phone-tokens.webp" width="23%" alt="iPhone: son 7 günde kullanılan token'lar, güne ve modele göre">
+</p>
+
+<p align="center"><sub>Nasıl gittiğini sorun · Bir komuta izin verin · İncelemeyi geri gönderin · Kullanılan token'ları görün</sub></p>
 
 ### Kendi sunucunuzda, herhangi bir tarayıcıdan
 
@@ -71,7 +155,6 @@ Duolo, sistemin kendi WebView'ını kullanan bir Tauri kabuğu içinde Rust çek
 - **Kullanım sınırında durmaz.** Birden çok Claude veya ChatGPT hesabıyla giriş yapın. Biri tükenince görev bir sonrakine geçer ve aynı konuşmayı sürdürür.
 - **Token'ların nereye gittiğini görün.** Tek bir sayfa, ajanlarınızın bir günde, bir haftada ya da 90 güne kadar kullandığı token'ları ajan ve model bazında gösterir; Duolo dışında çalıştırılan oturumlar da dahildir.
 - **Hiçbir şey kaybolmaz.** Bir görevi kapatmak önce commit edilmemiş değişikliklerini kendi dalına commit eder. Birleştirme, bir şey kaybettirebilecekse kendi çalışma kopyanıza asla dokunmaz.
-- **Telefonunuz, uçtan uca şifreli.** Görevleri takip edin, ajanlara yanıt verin, yenilerini başlatın, birleştirin ya da pull request açın ve geliştirme sunucunuzun sayfasını açın. Herhangi bir ajanın terminalini bilgisayarınızdaki haliyle görün ve içine yazın. Duolo sunucusu yalnızca okuyamadığı mesajları iletir.
 - **Otomasyonlar.** İşleri bir takvime göre çalıştırın. Bir ajana sadece "her iş günü saat 9'da, …" da diyebilirsiniz.
 - Uygulamada, komut satırında, terminal arayüzünde ve telefon uygulamalarında **14 dil**.
 
@@ -115,64 +198,6 @@ Bir Electron uygulaması kendi Chromium ve Node.js'ini taşır; Duolo'nun pencer
 
 Apple silicon bir Mac'te [scripts/measure-resources.py](scripts/measure-resources.py) ile ölçüldü: Duolo 0.2.34'e karşı Orca 1.4.301, her birinde on Claude Code görevi; ajanlar değil, uygulamanın kendi süreçleri ve çalıştırdığı git komutları sayıldı. İndirme boyutları Duolo 0.2.30 ve Orca 1.4.309 içindir; telefon boyutları App Store boyutu ve evrensel APK'dır. Orca'nın özellikleri Aralık 2026'daki README'sinden ve web sitesinden alınmıştır; "–" orada bulamadığımız anlamına gelir.
 
-## Kurulum
-
-**macOS ve Linux**, bir terminalde:
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh
-```
-
-**Homebrew** (macOS):
-
-```sh
-brew install --cask ottermind/duolo/duolo
-```
-
-**Windows**, PowerShell'de:
-
-```powershell
-irm https://duolo.ottermind.cn/install.ps1 | iex
-```
-
-Betik sisteminize uygun sürümü seçer, doğrular, uygulamayı kurar ve `duolo` komutunu PATH'inize ekler. [En son sürümden](https://github.com/OtterMind/duolo/releases/latest) bir paket (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) de indirebilirsiniz. Duolo kendini günceller.
-
-**Telefon:** bilgisayarınızda Ayarlar → Telefon'daki indirme QR kodunu taratın ya da Duolo'yu [App Store](https://apps.apple.com/tr/app/duolo/id6839929556) veya [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)'den (ya da en son sürümdeki `.apk` ile) yükleyin. Ardından aynı yerdeki QR koduyla eşleyin.
-
-**Bir Linux sunucusunda, tarayıcıdan kullanmak için:**
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
-duolo serve --web   # siz durdurana kadar çalışır
-duolo web link      # başka bir terminalde: tarayıcıda oturum açan bir bağlantı yazdırır
-```
-
-Sunucunun `127.0.0.1:7420` adresini dinler. Başka yerden erişim, systemd ve Docker [Kılavuz](docs/guide.md#duolo-in-a-browser)'da (İngilizce).
-
-Ayrıca git ve en az bir ajan CLI'ı gerekir. Duolo, Claude Code ve Codex'i sizin için kurabilir ve Claude veya ChatGPT hesabınızla giriş yapmanızı sağlayabilir. Kurulum seçenekleri, tüm paketler, sunucular için yalnızca komut satırı kurulumu ve kaynaktan derleme [Kılavuz](docs/guide.md#install)'da (İngilizce).
-
-## Hızlı başlangıç
-
-1. **Proje ekleyin** (`⌘O`): bir klasör açın, GitHub'dan veya GitLab'dan bir ya da daha fazla depo klonlayın veya Duolo'nun bilgisayarınızda bulduğu bir depoyu seçin. Projesiz tek seferlik bir iş için hızlı görev açmak üzere `⌘⌥N`'ye basın.
-2. **Görevi anlatın** (`⌘N`): ne istediğinizi yazın ya da söyleyin ve Enter'a basın. Duolo bir dal ve worktree oluşturur ve ajanı başlatır. Ya da Duolo Bot'a söyleyin, görevleri sizin için o başlatsın.
-3. **İnceleyin** (`⌘⇧R`): ikinci bir ajan değişikliği inceler, siz de bulgularını geri gönderirsiniz. Sonra dalı birleştirmek ya da pull request oluşturmak için Değişiklikler'i açın.
-
-Komut satırından:
-
-```sh
-cd ~/code/shop
-duolo                                                                 # Duolo'yu bu depoyla aç
-duolo new "Siparişleri CSV olarak dışa aktar, tarihe göre filtrele"   # uygulamayı açmadan görev oluştur
-duolo new --issue 123                                                 # GitHub veya GitLab issue #123'ten görev oluştur
-duolo new --repo api --repo web "userId'yi yeniden adlandır"          # iki depoya yayılan tek görev
-duolo new --no-project "Bu CSV'leri JSON'a dönüştür"                  # hızlı görev, proje ve git yok
-duolo review 3 -r codex                                               # 3. görevi Codex'e incelet
-duolo handoff 3 --to gemini --fork                                    # Gemini yeni bir görevde dener; 3. görev devam eder
-duolo pr 3                                                            # 3. görevin dalını push'la ve pull request aç
-duolo tui                                                             # terminal arayüzü, SSH üzerinden kullanışlı
-duolo serve --web                                                     # Duolo'yu kendi sunucunuzdan tarayıcıda kullanın
-```
-
 ## Topluluk
 
 - **Uygulamanın içinde.** Kenar çubuğunun üstündeki kişiler düğmesi, Duolo topluluğunu görevlerinizin yanında açar. Hata bildirin, özellik isteyin ve yanıt alın; işinizden ayrılmadan.
@@ -180,6 +205,26 @@ duolo serve --web                                                     # Duolo'yu
 - **GitHub.** [Issue'lar](https://github.com/OtterMind/duolo/issues) da okunuyor.
 
 <p align="center"><img src="docs/images/wechat-group.png" width="280" alt="Duolo WeChat grubunun QR kodu"></p>
+
+## Katkıda bulunanlar
+
+Pull request'leriyle Duolo'yu daha iyi hale getiren herkese teşekkürler:
+
+<p>
+  <a href="https://github.com/openai0229"><img src="https://github.com/openai0229.png?size=96" width="48" height="48" alt="openai0229" title="openai0229"></a>
+  <a href="https://github.com/veyliss"><img src="https://github.com/veyliss.png?size=96" width="48" height="48" alt="veyliss" title="veyliss"></a>
+  <a href="https://github.com/HandSonic"><img src="https://github.com/HandSonic.png?size=96" width="48" height="48" alt="HandSonic" title="HandSonic"></a>
+  <a href="https://github.com/InsaneLighter"><img src="https://github.com/InsaneLighter.png?size=96" width="48" height="48" alt="InsaneLighter" title="InsaneLighter"></a>
+  <a href="https://github.com/shanhexi"><img src="https://github.com/shanhexi.png?size=96" width="48" height="48" alt="shanhexi" title="shanhexi"></a>
+  <a href="https://github.com/psxjoy"><img src="https://github.com/psxjoy.png?size=96" width="48" height="48" alt="psxjoy" title="psxjoy"></a>
+  <a href="https://github.com/wolfboys"><img src="https://github.com/wolfboys.png?size=96" width="48" height="48" alt="wolfboys" title="wolfboys"></a>
+  <a href="https://github.com/krasuschen"><img src="https://github.com/krasuschen.png?size=96" width="48" height="48" alt="krasuschen" title="krasuschen"></a>
+  <a href="https://github.com/liuyaanng"><img src="https://github.com/liuyaanng.png?size=96" width="48" height="48" alt="liuyaanng" title="liuyaanng"></a>
+  <a href="https://github.com/Pika-Yalei"><img src="https://github.com/Pika-Yalei.png?size=96" width="48" height="48" alt="Pika-Yalei" title="Pika-Yalei"></a>
+  <a href="https://github.com/wavexzore"><img src="https://github.com/wavexzore.png?size=96" width="48" height="48" alt="wavexzore" title="wavexzore"></a>
+  <a href="https://github.com/xiangmingAI"><img src="https://github.com/xiangmingAI.png?size=96" width="48" height="48" alt="xiangmingAI" title="xiangmingAI"></a>
+  <a href="https://github.com/Yuzuru0822"><img src="https://github.com/Yuzuru0822.png?size=96" width="48" height="48" alt="Yuzuru0822" title="Yuzuru0822"></a>
+</p>
 
 ## Katkıda bulunma
 

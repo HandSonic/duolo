@@ -14,15 +14,79 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <b>日本語</b> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
-<p align="center"><img src="server/site/shots/desktop.webp" width="900" alt="Duolo のウィンドウ全体：4 つのタスクが並び、Claude Code が書き、Codex があなたの承認を待ち、Gemini CLI の変更がレビュー中で、Claude Code のレビューが 2 件の問題を見つけている"></p>
-
-<p align="center">
-  <img src="server/site/shots/phone-bot.webp" height="420" alt="iPhone の Duolo Bot：やりたいことを伝えると、あなた待ちのものを教えてくれる">
-  &nbsp;&nbsp;
-  <img src="server/site/shots/phone-tasks.webp" height="420" alt="iPhone の Duolo：すべてのプロジェクトのタスク、うち 2 つがあなた待ち">
-</p>
+<p align="center"><img src="docs/images/tasks.webp" width="900" alt="Duolo：左に 2 つのプロジェクトの 8 つのタスク、右に 2 つのタスクを並べて同時に実行。Claude Code はチャット、Codex はターミナル"></p>
 
 Duolo はコーディングエージェントを並列に動かすデスクトップアプリです。タスクごとに専用の git ブランチと worktree があり、その中でエージェント本来の CLI が動きます。書き上がった作業は別のモデルがレビューし、そのすべてをひとつの Bot に任せることもできます。すべてあなた自身のパソコンやサーバー上で、あなた自身のアカウントで動きます。macOS、Windows、Linux に対応し、[iPhone](https://apps.apple.com/jp/app/duolo/id6839929556) と [Android](https://play.google.com/store/apps/details?id=io.duolo.app) のアプリもあります。
+
+<p align="center">
+  <a href="https://github.com/OtterMind/duolo"><img src="docs/images/star.svg" width="220" height="72" alt="Star"></a><br>
+  Duolo が役に立ったら、スターを付けてもらえると、ほかの人にも見つけてもらいやすくなります。
+</p>
+
+## インストール
+
+| macOS 12+ | Windows 10 / 11 | Linux |
+|---|---|---|
+| **[ダウンロード .dmg](https://duolo.ottermind.cn/download/mac)** | **[ダウンロード .exe](https://duolo.ottermind.cn/download/windows)** | **[ダウンロード .AppImage](https://duolo.ottermind.cn/download/appimage)** |
+| Apple シリコンと Intel に対応 | x64 · [.msi](https://duolo.ottermind.cn/download/windows-msi) | x86_64 · [.deb](https://duolo.ottermind.cn/download/deb) · [.rpm](https://duolo.ottermind.cn/download/rpm) · [ARM 版とすべてのパッケージ](https://github.com/OtterMind/duolo/releases/latest) |
+
+コマンドラインなら、コマンド 1 つでもインストールできます。
+
+**macOS と Linux**、ターミナルで：
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh
+```
+
+**Homebrew**（macOS）：
+
+```sh
+brew install --cask ottermind/duolo/duolo
+```
+
+**Windows**、PowerShell で：
+
+```powershell
+irm https://duolo.ottermind.cn/install.ps1 | iex
+```
+
+スクリプトがお使いのシステムに合ったビルドを選び、検証してアプリをインストールし、`duolo` コマンドを PATH に追加します。Duolo は自動でアップデートします。
+
+**スマートフォン：**パソコンの「設定 → スマホ」にあるダウンロード用 QR コードを読み取るか、[App Store](https://apps.apple.com/jp/app/duolo/id6839929556) または [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)（または最新リリースの `.apk`）から Duolo を入れてください。そのあと同じ場所の QR コードでペアリングします。
+
+**Linux サーバーに入れて、ブラウザーから使う：**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # 止めるまで動き続けます
+duolo web link      # 別のターミナルで：ブラウザーをサインインさせるリンクを表示
+```
+
+サーバーの `127.0.0.1:7420` で待ち受けます。ほかの場所からのアクセス、systemd、Docker については[ガイド](docs/guide.md#duolo-in-a-browser)（英語）をご覧ください。
+
+git と、少なくともひとつのエージェント CLI も必要です。Duolo は Claude Code と Codex をインストールし、Claude または ChatGPT のアカウントでサインインさせることもできます。インストールの選択肢、各パッケージ、サーバー向けのコマンドラインのみのインストール、ソースからのビルドは[ガイド](docs/guide.md#install)（英語）にあります。
+
+## クイックスタート
+
+1. **プロジェクトを追加**（`⌘O`）：フォルダーを開くか、GitHub や GitLab からリポジトリをひとつ以上クローンするか、Duolo がパソコン上で見つけたリポジトリを選びます。プロジェクトのいらない単発の作業なら、`⌘⌥N` でクイックタスクを作れます。
+2. **タスクを説明**（`⌘N`）：やりたいことを入力するか話して、Enter を押します。Duolo がブランチと worktree を作り、エージェントを起動します。Duolo Bot に伝えれば、タスクの起動まで任せられます。
+3. **レビュー**（`⌘⇧R`）：別のエージェントが変更をレビューし、あなたが指摘を戻します。その後「変更」を開いて、ブランチをマージするかプルリクエストを作ります。
+
+コマンドラインから：
+
+```sh
+cd ~/code/shop
+duolo                                                  # このリポジトリで Duolo を開く
+duolo new "注文を CSV で出力、日付で絞り込み"            # アプリを開かずにタスクを作成
+duolo new --issue 123                                  # GitHub や GitLab の issue #123 からタスクを作成
+duolo new --repo api --repo web "userId の名前を変更"    # 2 つのリポジトリにまたがるひとつのタスク
+duolo new --no-project "この CSV を JSON に変換"         # クイックタスク、プロジェクトも git もなし
+duolo review 3 -r codex                                # タスク 3 を Codex にレビューさせる
+duolo handoff 3 --to gemini --fork                     # Gemini が新しいタスクで試す。タスク 3 はそのまま続く
+duolo pr 3                                             # タスク 3 のブランチをプッシュしてプルリクエストを作成
+duolo tui                                              # ターミナル UI（SSH 越しに便利）
+duolo serve --web                                      # 自分のサーバーの Duolo をブラウザーで使う
+```
 
 ## 設計の考え方
 
@@ -47,9 +111,29 @@ Duolo はコーディングエージェントを並列に動かすデスクト�
 
 diff をすべて自分で読む必要はありません。どのエージェントも、未コミットの変更を含む使い捨てのコピーで、別のエージェントの作業をレビューできます。指摘には P0（マージすると壊れる）から P2 まで番号が付き、ワンクリックで書いた側に戻せます。書いた側は一件ずつ「修正した」か「変えない、その理由」で答えます。断られたものはあなたが判断します。次のラウンドでは修正と前回以降の変更を確認し、決着済みのことは蒸し返しません。納得したら、同じ画面からマージするかプルリクエストを作れます。
 
+<p align="center"><img src="docs/images/review.webp" width="900" alt="Claude Code の作業の横に Codex のレビュー：直す点が 1 件、ワンクリックで差し戻せる"></p>
+
 ### すべてのタスクを、ひとつの Bot で
 
 サイドバーの一番上に固定された Duolo Bot が出発点です。やりたいことを、プロジェクトをまたいで伝えてください。Bot は作業をタスクに分け（依存する手順はひとつのタスクにまとめ）、エージェントを選んで起動し、誰が何を担当したかを一行で知らせます。その後もフォローを続け、自分でリマインダーを設定し、タスクが止まったら様子を見に行き、判断が必要なときだけあなたに戻ってきます。大きな計画はあなたの承認を待ちます。マージ、プッシュ、プルリクエスト、プラグインのインストールは常に確認を求め、このルールは Bot 任せではなくコードで強制されています。Bot はあなたが選んだエージェントの上で動き、あなたの仕事の好みを編集できる `memory.md` に記録し、スマートフォンでは最初の画面が Bot です。
+
+<p align="center"><img src="docs/images/bot.webp" width="900" alt="Duolo Bot：1 つのメッセージを 3 つのタスクに分けて 3 つのエージェントに渡し、それぞれの進み具合を伝える"></p>
+
+### スマートフォンはエンドツーエンド暗号化
+
+タスクの確認、エージェントへの回答、新しいタスクの作成、マージやプルリクエスト、開発サーバーのページ表示ができます。どのエージェントのターミナルもパソコン上と同じ姿で見えて、そのまま入力もできます。Duolo のサーバーは読めないメッセージを中継するだけです。
+
+<p align="center">
+  <img src="docs/images/phone-bot.webp" width="23%" alt="iPhone の Duolo Bot：進み具合を聞くと、あなた待ちのものを教えてくれる">
+  &nbsp;
+  <img src="docs/images/phone-ask.webp" width="23%" alt="iPhone：Claude Code がテストの実行を求め、あなたが許可か拒否を選ぶ">
+  &nbsp;
+  <img src="docs/images/phone-review.webp" width="23%" alt="iPhone：Codex のレビュー。ボタン 1 つで指摘を Claude Code に送れる">
+  &nbsp;
+  <img src="docs/images/phone-tokens.webp" width="23%" alt="iPhone：直近 7 日間に使ったトークンを日別・モデル別に表示">
+</p>
+
+<p align="center"><sub>進み具合を聞く · コマンドを許可する · レビューの指摘を差し戻す · トークン使用量を見る</sub></p>
 
 ### 自分のサーバーに置いて、どのブラウザーからでも
 
@@ -71,7 +155,6 @@ Duolo は Rust のコアを Tauri のシェルに収め、システム標準の 
 - **利用上限で止まらない。** Claude や ChatGPT のアカウントを複数登録できます。ひとつが上限に達すると、タスクは次のアカウントに移って同じ会話を続けます。
 - **トークンの行き先が見える。** 1 日、1 週間、最大 90 日でエージェントが使ったトークンを、エージェント別・モデル別に 1 ページで表示します。Duolo の外で動かしたセッションも含みます。
 - **何も失われない。** タスクを閉じる前に、未コミットの変更をそのブランチにコミットします。何かが失われる恐れがあるとき、マージはあなたの作業コピーに触れません。
-- **スマートフォンはエンドツーエンド暗号化。** タスクの確認、エージェントへの回答、新しいタスクの作成、マージやプルリクエスト、開発サーバーのページ表示ができます。どのエージェントのターミナルもパソコン上と同じ姿で見えて、そのまま入力もできます。Duolo のサーバーは読めないメッセージを中継するだけです。
 - **オートメーション。** スケジュールに沿って実行します。エージェントに「平日の毎朝 9 時に……」と頼むだけでも設定できます。
 - **14 言語**に対応：アプリ、コマンドライン、ターミナル UI、スマートフォンアプリ。
 
@@ -115,64 +198,6 @@ Electron アプリは Chromium と Node.js を丸ごと抱えていますが、D
 
 Apple シリコンの Mac で [scripts/measure-resources.py](scripts/measure-resources.py) を使って計測：Duolo 0.2.34 と Orca 1.4.301 で、それぞれ Claude Code のタスクを 10 個動かし、エージェントを除くアプリ自身のプロセスとアプリが実行する git コマンドを数えました。ダウンロードサイズは Duolo 0.2.30 と Orca 1.4.309、スマートフォンのサイズは App Store の表示サイズとユニバーサル APK です。Orca の機能は 2026 年 12 月時点の README と公式サイトに基づき、「–」はそこで見つからなかったことを示します。
 
-## インストール
-
-**macOS と Linux**、ターミナルで：
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh
-```
-
-**Homebrew**（macOS）：
-
-```sh
-brew install --cask ottermind/duolo/duolo
-```
-
-**Windows**、PowerShell で：
-
-```powershell
-irm https://duolo.ottermind.cn/install.ps1 | iex
-```
-
-スクリプトがお使いのシステムに合ったビルドを選び、検証してアプリをインストールし、`duolo` コマンドを PATH に追加します。[最新リリース](https://github.com/OtterMind/duolo/releases/latest)からパッケージ（`.dmg`、`.exe`、`.msi`、`.AppImage`、`.deb`、`.rpm`）をダウンロードすることもできます。Duolo は自動でアップデートします。
-
-**スマートフォン：**パソコンの「設定 → スマホ」にあるダウンロード用 QR コードを読み取るか、[App Store](https://apps.apple.com/jp/app/duolo/id6839929556) または [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)（または最新リリースの `.apk`）から Duolo を入れてください。そのあと同じ場所の QR コードでペアリングします。
-
-**Linux サーバーに入れて、ブラウザーから使う：**
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
-duolo serve --web   # 止めるまで動き続けます
-duolo web link      # 別のターミナルで：ブラウザーをサインインさせるリンクを表示
-```
-
-サーバーの `127.0.0.1:7420` で待ち受けます。ほかの場所からのアクセス、systemd、Docker については[ガイド](docs/guide.md#duolo-in-a-browser)（英語）をご覧ください。
-
-git と、少なくともひとつのエージェント CLI も必要です。Duolo は Claude Code と Codex をインストールし、Claude または ChatGPT のアカウントでサインインさせることもできます。インストールの選択肢、各パッケージ、サーバー向けのコマンドラインのみのインストール、ソースからのビルドは[ガイド](docs/guide.md#install)（英語）にあります。
-
-## クイックスタート
-
-1. **プロジェクトを追加**（`⌘O`）：フォルダーを開くか、GitHub や GitLab からリポジトリをひとつ以上クローンするか、Duolo がパソコン上で見つけたリポジトリを選びます。プロジェクトのいらない単発の作業なら、`⌘⌥N` でクイックタスクを作れます。
-2. **タスクを説明**（`⌘N`）：やりたいことを入力するか話して、Enter を押します。Duolo がブランチと worktree を作り、エージェントを起動します。Duolo Bot に伝えれば、タスクの起動まで任せられます。
-3. **レビュー**（`⌘⇧R`）：別のエージェントが変更をレビューし、あなたが指摘を戻します。その後「変更」を開いて、ブランチをマージするかプルリクエストを作ります。
-
-コマンドラインから：
-
-```sh
-cd ~/code/shop
-duolo                                                  # このリポジトリで Duolo を開く
-duolo new "注文を CSV で出力、日付で絞り込み"            # アプリを開かずにタスクを作成
-duolo new --issue 123                                  # GitHub や GitLab の issue #123 からタスクを作成
-duolo new --repo api --repo web "userId の名前を変更"    # 2 つのリポジトリにまたがるひとつのタスク
-duolo new --no-project "この CSV を JSON に変換"         # クイックタスク、プロジェクトも git もなし
-duolo review 3 -r codex                                # タスク 3 を Codex にレビューさせる
-duolo handoff 3 --to gemini --fork                     # Gemini が新しいタスクで試す。タスク 3 はそのまま続く
-duolo pr 3                                             # タスク 3 のブランチをプッシュしてプルリクエストを作成
-duolo tui                                              # ターミナル UI（SSH 越しに便利）
-duolo serve --web                                      # 自分のサーバーの Duolo をブラウザーで使う
-```
-
 ## コミュニティ
 
 - **アプリの中で。** サイドバー上部の人型アイコンのボタンを押すと、タスクの横に Duolo のコミュニティが開きます。バグの報告、機能の要望、質問への回答まで、作業を離れずにそこで済みます。
@@ -180,6 +205,26 @@ duolo serve --web                                      # 自分のサーバー�
 - **GitHub。** [Issues](https://github.com/OtterMind/duolo/issues) も読んでいます。
 
 <p align="center"><img src="docs/images/wechat-group.png" width="280" alt="Duolo の WeChat グループの QR コード"></p>
+
+## コントリビューター
+
+プルリクエストで Duolo をより良くしてくださったみなさん、ありがとうございます。
+
+<p>
+  <a href="https://github.com/openai0229"><img src="https://github.com/openai0229.png?size=96" width="48" height="48" alt="openai0229" title="openai0229"></a>
+  <a href="https://github.com/veyliss"><img src="https://github.com/veyliss.png?size=96" width="48" height="48" alt="veyliss" title="veyliss"></a>
+  <a href="https://github.com/HandSonic"><img src="https://github.com/HandSonic.png?size=96" width="48" height="48" alt="HandSonic" title="HandSonic"></a>
+  <a href="https://github.com/InsaneLighter"><img src="https://github.com/InsaneLighter.png?size=96" width="48" height="48" alt="InsaneLighter" title="InsaneLighter"></a>
+  <a href="https://github.com/shanhexi"><img src="https://github.com/shanhexi.png?size=96" width="48" height="48" alt="shanhexi" title="shanhexi"></a>
+  <a href="https://github.com/psxjoy"><img src="https://github.com/psxjoy.png?size=96" width="48" height="48" alt="psxjoy" title="psxjoy"></a>
+  <a href="https://github.com/wolfboys"><img src="https://github.com/wolfboys.png?size=96" width="48" height="48" alt="wolfboys" title="wolfboys"></a>
+  <a href="https://github.com/krasuschen"><img src="https://github.com/krasuschen.png?size=96" width="48" height="48" alt="krasuschen" title="krasuschen"></a>
+  <a href="https://github.com/liuyaanng"><img src="https://github.com/liuyaanng.png?size=96" width="48" height="48" alt="liuyaanng" title="liuyaanng"></a>
+  <a href="https://github.com/Pika-Yalei"><img src="https://github.com/Pika-Yalei.png?size=96" width="48" height="48" alt="Pika-Yalei" title="Pika-Yalei"></a>
+  <a href="https://github.com/wavexzore"><img src="https://github.com/wavexzore.png?size=96" width="48" height="48" alt="wavexzore" title="wavexzore"></a>
+  <a href="https://github.com/xiangmingAI"><img src="https://github.com/xiangmingAI.png?size=96" width="48" height="48" alt="xiangmingAI" title="xiangmingAI"></a>
+  <a href="https://github.com/Yuzuru0822"><img src="https://github.com/Yuzuru0822.png?size=96" width="48" height="48" alt="Yuzuru0822" title="Yuzuru0822"></a>
+</p>
 
 ## コントリビュート
 
