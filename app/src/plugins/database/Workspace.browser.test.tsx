@@ -571,6 +571,53 @@ it("asks about the table in view, unless it is taken out", async () => {
   await w.close();
 });
 
+it("cancels a pending table choice when search closes or the connection changes", async () => {
+  const w = await open({ library: [entry("a", "A"), entry("b", "B")] });
+  const search = async (term: string) => {
+    await w.press("Filter tables");
+    const input = w.box.querySelector<HTMLInputElement>(".db-side-tools input")!;
+    await act(async () => type(input, term));
+    const key = (key: string) => act(async () => void input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+    await key("Enter");
+    return key;
+  };
+  try {
+    const first = w.hold("run");
+    const key = await search("items");
+    await key("Escape");
+    await first();
+    expect(w.all(".db-tabbar [role=tab]")).toHaveLength(0);
+
+    const second = w.hold("run");
+    await search("notes");
+    await w.click(w.box.querySelector<HTMLElement>(".db-switch")!);
+    await w.click(w.all(".db-tree .menu-list .menu-item")[1]);
+    await second();
+    expect(w.box.querySelector(".db-switch")!.textContent).toBe("B");
+    expect(w.all(".db-tabbar [role=tab]")).toHaveLength(0);
+  } finally {
+    await w.close();
+  }
+});
+
+it("drops a delayed table filter when the catalog changes", async () => {
+  const w = await open({
+    library: [entry("a", "A"), entry("b", "B")],
+    run: (op) => op.action === "schema" && op.search ? answer([], [["public", "old"]]) : null,
+  });
+  try {
+    await w.press("Filter tables");
+    await act(async () => type(w.box.querySelector<HTMLInputElement>(".db-side-tools input")!, "old"));
+    await act(async () => w.box.querySelector<HTMLElement>(".db-switch")!.click());
+    await w.click(w.all(".db-tree .menu-list .menu-item")[1]);
+    await w.settle(300);
+    expect(w.box.querySelector(".db-switch")!.textContent).toBe("B");
+    expect(w.all(".db-item.is-table").map((x) => x.textContent)).toEqual(["items", "notes"]);
+  } finally {
+    await w.close();
+  }
+});
+
 it("searches the tables from the row of tools, as the sidebar does", async () => {
   const w = await open({ library: [entry("a", "A")], run: (op) => (op.action === "schema" && !op.table ? answer([], [["public", "items"], ["public", "notes"]].filter(([, n]) => n.includes(op.search ?? ""))) : null) });
   expect(w.box.querySelector(".db-side-tools input")).toBeNull();
