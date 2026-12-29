@@ -33,7 +33,7 @@ pub fn reset_usage_limit(host: &HostState, kind: &AgentKind, id: &str, token: bo
     let target = host.engine().usage_target_of(kind, id, token).ok_or(UserError::AccountNotFound)?;
     match host.usage.reset(&target) {
         Ok(duolo_engine::usage::ResetOutcome::Reset { .. }) => {
-            host.engine().limit_reset(kind, &target.account_id());
+            duolo_engine::ops::limit_reset(&host.engine, kind, &target.account_id());
             Ok("reset")
         }
         Ok(duolo_engine::usage::ResetOutcome::NothingToReset) => Ok("nothingToReset"),
@@ -54,11 +54,13 @@ pub fn limit_reset_used(host: &HostState, kind: &AgentKind, id: &str) -> Result<
         return Ok(false);
     }
     let available = !usage.windows.is_empty() && usage.windows.iter().all(|w| w.percent < 100.0);
-    if available {
-        host.engine().limit_reset(kind, id);
+    let changed = spent(before.reset_credits, usage.reset_credits)
+        || (available && before.windows.iter().any(|w| w.percent >= 100.0));
+    // Closed without using one: what waits keeps its wait, rather than being refused again.
+    if available && changed {
+        duolo_engine::ops::limit_reset(&host.engine, kind, id);
     }
-    Ok(spent(before.reset_credits, usage.reset_credits)
-        || (available && before.windows.iter().any(|w| w.percent >= 100.0)))
+    Ok(changed)
 }
 
 /// Whether a reset was used between two readings: with none left, the provider's count is gone rather than 0.
@@ -135,7 +137,9 @@ pub fn set_usage_keys(
         }
     }
     // What went in is noted even when another didn't.
-    host.engine().note_usage_keys(kind, id, &saved, &cleared)?;
+    duolo_engine::ops::change_accounts(&host.engine, kind, |engine, all| {
+        engine.note_usage_keys(kind, id, &saved, &cleared, all)
+    })?;
     host.usage.forget(&target);
     match failed {
         Some(err) => Err(UserError::CredentialStoreFailed { detail: err.to_string() }.into()),

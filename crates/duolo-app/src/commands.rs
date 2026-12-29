@@ -2272,10 +2272,11 @@ pub fn order_accounts(state: State<'_, AppState>, agent: String, ids: Vec<String
     Ok(host::order_accounts(&state.host, agent, ids)?)
 }
 
-/// Removes an account: one added in Duolo is deleted, another sign-in only taken off the list.
+/// Removes an account: one added in Duolo is deleted, another sign-in only taken off the list. Moves its folder, and
+/// the credential store may ask the user first.
 #[tauri::command]
-pub fn remove_account(state: State<'_, AppState>, agent: String, id: String) -> Res<()> {
-    Ok(host::remove_account(&state.host, agent, id)?)
+pub async fn remove_account(app: AppHandle, agent: String, id: String) -> Res<()> {
+    blocking(app, move |state| host::remove_account(&state.host, agent, id)).await
 }
 
 /// Saves values for reading an account's usage in the system's credential store, which may ask the user first.

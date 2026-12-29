@@ -81,7 +81,10 @@ impl Engine {
     /// The handoff for an agent taking over `task`, opening with `intro`. None while the task is blank (no request,
     /// nothing said): it just starts.
     pub(crate) fn handoff_text(&self, task: &Task, intro: &str) -> Option<String> {
-        let mut lines = self.lines(task, 0);
+        let bot = self.is_bot(task.id);
+        // Duolo Bot's conversations before this one are over.
+        let start = if bot { self.conversation_start(task.id) } else { 0 };
+        let mut lines = self.lines(task, start);
         let prompt = task.prompt.trim();
         // The request usually opens the conversation too: it is given once, above it.
         if let Some(i) = lines.iter().position(|l| l.user).filter(|i| lines[*i].text.trim() == prompt) {
@@ -102,7 +105,9 @@ impl Engine {
             );
             text.push_str(&self.history(task.id, &lines, budget.saturating_sub(tokens(&prompt))));
         }
-        if task.in_place {
+        if bot {
+            // No work of its own in its folder: `duolo status` has what it started.
+        } else if task.in_place {
             if task.agents.iter().chain(&task.retired).any(|a| a.imported) {
                 text.push_str("\nContinue in the existing folder and preserve any unrelated changes.");
             } else {
@@ -244,6 +249,12 @@ and `git status --short --untracked-files=all` to find new files that are not in
         let start = entries.len().saturating_sub(limit);
         let older = (start > 0).then(|| entries[start].0);
         Ok((entries.into_iter().skip(start).map(|(_, line)| line).collect(), older))
+    }
+
+    /// The event the task's current conversation started with ([`EventKind::ConversationStarted`]); 0 for its first.
+    fn conversation_start(&self, task: TaskId) -> u64 {
+        let events = self.events_since(task, 0).unwrap_or_default();
+        events.iter().rev().find(|e| e.kind == EventKind::ConversationStarted).map_or(0, |e| e.seq)
     }
 
     /// Messages of the task after event `after`, without what Duolo itself said to the agents.

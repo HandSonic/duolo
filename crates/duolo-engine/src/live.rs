@@ -6269,7 +6269,7 @@ mod tests {
         let (_dir, mut engine, key, kind, b) = waiting_account();
         let wait = engine.quota_wait(key.task).unwrap().clone();
         let before = engine.session_id(key);
-        engine.pause_account(&kind, &b.id(), true).unwrap();
+        engine.pause_account(&kind, &b.id(), true, &engine.listed(&kind)).unwrap();
         assert!(!engine.quota_wait(key.task).unwrap().accounts.contains(&b));
         engine.quota_checked(&wait, &[], crate::WaitStep::GoOn(Some(b.clone())));
         engine.end_quota_wait(key, Some(b));
@@ -6281,8 +6281,8 @@ mod tests {
     #[test]
     fn paused_reset() {
         let (_dir, mut engine, key, kind, b) = waiting_account();
-        engine.pause_account(&kind, "", true).unwrap();
-        engine.pause_account(&kind, &b.id(), true).unwrap();
+        engine.pause_account(&kind, "", true, &engine.listed(&kind)).unwrap();
+        engine.pause_account(&kind, &b.id(), true, &engine.listed(&kind)).unwrap();
         engine.limit_reset(&kind, &b.id());
         assert_eq!(engine.quota_wait(key.task).unwrap().accounts, [duolo_agent::Account::default_account()]);
         engine.limit_reset(&kind, "");
@@ -6308,6 +6308,23 @@ mod tests {
         }
     }
 
+    /// Removed while the agent still ran on it: there is nothing to wait for when it runs out.
+    #[cfg(unix)]
+    #[test]
+    fn running_out_on_a_removed_account_goes_on_with_the_chosen_one() {
+        let (_dir, mut engine, key, kind, b) = waiting_account();
+        engine.set_auto_switch_account(false).unwrap();
+        engine.user_took_over(key);
+        engine.use_account(key, b.clone());
+        engine.remove_account(&kind, &b.id()).unwrap();
+        engine.agent_failed(key, "rate_limit");
+        let wait = engine.quota_wait(key.task).unwrap().clone();
+        assert!(wait.now && wait.accounts.is_empty());
+        engine.quota_checked(&wait, &[], crate::WaitStep::GoOn(None));
+        assert!(engine.quota_wait(key.task).is_none());
+        assert_eq!(engine.started_account(key).as_deref(), Some(""));
+    }
+
     /// The agent runs although the state can't be saved: it still gets what it was started for, and the user the error.
     #[cfg(unix)]
     #[test]
@@ -6331,7 +6348,7 @@ mod tests {
     fn reorder_while_waiting() {
         let (_dir, mut engine, key, kind, b) = waiting_account();
         let old = engine.quota_wait(key.task).unwrap().clone();
-        engine.order_accounts(&kind, vec![b.id(), String::new()]).unwrap();
+        engine.order_accounts(&kind, vec![b.id(), String::new()], &engine.listed(&kind)).unwrap();
         let now = engine.quota_wait(key.task).unwrap().clone();
         engine.quota_checked(&old, &[], crate::WaitStep::GoOn(None));
         assert_eq!(engine.quota_wait(key.task), Some(&now), "what was read for the old order says nothing");

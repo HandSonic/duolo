@@ -409,17 +409,20 @@ host_commands! {
 
     /// Names an account; an empty name goes back to who is signed in.
     fn rename_account(host, agent: String, id: String, name: String) -> () {
-        host.engine().rename_account(&AgentKind(agent), &id, &name)
+        let kind = AgentKind(agent);
+        ops::change_accounts(&host.engine, &kind, |engine, all| engine.rename_account(&kind, &id, &name, all))
     }
 
     /// Leaves an account out when switching automatically, or no longer.
     fn pause_account(host, agent: String, id: String, paused: bool) -> () {
-        host.engine().pause_account(&AgentKind(agent), &id, paused)
+        let kind = AgentKind(agent);
+        ops::change_accounts(&host.engine, &kind, |engine, all| engine.pause_account(&kind, &id, paused, all))
     }
 
     /// Puts an agent's accounts in this order, which is also the one they are switched in.
     fn order_accounts(host, agent: String, ids: Vec<String>) -> () {
-        host.engine().order_accounts(&AgentKind(agent), ids)
+        let kind = AgentKind(agent);
+        ops::change_accounts(&host.engine, &kind, |engine, all| engine.order_accounts(&kind, ids, all))
     }
 
     /// How many of an agent's accounts were taken off the list and can be brought back.
@@ -430,7 +433,7 @@ host_commands! {
 
     /// Lists the accounts taken off the list again.
     fn restore_accounts(host, agent: String) -> () {
-        host.engine().restore_accounts(&AgentKind(agent))
+        ops::restore_accounts(&host.engine, &AgentKind(agent))
     }
 
     /// A usage-limit reset may have been used in the agent itself: what waits for the account goes on if so.

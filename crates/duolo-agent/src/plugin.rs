@@ -150,6 +150,15 @@ impl Plugin {
         }
     }
 
+    /// Asks for the version when it says whether accounts share their conversations ([`Self::own_sessions`]) and isn't
+    /// known: right after Duolo starts, or once the agent was updated. Runs it: not under the engine lock.
+    pub fn probe_account_version(&self) {
+        let since = self.manifest.account.as_ref().and_then(|a| a.own_sessions_since.as_deref());
+        if since.is_some_and(|since| is_older("0.0.0", since)) {
+            process::probe(self.command(), &["--version".into()], std::time::Duration::from_secs(10));
+        }
+    }
+
     /// Read the cached version without running a process under the engine lock.
     pub fn version(&self) -> Option<String> {
         process::probed(self.command(), &["--version".to_string()]).and_then(|out| version_in(&out))

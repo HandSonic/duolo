@@ -489,6 +489,8 @@ impl Engine {
             Some(&(tries, at)) if at.elapsed() < TRIES_FOR => tries,
             _ => 0,
         };
+        // Its account was removed: nothing to wait for, so it goes on with the one it uses now.
+        let now = accounts.is_empty();
         let event = EventKind::NoAccountLeft { agent: key.agent, resets_at: until.map(|s| s * 1000) };
         let seq = self.record(key.task, event).unwrap_or_default();
         let wait = QuotaWait {
@@ -502,7 +504,7 @@ impl Engine {
             any,
             model: limit.model,
             tries,
-            now: false,
+            now,
         };
         self.accounts.limits.phases.insert(key, Phase::Waiting(wait));
     }
@@ -569,22 +571,15 @@ impl Engine {
         all.into_iter().filter(|a| if any { enabled(a) } else { a.id() == used }).collect()
     }
 
-    /// Update every automatic wait together. A pinned task or a manual choice keeps its account.
-    pub(crate) fn refresh_waiting_accounts(&mut self, kind: &AgentKind) {
-        if !self.accounts.limits.waits().any(|w| w.switches(kind)) {
-            return;
-        }
-        let all = self.ordered_accounts(kind).unwrap_or_default();
-        self.waiting_accounts_are(kind, &all);
-    }
-
-    /// The accounts of `kind` are `all` now, in the user's order.
+    /// The accounts of `kind` are `all` now, in the user's order: every automatic wait is updated together. A pinned task
+    /// or a manual choice keeps its account.
     pub(crate) fn waiting_accounts_are(&mut self, kind: &AgentKind, all: &[Account]) {
         let on: Vec<_> = all.iter().filter(|a| !self.account_note(kind, &a.id()).paused).cloned().collect();
         for wait in self.accounts.limits.waits_mut().filter(|w| w.switches(kind)) {
             let next =
                 if on.is_empty() { all.iter().filter(|a| a.id() == wait.used).cloned().collect() } else { on.clone() };
             if wait.accounts != next {
+                wait.now = next.is_empty();
                 wait.accounts = next;
                 wait.until = None;
             }
@@ -604,6 +599,12 @@ impl Engine {
         if let Some(wait) = self.accounts.limits.waiting_mut(key) {
             wait.now = true;
         }
+    }
+
+    /// The agents that go on when account `id` has usage again ([`Engine::limit_reset`]).
+    pub(crate) fn waiting_for_account(&self, kind: &AgentKind, id: &str) -> Vec<AgentKey> {
+        let waits = self.accounts.limits.waits().filter(|w| w.kind == *kind && !w.now);
+        waits.filter(|w| w.accounts.iter().any(|a| a.id() == id)).map(|w| w.key).collect()
     }
 
     /// One of the account's usage-limit resets was spent: it no longer counts as run out when switching, and what

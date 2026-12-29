@@ -210,7 +210,8 @@ impl Removal {
 
     fn put_away(&self, dir: &Path) -> Result<()> {
         let plugin = &self.reader.plugin;
-        if plugin.sessions_apart() || plugin.keeps_own_files(dir) {
+        // One never signed in to (adding it was cancelled) has nothing to keep.
+        if (plugin.sessions_apart() && holds_files(dir)) || plugin.keeps_own_files(dir) {
             // Move the whole profile in one operation: the database, WAL and other session files stay together.
             // If the move fails, leave the original untouched. Never enumerate backups as active accounts.
             std::fs::create_dir_all(&self.keep_in)?;
@@ -233,6 +234,19 @@ impl ChosenReader {
     pub fn read(self) -> crate::env::ChosenAccounts {
         self.0.into_iter().map(|(kind, reader, chosen)| (kind, reader.selected(chosen))).collect()
     }
+}
+
+/// Whether there is any file in `dir` itself, not at the other end of a link. What can't be read counts as one.
+fn holds_files(dir: &Path) -> bool {
+    let Ok(mut entries) = std::fs::read_dir(dir) else { return true };
+    entries.any(|entry| {
+        let Ok((entry, kind)) = entry.and_then(|e| e.file_type().map(|kind| (e, kind))) else { return true };
+        if kind.is_dir() {
+            holds_files(&entry.path())
+        } else {
+            !kind.is_symlink()
+        }
+    })
 }
 
 fn order_by(accounts: &mut [Account], order: &[String]) {
@@ -274,15 +288,13 @@ impl Engine {
         })
     }
 
-    /// Lists the accounts taken off the list again.
-    pub fn restore_accounts(&mut self, kind: &AgentKind) -> Result<()> {
+    /// See [`crate::ops::restore_accounts`].
+    pub(crate) fn restore_accounts(&mut self, kind: &AgentKind) -> Result<()> {
         let mut notes = self.accounts.notes.clone();
         if let Some(of) = notes.get_mut(&kind.0) {
             of.values_mut().for_each(|note| note.removed = false);
         }
-        self.save_account_notes(notes, self.accounts.order.clone())?;
-        self.refresh_waiting_accounts(kind);
-        Ok(())
+        self.save_account_notes(notes, self.accounts.order.clone())
     }
 
     /// The account new tasks of each agent use, for [`crate::check_environment`]: call `read` on it outside the lock.
@@ -310,23 +322,31 @@ impl Engine {
         self.accounts.notes.get(&kind.0).and_then(|notes| notes.get(id)).cloned().unwrap_or_default()
     }
 
-    /// Names an account; an empty name goes back to who is signed in.
-    pub fn rename_account(&mut self, kind: &AgentKind, id: &str, name: &str) -> Result<()> {
+    /// Names an account; an empty name goes back to who is signed in. `accounts`, here and below: those of `kind` as
+    /// listed now, read without the engine's lock ([`crate::ops::change_accounts`]).
+    pub fn rename_account(&mut self, kind: &AgentKind, id: &str, name: &str, accounts: &[Account]) -> Result<()> {
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.change_note(kind, id, |note| note.name = name.chars().take(ACCOUNT_NAME_MAX).collect())
+        self.change_note(kind, id, accounts, |note| note.name = name.chars().take(ACCOUNT_NAME_MAX).collect())
     }
 
     /// Leaves an account out when switching automatically, or no longer.
-    pub fn pause_account(&mut self, kind: &AgentKind, id: &str, paused: bool) -> Result<()> {
-        self.change_note(kind, id, |note| note.paused = paused)?;
+    pub fn pause_account(&mut self, kind: &AgentKind, id: &str, paused: bool, accounts: &[Account]) -> Result<()> {
+        self.change_note(kind, id, accounts, |note| note.paused = paused)?;
         // What waits may go on with one more account, or one less.
-        self.refresh_waiting_accounts(kind);
+        self.waiting_accounts_are(kind, accounts);
         Ok(())
     }
 
     /// Notes which values for reading an account's usage are in the credential store now: `saved` are, `cleared` aren't.
-    pub fn note_usage_keys(&mut self, kind: &AgentKind, id: &str, saved: &[String], cleared: &[String]) -> Result<()> {
-        self.change_note(kind, id, |note| {
+    pub fn note_usage_keys(
+        &mut self,
+        kind: &AgentKind,
+        id: &str,
+        saved: &[String],
+        cleared: &[String],
+        accounts: &[Account],
+    ) -> Result<()> {
+        self.change_note(kind, id, accounts, |note| {
             note.usage_keys.retain(|name| !cleared.contains(name) && !saved.contains(name));
             note.usage_keys.extend(saved.iter().cloned());
             note.usage_keys.sort();
@@ -334,19 +354,27 @@ impl Engine {
     }
 
     /// Puts an agent's accounts in this order (their ids). One added meanwhile, not in it, stays last.
-    pub fn order_accounts(&mut self, kind: &AgentKind, ids: Vec<String>) -> Result<()> {
-        let accounts = self.accounts_of(kind)?;
+    pub fn order_accounts(&mut self, kind: &AgentKind, ids: Vec<String>, accounts: &[Account]) -> Result<()> {
         let mut order = self.accounts.order.clone();
         let mut seen = std::collections::HashSet::new();
         let ids = ids.into_iter().filter(|id| accounts.iter().any(|a| a.id() == *id) && seen.insert(id.clone()));
-        order.insert(kind.0.clone(), ids.collect());
+        let ids: Vec<String> = ids.collect();
+        let mut accounts = accounts.to_vec();
+        order_by(&mut accounts, &ids);
+        order.insert(kind.0.clone(), ids);
         self.save_account_notes(self.accounts.notes.clone(), order)?;
-        self.refresh_waiting_accounts(kind);
+        self.waiting_accounts_are(kind, &accounts);
         Ok(())
     }
 
-    fn change_note(&mut self, kind: &AgentKind, id: &str, change: impl FnOnce(&mut AccountNote)) -> Result<()> {
-        if !self.accounts_of(kind)?.iter().any(|a| a.id() == id) {
+    fn change_note(
+        &mut self,
+        kind: &AgentKind,
+        id: &str,
+        accounts: &[Account],
+        change: impl FnOnce(&mut AccountNote),
+    ) -> Result<()> {
+        if !accounts.iter().any(|a| a.id() == id) {
             return Err(UserError::AccountNotFound.into());
         }
         let mut notes = self.accounts.notes.clone();
@@ -723,7 +751,7 @@ impl Engine {
         if !left {
             return change;
         }
-        let handoff = (agent.role == AgentRole::Writer && !self.is_bot(key.task))
+        let handoff = (agent.role == AgentRole::Writer)
             .then(|| self.handoff_text(task, &format!("{}. {APART_INTRO}", crate::handoff::FRESH_INTRO)))
             .flatten()
             .map(|text| self.deliver_handoff(key.task, text));
@@ -808,6 +836,11 @@ fn email_in(out: &str) -> Option<String> {
 
 #[cfg(test)]
 impl Engine {
+    /// The accounts of `kind` as listed now.
+    pub(crate) fn listed(&self, kind: &AgentKind) -> Vec<Account> {
+        self.account_reader(kind).unwrap().read().accounts
+    }
+
     /// The steps of [`crate::ops::remove_account`], for a test that holds the engine itself.
     pub(crate) fn remove_account(&mut self, kind: &AgentKind, id: &str) -> Result<()> {
         let removed = self.account_removal(kind, id)?.run()?;
@@ -910,7 +943,7 @@ mod tests {
             std::fs::create_dir_all(folders.join(n.to_string())).unwrap();
         }
         let last = folders.join("3").display().to_string();
-        engine.order_accounts(&kind, vec![last.clone()]).unwrap();
+        engine.order_accounts(&kind, vec![last.clone()], &engine.listed(&kind)).unwrap();
         let engine = Mutex::new(engine);
         let before = crate::held::slow_calls();
         let reader = lock(&engine).account_reader(&kind).unwrap();
@@ -966,7 +999,7 @@ mod tests {
         let b = engine.new_account_dir(&kind).unwrap().display().to_string();
         let c = engine.new_account_dir(&kind).unwrap().display().to_string();
         engine.choose_account(&kind, &b).unwrap();
-        engine.pause_account(&kind, &b, true).unwrap();
+        engine.pause_account(&kind, &b, true, &engine.listed(&kind)).unwrap();
         assert_eq!(engine.ran_out(&kind, "", None).unwrap().id(), c);
     }
 
@@ -986,6 +1019,64 @@ mod tests {
         let backup = std::fs::read_dir(saved).unwrap().next().unwrap().unwrap().path().join("opencode");
         assert_eq!(std::fs::read(backup.join("opencode.db")).unwrap(), b"session");
         assert_eq!(std::fs::read(backup.join("opencode.db-wal")).unwrap(), b"pending");
+    }
+
+    /// Which conversations its account can open depends on its version, which isn't known when Duolo has just started.
+    #[cfg(unix)]
+    #[test]
+    fn the_version_is_known_before_an_agent_with_accounts_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("opencode");
+        std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.19.6 && exit\nexec cat\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = format!("[agents.opencode]\ncommand = {:?}\n", program.display().to_string());
+        let (repo, engine, project) = crate::engine::tests::engine_with_repo();
+        drop(engine);
+        std::fs::write(repo.path().join("home/config.toml"), config).unwrap();
+        let mut engine = Engine::open(duolo_core::Paths::at(repo.path().join("home"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let opts = crate::TaskOptions { writer: Some(AgentKind("opencode".into())), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        assert!(engine.plugin_of(key).unwrap().own_sessions(), "not known yet");
+        let engine = std::sync::Mutex::new(engine);
+        crate::ops::find_to_restart(&engine, key);
+        assert!(!crate::held::lock(&engine).plugin_of(key).unwrap().own_sessions());
+    }
+
+    /// What the user set is checked against the accounts there are now.
+    #[test]
+    fn only_accounts_still_there_are_changed() {
+        let (_dir, engine, _) = crate::engine::tests::engine_with_repo();
+        let kind = AgentKind("claude".into());
+        let b = engine.new_account_dir(&kind).unwrap().display().to_string();
+        let engine = std::sync::Mutex::new(engine);
+        crate::ops::change_accounts(&engine, &kind, |engine, all| engine.pause_account(&kind, &b, true, all)).unwrap();
+        assert!(crate::held::lock(&engine).account_note(&kind, &b).paused);
+        crate::ops::remove_account(&engine, &kind, &b).unwrap();
+        assert!(crate::ops::change_accounts(&engine, &kind, |engine, all| engine.pause_account(&kind, &b, true, all))
+            .is_err());
+        crate::ops::remove_account(&engine, &kind, "").unwrap_err();
+        crate::ops::restore_accounts(&engine, &kind).unwrap();
+    }
+
+    /// Adding it was cancelled before signing in: nothing to keep a copy of.
+    #[test]
+    fn an_account_never_signed_in_to_leaves_nothing_behind() {
+        let (dir, mut engine, _) = crate::engine::tests::engine_with_repo();
+        let kind = AgentKind("devin".into());
+        let removed = dir.path().join("home/removed-accounts/devin");
+        for signed_in in [false, true] {
+            let account = engine.own_accounts(&kind).join("1");
+            std::fs::create_dir_all(account.join("devin")).unwrap();
+            if signed_in {
+                std::fs::write(account.join("devin/credentials.toml"), "x").unwrap();
+            }
+            engine.remove_account(&kind, &account.display().to_string()).unwrap();
+            assert!(!account.exists());
+            assert_eq!(removed.exists(), signed_in);
+        }
     }
 
     /// The folder is put away without the engine: what the user chose meanwhile stays chosen.
@@ -1036,15 +1127,17 @@ mod tests {
         engine.set_auto_switch_account(true).unwrap();
         let add = || engine.new_account_dir(&claude).unwrap().display().to_string();
         let (a, b, c) = (add(), add(), add());
-        engine.order_accounts(&claude, vec![c.clone(), String::new(), "/gone".into(), b.clone()]).unwrap();
+        engine
+            .order_accounts(&claude, vec![c.clone(), String::new(), "/gone".into(), b.clone()], &engine.listed(&claude))
+            .unwrap();
         let ids = |engine: &Engine| -> Vec<String> {
             engine.ordered_accounts(&claude).unwrap().iter().map(Account::id).collect()
         };
         assert_eq!(ids(&engine), [c.clone(), String::new(), b.clone(), a.clone()], "one not in it is last");
         assert_eq!(engine.accounts_of(&claude).unwrap()[1].id(), a, "their numbers stay");
 
-        engine.pause_account(&claude, &b, true).unwrap();
-        engine.rename_account(&claude, &b, "  Work\n team ").unwrap();
+        engine.pause_account(&claude, &b, true, &engine.listed(&claude)).unwrap();
+        engine.rename_account(&claude, &b, "  Work\n team ", &engine.listed(&claude)).unwrap();
         assert_eq!(
             engine.account_note(&claude, &b),
             AccountNote { name: "Work team".into(), paused: true, ..Default::default() }
@@ -1060,7 +1153,7 @@ mod tests {
         let saved = Settings::load(&file).unwrap();
         assert!(saved.account_notes.is_empty() || saved.account_notes["claude"].is_empty());
         assert!(!saved.account_order["claude"].contains(&b));
-        assert!(engine.rename_account(&claude, "/gone", "x").is_err());
+        assert!(engine.rename_account(&claude, "/gone", "x", &engine.listed(&claude)).is_err());
     }
 
     /// Any account can be the one new tasks use, and then this computer's own sign-in can be taken off the list: its

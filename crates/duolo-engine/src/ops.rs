@@ -807,7 +807,7 @@ fn reset_usage_limit(engine: &Mutex<Engine>, kind: &AgentKind, token: &str) -> R
     let target = lock(engine).usage_target_of(kind, token, true).ok_or(UserError::AccountNotFound)?;
     match crate::usage::spend_reset(&target) {
         Ok(ResetOutcome::Reset { .. }) => {
-            lock(engine).limit_reset(kind, &target.account_id());
+            limit_reset(engine, kind, &target.account_id());
             Ok(())
         }
         Ok(ResetOutcome::NothingToReset) => Err(UserError::UsageResetNothing.into()),
@@ -1212,9 +1212,54 @@ pub fn find_to_restart(engine: &Mutex<Engine>, key: AgentKey) {
     find_programs(engine, key, true);
 }
 
+/// One of the account's usage-limit resets was spent, or its usage is back: what waits for it goes on
+/// ([`Engine::limit_reset`]).
+pub fn limit_reset(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) {
+    let waiting = lock(engine).waiting_for_account(kind, id);
+    waiting.into_iter().for_each(|key| find_to_restart(engine, key));
+    lock(engine).limit_reset(kind, id);
+}
+
+/// Changes what the user set for the accounts of `kind`, which `change` gets as listed, in their order: the folders are
+/// read without the lock, again when the accounts changed meanwhile.
+pub fn change_accounts(
+    engine: &Mutex<Engine>,
+    kind: &AgentKind,
+    change: impl FnOnce(&mut Engine, &[crate::Account]) -> Result<()>,
+) -> Result<()> {
+    loop {
+        let (reader, rev) = {
+            let engine = lock(engine);
+            (engine.account_reader(kind)?, engine.accounts_rev())
+        };
+        let accounts = reader.read().accounts;
+        let mut engine = lock(engine);
+        if engine.accounts_rev() == rev {
+            return change(&mut engine, &accounts);
+        }
+    }
+}
+
+/// Lists the accounts of `kind` taken off the list again.
+pub fn restore_accounts(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<()> {
+    lock(engine).restore_accounts(kind)?;
+    // What waits may go on with them too.
+    change_accounts(engine, kind, |engine, accounts| {
+        engine.waiting_accounts_are(kind, accounts);
+        Ok(())
+    })
+}
+
 fn find_programs(engine: &Mutex<Engine>, key: AgentKey, either: bool) {
-    let programs = lock(engine).programs_of(key, either);
+    let (programs, plugin) = {
+        let mut engine = lock(engine);
+        (engine.programs_of(key, either), engine.plugin_of(key).ok().cloned())
+    };
     programs.iter().for_each(duolo_core::process::find_before_start);
+    // Which conversations its account can open depends on it.
+    if let Some(plugin) = plugin.filter(|_| !programs.is_empty()) {
+        plugin.probe_account_version();
+    }
 }
 
 /// 手机上建的任务没人在电脑前点开，直接启动 Agent（已经在运行的不动）。
