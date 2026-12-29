@@ -4551,6 +4551,43 @@ pub(crate) mod tests {
         engine.shutdown();
     }
 
+    /// The program declared for reviews (`dsh` where the terminal runs `dsh-tui`) has versions of its own: the agent's
+    /// minimum isn't about it. Too old for its own, the terminal reviews.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_of_its_own_for_reviews_goes_by_its_own_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, project) = engine("cat");
+        drop(engine);
+        let home = dir.path().join("home");
+        let core = dir.path().join("core");
+        let put = |version: &str| {
+            let script =
+                format!("#!/bin/sh\n[ \"$1\" = --version ] && echo {version} && exit\necho '[PASS] by core'\n");
+            std::fs::write(&core, script).unwrap();
+            std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        put("0.4.0");
+        let rest = "end=$(printf %s \"$1\" | grep -o '\\[END OF REVIEW [0-9a-f]*\\]') || exit 5\n\
+                    printf '[PASS] in a terminal\\n%s\\n' \"$end\" > DUOLO_CONCLUSION.md; cat";
+        let manifest = format!(
+            "minimum_version = \"1.1.0\"\n[start]\nprompt = \"argument\"\n\
+             [review]\ncommand = {:?}\nargs = [\"-p\"]\nminimum_version = \"0.2.0\"\n",
+            core.display().to_string()
+        );
+        versioned_agent(&home, "echo 1.5.0", rest, &manifest);
+        let mut engine = Engine::open(Paths::at(&home)).unwrap();
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        engine.set_reviewer(task, duolo_core::AgentKind("old".into())).unwrap();
+        let review = reviewed(&mut engine, task);
+        assert!(review.ok && review.output.contains("by core"), "{}", review.output);
+        std::fs::remove_file(&core).unwrap();
+        put("0.1.0");
+        let review = reviewed(&mut engine, task);
+        assert!(review.ok && review.output.contains("in a terminal"), "{}", review.output);
+        engine.shutdown();
+    }
+
     /// A review command of the user's own for one agent isn't the agent: it isn't asked its version, which would start
     /// it once more, nor held to the agent's.
     #[cfg(unix)]

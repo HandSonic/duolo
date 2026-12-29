@@ -365,6 +365,17 @@ fn chosen(program: &OsStr) -> Option<PathBuf> {
     chosen.iter().find(|(name, _)| name == program).map(|(_, path)| path.clone()).filter(|path| path.is_file())
 }
 
+/// `program` in the folder of one the user chose, which is on the PATH of what Duolo starts too ([`search_path`]):
+/// `dsh` beside the `dsh-tui` they pointed at.
+fn beside_chosen(program: &OsStr) -> Option<PathBuf> {
+    let chosen = CHOSEN.read().unwrap_or_else(|p| p.into_inner());
+    let files = chosen.iter().map(|(_, path)| path).filter(|path| path.is_file());
+    let dirs: Vec<PathBuf> = files.filter_map(|path| Some(path.parent()?.to_path_buf())).collect();
+    drop(chosen);
+    let paths = (!dirs.is_empty()).then(|| std::env::join_paths(dirs).ok()).flatten()?;
+    which::which_in(program, Some(paths), std::env::current_dir().ok()?).ok()
+}
+
 /// Whether `program` is found only where a desktop app carries it ([`set_fallback`]): it isn't the user's own to
 /// update there.
 pub fn found_in_app(program: impl AsRef<OsStr>) -> bool {
@@ -581,6 +592,9 @@ fn candidates(program: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
     let other_node = std::iter::once_with(move || listed(&LOOKUP_DIRS)).flatten().flat_map(move |dirs| within(dirs));
     installed
         .chain(std::iter::once_with(chosen).flatten())
+        .chain(
+            std::iter::once_with(move || beside_chosen(program).filter(|path| !is_namesake(program, path))).flatten(),
+        )
         .chain(std::iter::once_with(move || fallback(program)).flatten())
         .chain(other_node)
 }
@@ -1109,6 +1123,16 @@ pub fn remember(program: &str, args: &[String], output: &str) {
 /// `program` runs, but didn't answer `args` when last asked: too slow, or it has no such option.
 pub fn runs_unanswered(program: &str, args: &[String]) -> bool {
     Place::anywhere(file_of(program)).answer(args).is_some_and(|answer| !matches!(answer, Answer::Said(_)))
+}
+
+/// `program` runs, and answered `args` without a version: another product's of the same name, where the one meant says
+/// it. Not one too slow to answer.
+pub fn tells_no_version(program: &str, args: &[String]) -> bool {
+    anything_probed()
+        && Place::anywhere(file_of(program)).answer(args).is_some_and(|answer| match answer {
+            Answer::Said(out) => crate::text::version_in(&out).is_none(),
+            answer => answer == Answer::Refused,
+        })
 }
 
 /// `program` took too long to answer `args` a moment ago: asking again would wait as long.
@@ -1874,6 +1898,26 @@ mod tests {
         found.keep(other, 1, after, None);
         found.keep(program, 1, later, Some("/bin/tool".into()));
         assert!(!found.programs.contains_key(other) && found.programs[program].1.is_some());
+    }
+
+    #[test]
+    fn a_program_beside_one_the_user_chose_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = |name: &str| dir.path().join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let (tui, cli) = (exe("duolo-test-chosen-tui"), exe("duolo-test-chosen-cli"));
+        for path in [&tui, &cli] {
+            std::fs::write(path, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        assert_eq!(find("duolo-test-chosen-cli"), None);
+        set_chosen("duolo-test-chosen-tui", Some(tui));
+        assert_eq!(find("duolo-test-chosen-cli"), Some(cli));
+        set_chosen("duolo-test-chosen-tui", None);
+        assert_eq!(find("duolo-test-chosen-cli"), None);
     }
 
     /// A known place is trusted only while the program is there; new places to look in forget what was missing.

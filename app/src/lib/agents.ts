@@ -23,7 +23,7 @@ export interface AgentOption {
   app: string;
   /** That desktop app can be opened from Duolo. */
   appOpens: boolean;
-  /** Not installed, but another command of the same product is: that one, and the one still missing. */
+  /** `command` isn't installed, but another one of the same product (`part`) is. With `installed`, that is enough for chat. */
   part?: { part: string; command: string };
   /** Its command is there but can't be run. */
   broken?: boolean;

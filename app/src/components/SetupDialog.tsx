@@ -33,6 +33,7 @@ const CAUSE = {
   nodeNeeded: "setup.cause.nodeNeeded",
   nodeMissing: "setup.cause.nodeMissing",
   nodeTooOld: "setup.cause.nodeTooOld",
+  toolTooOld: "setup.cause.toolTooOld",
   permission: "setup.cause.permission",
   network: "setup.cause.network",
 } as const satisfies Record<NonNullable<SetupExit["cause"]>, string>;
@@ -252,14 +253,16 @@ export function SetupDialog({
     }
     // Another agent may have installed it, whatever it ended with; one still too old (a failed update) isn't.
     const installing = finished === "install" || finished === "update" || finished === "fix";
-    if (!success && !(finished === "fix" && fresh?.installed && !fresh.tooOld)) {
+    // Nor is one that still only chats: what was to be installed is its terminal interface.
+    if (!success && !(finished === "fix" && fresh?.installed && !fresh.tooOld && !fresh.part)) {
       const why = exit.cause ? t(CAUSE[exit.cause], { agent: agent.name, need: exit.detail ?? "" }) : t("setup.failed");
       return setPhase({ kind: "failed", why, helpers: installing ? (exit.helpers ?? []) : undefined });
     }
-    if (!fresh?.installed || (installing && fresh.tooOld)) {
+    if (!fresh?.installed || (installing && (fresh.tooOld || fresh.part))) {
       // There, but too old or unable to run: restarting Duolo wouldn't help.
       const unusable = fresh && (fresh.tooOld || fresh.broken);
-      const why = unusable ? agentIssue(t, fresh) : t("setup.notFound", { agent: agent.name });
+      const missing = fresh?.installed && fresh.part ? fresh.part.command : agent.name;
+      const why = unusable ? agentIssue(t, fresh) : t("setup.notFound", { agent: missing });
       return setPhase({ kind: "failed", why, helpers: installing ? (exit.helpers ?? []) : undefined });
     }
     const needsSignIn = initialStep === "install" && installing && fresh.canSignIn && fresh.signedIn !== true;
@@ -371,7 +374,7 @@ export function SetupDialog({
             {phase.why}
           </p>
         )}
-        {phase.kind === "failed" && phase.helpers && !agent.installed && !agent.tooOld && (
+        {phase.kind === "failed" && phase.helpers && (!agent.installed || agent.part) && !agent.tooOld && (
           // Installed after all, where Duolo doesn't look: goes on as after an install that worked.
           <div className="setup-help">
             <span className="settings-hint">{t("agentLocate.hint")}</span>

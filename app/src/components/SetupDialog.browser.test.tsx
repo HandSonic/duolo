@@ -162,6 +162,51 @@ describe("SetupDialog", () => {
       stop();
     }
   });
+  // It could chat before the install already: that it still can doesn't mean its terminal interface is there now.
+  it("isn't done while the terminal interface it was to install is missing", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const start = vi.spyOn(api, "setupStart").mockResolvedValue({ run: 9, account: null });
+    vi.spyOn(api, "setupStop").mockResolvedValue();
+    vi.spyOn(api, "setupResize").mockResolvedValue();
+    vi.spyOn(api, "setupAiPrompt").mockResolvedValue("");
+    const half: Check = { ...agent("half", "Half", true), command: "half-tui", part: "half" };
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() =>
+      root!.render(<SetupDialog agent={agentOptions([half])[0]} step="install" checkEnv={async () => [half]} onClose={() => {}} />),
+    );
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await act(() => emit("setup-exit", { run: 9, success: true, helpers: [] }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("can't find half-tui's command yet"));
+    expect(document.querySelector(".setup-help"), "it can be shown where it is").not.toBeNull();
+    act(() => root!.unmount());
+    root = null;
+    await settle();
+  });
+
+  it("isn't fixed while the terminal interface is still missing", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const start = vi.spyOn(api, "setupStart").mockResolvedValueOnce({ run: 5, account: null });
+    vi.spyOn(api, "setupStop").mockResolvedValue();
+    vi.spyOn(api, "setupResize").mockResolvedValue();
+    vi.spyOn(api, "setupAiPrompt").mockResolvedValue("help");
+    const half: Check = { ...agent("half", "Half", true), command: "half-tui", part: "half" };
+    const env = [agent("writer-agent", "Writer", true), half];
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(<SetupDialog agent={agentOptions(env)[1]} step="install" checkEnv={async () => env} onClose={() => {}} />));
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await act(() => emit("setup-exit", { run: 5, success: false, cause: "network", helpers: ["writer-agent"] }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't reach the download server."));
+    start.mockResolvedValueOnce({ run: 6, account: null });
+    const help = [...document.querySelectorAll<HTMLButtonElement>(".setup-help button")].find((b) => b.textContent === "Let Writer install it");
+    act(() => help!.click());
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    await act(() => emit("setup-exit", { run: 6, success: false, cause: "network", helpers: ["writer-agent"] }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't reach the download server."));
+    act(() => root!.unmount());
+    root = null;
+    await settle();
+  });
+
   it("goes on once the user shows where it is, after an install Duolo doesn't find", async () => {
     mockIPC(() => undefined, { shouldMockEvents: true });
     const start = vi.spyOn(api, "setupStart").mockResolvedValue({ run: 8, account: null });
@@ -198,6 +243,23 @@ describe("SetupDialog", () => {
     root = null;
     await settle();
   });
+  it("says which other command is too old for the agent", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const start = vi.spyOn(api, "setupStart").mockResolvedValueOnce({ run: 5, account: null });
+    vi.spyOn(api, "setupStop").mockResolvedValue();
+    vi.spyOn(api, "setupResize").mockResolvedValue();
+    vi.spyOn(api, "setupAiPrompt").mockResolvedValue("");
+    const env = [agent("reviewer-a", "Reviewer A", false)];
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(<SetupDialog agent={agentOptions(env)[0]} step="install" checkEnv={async () => env} onClose={() => {}} />));
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await act(() => emit("setup-exit", { run: 5, success: false, cause: "toolTooOld", detail: "pnpm 10.0.0", helpers: [] }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Reviewer A needs pnpm 10.0.0 or later"));
+    act(() => root!.unmount());
+    root = null;
+    await settle();
+  });
+
   // An npm agent the user's Node is too old for: the dialog says which Node it needs, and another agent on this
   // computer installs it in the same window, or the user copies what happened for their own AI.
   it("hands a failed install to another agent, or to the user's AI", async () => {
