@@ -15,6 +15,6 @@ native = "community"
 [[contributes.entries]]
 id = "community"
 slot = "app.dock"
-icon = "message-square"
+icon = "users"
 title = "%community.title%"
 action = "panel:community"

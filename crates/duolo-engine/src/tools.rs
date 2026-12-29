@@ -29,6 +29,8 @@ pub type ToolPlugins = Box<dyn Fn() -> Vec<String> + Send + Sync>;
 #[derive(Default)]
 pub(crate) struct ToolAccess {
     port: Option<u16>,
+    /// See [`Engine::kept_tools_port`].
+    pub(crate) kept_port: Option<u16>,
     sessions: HashMap<AgentKey, String>,
     plugins: Option<ToolPlugins>,
     references: Arc<Mutex<VecDeque<Delivered>>>,
@@ -50,6 +52,12 @@ impl Delivered {
 impl ToolAccess {
     fn remove_references(&self, matches: impl Fn(AgentKey) -> bool) {
         self.references.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !matches(r.key) && r.fresh());
+    }
+
+    /// An agent picked up keeps the token it was started with.
+    pub(crate) fn restore(&mut self, key: AgentKey, token: &str, port: Option<u16>) {
+        self.sessions.insert(key, token.to_string());
+        self.kept_port = port.or(self.kept_port);
     }
 
     pub(crate) fn forget(&mut self, task: TaskId) {

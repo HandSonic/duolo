@@ -196,13 +196,12 @@ fn soak() {
     let end = start + Duration::from_secs(secs);
     let mut n = 0;
     let mut renames = 0;
+    let mut paired = link.phones().len();
     while Instant::now() < end {
         std::thread::sleep(tick);
-        if let Some(phone) = link.pending_phone() {
-            link.decide_pairing(phone.approval.as_deref().unwrap(), true).unwrap();
-            if link.phones().iter().any(|p| p.id == phone.id) {
-                issue_next();
-            }
+        if link.phones().len() > paired {
+            paired = link.phones().len();
+            issue_next();
         }
         n += 1;
         let mut events = Vec::new();

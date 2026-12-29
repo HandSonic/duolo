@@ -5,13 +5,14 @@
 // Each is loaded on its own and drawn inside a guard, so a plugin whose code fails to load or to render costs only
 // its own windows, never Duolo's.
 import type { ComponentProps, ComponentType } from "react";
-import type { PluginWindowProps, PluginTaskProps } from "../ui";
+import type { PluginPageProps, PluginWindowProps, PluginTaskProps } from "../ui";
 
 type Issues = (typeof import("./github-issues/index"))["issues"];
 
 export interface PluginUi {
   taskViews?: Record<string, ComponentType<PluginTaskProps>>;
   views?: Record<string, ComponentType<PluginWindowProps>>;
+  pages?: Record<string, ComponentType<PluginPageProps>>;
   issues?: Issues;
 }
 
@@ -20,6 +21,7 @@ export interface PluginUi {
 export type Guard = <P extends object>(View: ComponentType<P>, close?: (props: P) => () => void) => ComponentType<P>;
 
 const windows = new Map<string, ComponentType<PluginWindowProps>>();
+const pages = new Map<string, ComponentType<PluginPageProps>>();
 const taskViews = new Map<string, ComponentType<PluginTaskProps>>();
 let issues: Issues | undefined;
 
@@ -27,7 +29,11 @@ let issues: Issues | undefined;
  *  (`constructor`) finds something that isn't a window. Filled by `loadPluginUi`, before the first render. */
 export const WINDOWS: ReadonlyMap<string, ComponentType<PluginWindowProps>> = windows;
 
-/** Opt-in native task surfaces. Project menu entries still use their existing windows. */
+/** Pages in the main area of the window, by view name (components/PluginPage.tsx). */
+export const PAGES: ReadonlyMap<string, ComponentType<PluginPageProps>> = pages;
+
+/** Opt-in native task surfaces. One whose name has a page too draws nothing: it only publishes what the task can
+ *  refer to, and its button opens the page. */
 export const TASK_VIEWS: ReadonlyMap<string, ComponentType<PluginTaskProps>> = taskViews;
 
 /** Loads every plugin's UI; the ones that fail are told to `report` and left out. Never rejects. */
@@ -48,6 +54,7 @@ export async function loadPluginUi(
   );
   for (const ui of loaded) {
     for (const [name, View] of Object.entries(ui.views ?? {})) windows.set(name, guard(View, (p) => p.onDone));
+    for (const [name, View] of Object.entries(ui.pages ?? {})) pages.set(name, guard(View, (p) => p.onClose));
     for (const [name, View] of Object.entries(ui.taskViews ?? {})) taskViews.set(name, guard(View, (p) => p.onClose));
     if (ui.issues) {
       issues = {

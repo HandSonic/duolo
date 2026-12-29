@@ -208,21 +208,30 @@ it("leaves out what was taken back", async () => {
 it("finds words in the chat, across formatting but not across messages", async () => {
   await show([said(1, "user", "Rename the parser"), said(2, "agent", "The **pars**er is renamed"), said(3, "agent", "par"), said(4, "agent", "ser")]);
   expect(findText(one(".chat-column"), "PARSER").map((r) => r.toString())).toEqual(["parser", "parser"]);
-  const keys = isMac ? { metaKey: true } : { ctrlKey: true, shiftKey: true };
+  const keys = isMac ? { metaKey: true } : { ctrlKey: true };
   await act(async () => {
     window.dispatchEvent(
       new CustomEvent("duolo:task-shortcut", { detail: new KeyboardEvent("keydown", { key: "f", code: "KeyF", cancelable: true, ...keys }) }),
     );
   });
   const input = one(".chat-find input") as HTMLInputElement;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "parser");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await new Promise((done) => setTimeout(done, 200));
-  });
+  const search = async (word: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, word);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await new Promise((done) => setTimeout(done, 200)); });
+  };
+  await search("parser");
   expect(one(".chat-find-count").textContent).toBe("2/2");
   await press(input, "Enter");
   expect(one(".chat-find-count").textContent).toBe("1/2");
+  // Both matches have index zero, but the new one is in a different message.
+  const target = findText(one(".chat-column"), "renamed")[0].startContainer.parentElement!;
+  const scroll = vi.spyOn(target, "scrollIntoView");
+  await search("renamed");
+  expect(one(".chat-find-count").textContent).toBe("1/1");
+  expect(scroll).toHaveBeenCalledTimes(1);
   await press(input, "Escape");
   expect(document.querySelector(".chat-find")).toBeNull();
 });

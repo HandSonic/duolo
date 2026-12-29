@@ -3,8 +3,8 @@
 //! [`crate::reports`] to be sent to Duolo's developers, where the user lets them.
 //!
 //! A record holds only what Duolo's own build decided: where in the source, function names, addresses, versions. Never
-//! an error's text, which may quote a path, a branch or what the user wrote: that goes to `duolo.log` alone. The one
-//! exception is a panic message that is a literal in the source.
+//! an error's text, which may quote a path, a branch or what the user wrote: that goes to `duolo.log` alone. The
+//! exceptions are a panic message that is a literal in the source, and the system's error number in any other.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -33,6 +33,9 @@ pub struct Record {
     /// [`crate::build`]
     pub version: String,
     pub os: String,
+    /// [`crate::system::version`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
     pub arch: String,
     pub program: Program,
     /// The commands run before it, latest last: their names in the source, never what they were given.
@@ -48,6 +51,7 @@ impl Record {
         Self {
             version: crate::build().into(),
             os: std::env::consts::OS.into(),
+            system: crate::system::version().map(Into::into),
             arch: std::env::consts::ARCH.into(),
             program,
             actions: Vec::new(),
@@ -73,7 +77,7 @@ pub enum Error {
     Panic {
         /// `crates/duolo-core/src/errors.rs:12:5`
         at: String,
-        /// Only a message that is a literal in the source.
+        /// Only a message that is a literal in the source; of any other, `os error 32` where it tells one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
         frames: Vec<Frame>,
@@ -203,6 +207,8 @@ static ACTIONS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// Records this process's errors from now on. Panics still print to stderr as before. Only the first call counts.
 pub fn install(paths: &Paths, program: Program) {
+    // Now, so that the panic hook finds it read.
+    crate::system::version();
     if RECORDER.set(Recorder::new(paths, program)).is_err() {
         return;
     }
@@ -304,8 +310,22 @@ fn panic_error(info: &PanicHookInfo<'_>) -> Error {
         .location()
         .map_or_else(String::new, |at| format!("{}:{}:{}", source_path(at.file()), at.line(), at.column()));
     // A message put together at run time is a `String` and may hold anything; `&'static str` was in the source.
-    let message = info.payload().downcast_ref::<&'static str>().map(|text| short(text));
+    let payload = info.payload();
+    let message = match payload.downcast_ref::<&'static str>() {
+        Some(text) => Some(short(text)),
+        None => payload.downcast_ref::<String>().and_then(|text| os_error(text)),
+    };
     Error::Panic { at, message, frames: frames() }
+}
+
+/// The system's error number in a panic's message, as an [`std::io::Error`] prints it: `… (os error 32)`, or
+/// `Os { code: 32, …` from an `unwrap`. The number alone, as the text around it may hold anything.
+fn os_error(text: &str) -> Option<String> {
+    ["(os error ", "Os { code: "].iter().find_map(|before| {
+        let (_, rest) = text.rsplit_once(before)?;
+        let end = rest.find([')', ',']).unwrap_or(rest.len());
+        rest[..end].parse::<i32>().ok().map(|code| format!("os error {code}"))
+    })
 }
 
 /// A source file's path without the folders of the computer that built it: from `crates/` or `plugins/` for Duolo's
@@ -433,6 +453,16 @@ mod tests {
         assert!(frames.iter().filter_map(|f| f.module.as_deref()).all(|m| !m.contains(['/', '\\'])));
         let text = std::fs::read_to_string(paths.logs().join(FILE)).unwrap();
         assert!(!text.contains("secret-project"));
+    }
+
+    #[test]
+    fn a_message_put_together_keeps_the_systems_error_number_only() {
+        let io = std::io::Error::from_raw_os_error(32);
+        assert_eq!(os_error(&format!("failed printing to stdout: {io}")).as_deref(), Some("os error 32"));
+        assert_eq!(os_error(&format!("cannot open /home/someone: {io:?}")).as_deref(), Some("os error 32"));
+        for text in ["cannot open /home/someone", "(os error /home/someone)", "(os error ", "Os { code: x, "] {
+            assert_eq!(os_error(text), None, "{text}");
+        }
     }
 
     #[test]

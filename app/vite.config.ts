@@ -4,6 +4,8 @@ import react from "@vitejs/plugin-react";
 // Tauri 开发模式固定连 1420 端口。
 export default defineConfig({
   plugins: [react()],
+  // False here, so what only a browser needs (vite.web.config.ts) is left out of the app.
+  define: { __WEB__: "false" },
   clearScreen: false,
   // 语言包在仓库根目录的 locales/，开发服务器要允许读取上一级目录。
   server: { port: 1420, strictPort: true, fs: { allow: [".."] } },

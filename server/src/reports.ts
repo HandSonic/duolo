@@ -15,13 +15,16 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
 
+import { postWebhook, type ErrorAlert, type Tally } from "./alert.js";
 import { RateLimiter } from "./push.js";
 
 export interface ReportsConfig {
   /** Opens the developers' endpoints; empty leaves them closed. */
   adminToken: string;
-  /** Told about errors never seen before and ones suddenly common: gets `{ text }` as JSON. Empty: nobody is. */
+  /** Told about errors never seen before and ones suddenly common: see alert.ts. Empty: nobody is. */
   webhookUrl: string;
+  /** Signs what goes to a Feishu bot that checks signatures. */
+  webhookSecret: string;
 }
 
 export const REPORT_DAYS = 30;
@@ -88,6 +91,8 @@ const uiFrames = z.array(z.object({ name: symbol.optional(), file: fileName, lin
 const common = {
   version: z.string().regex(/^\d[\w.+-]{0,39}$/),
   os: z.enum(["macos", "windows", "linux", "ios", "android"]),
+  // `15.2`, `ubuntu 22.04`: a number, or a Linux distribution's ID and number. Older apps send none.
+  system: z.string().regex(/^(?:[a-z][a-z0-9._-]{0,29}(?: \d[\d.]{0,19})?|\d[\d.]{0,19})$/).optional(),
   arch: z.string().regex(/^\w{1,20}$/),
   program: z.enum(["app", "cli", "serve", "phone"]),
   actions: z.array(action).max(20).optional(),
@@ -126,9 +131,14 @@ export function groupOf(record: Record): { id: string; title: string } {
   const [key, title]: [unknown[], string] = (() => {
     switch (record.kind) {
       case "panic":
-        // Without the line: code above moves it from version to version.
+        // Without the line: code above moves it from version to version. The system's error number (`os error 32`)
+        // says too little to go without it.
         return [
-          [record.at.replace(/:\d+:\d+$/, ""), record.message ?? "", record.message ? "" : record.at],
+          [
+            record.at.replace(/:\d+:\d+$/, ""),
+            record.message ?? "",
+            record.message && !/^os error -?\d+$/.test(record.message) ? "" : record.at,
+          ],
           `panic at ${record.at}${record.message ? `: ${record.message}` : ""}`,
         ];
       case "ui": {
@@ -169,19 +179,13 @@ function bundleId() {
   return `D-${Array.from({ length: 10 }, () => letters[randomInt(letters.length)]).join("")}`;
 }
 
-export type Alert = (text: string) => Promise<unknown>;
+export type Alert = (alert: ErrorAlert) => Promise<unknown>;
 
 export function registerReports(
   app: FastifyInstance,
   pool: Pool,
   config: ReportsConfig,
-  alert: Alert = (text) =>
-    fetch(config.webhookUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text }),
-      signal: AbortSignal.timeout(10_000),
-    }),
+  alert: Alert = (error) => postWebhook({ url: config.webhookUrl, secret: config.webhookSecret }, error),
 ) {
   const reportLimit = new RateLimiter(REPORT_LIMIT, LIMIT_WINDOW_MS);
   const bundleLimit = new RateLimiter(BUNDLE_LIMIT, LIMIT_WINDOW_MS);
@@ -204,7 +208,7 @@ export function registerReports(
     const group = groupOf(record);
     const { rows } = await pool.query(
       `insert into error_group (id, kind, title) values ($1, $2, $3)
-       on conflict (id) do update set last_seen = now() returning (xmax = 0) as created`,
+       on conflict (id) do update set last_seen = now() returning (xmax = 0) as created, first_seen`,
       [group.id, record.kind, group.title],
     );
     await pool.query("insert into error_report (group_id, day, count, record) values ($1, $2, $3, $4)", [
@@ -219,9 +223,25 @@ export function registerReports(
       [group.id],
     );
     if (!rowCount || !alertLimit.allow("all")) return;
-    const text = `${created ? "New error" : "Error suddenly common"}: ${group.title} [${group.id}, ${record.version}, ${record.os}]`;
+    const firstSeen = rows[0].first_seen as Date;
+    const error = { ...group, spiking: !created, record, day, count, firstSeen, recent: await recent(group.id) };
     // Not waited for: the app sending has nothing to do with it.
-    void alert(text).catch(() => app.log.warn("error alert not delivered"));
+    void alert(error).catch((err: Error) => app.log.warn({ reason: err.message }, "error alert not delivered"));
+  }
+
+  async function recent(id: string): Promise<ErrorAlert["recent"]> {
+    const { rows } = await pool.query(
+      `select concat_ws(' ', record->>'os', record->>'system') as os, record->>'version' as version, count(*)::int as reports, sum(count)::float8 as times
+       from error_report where group_id = $1 and received_at > now() - interval '1 day' group by 1, 2`,
+      [id],
+    );
+    const by = (key: "os" | "version"): Tally => {
+      const sums = new Map<string, number>();
+      for (const row of rows) sums.set(row[key], (sums.get(row[key]) ?? 0) + row.reports);
+      return [...sums].sort((a, b) => b[1] - a[1]);
+    };
+    const total = (key: "reports" | "times") => rows.reduce((sum, row) => sum + row[key], 0) as number;
+    return { reports: total("reports"), times: total("times"), systems: by("os"), versions: by("version") };
   }
 
   async function spiking(id: string) {

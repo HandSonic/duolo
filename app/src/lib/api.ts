@@ -79,6 +79,8 @@ export interface Agent {
   phoneWatching?: boolean;
   /** That phone shows the terminal at its own size: narrower here until the user types here. */
   phoneFitted?: boolean;
+  /** A browser (`duolo serve --web`) shows this terminal at its own size. */
+  browserFitted?: boolean;
 }
 
 /** A message in chat mode the agent has not read yet. */
@@ -214,6 +216,8 @@ export interface Task {
   permission: Permission | null;
   /** 直接在项目文件夹里运行（没有用 git）：没有分支，看改动、审阅、合并、分出新任务都用不了。 */
   inPlace: boolean;
+  /** It works right on a branch that was there before it; absent from an older host. */
+  existingBranch?: boolean;
   /** How many resources of each plugin the task may use (plugin id → count), for the toolbar's `task.grants`. */
   grants: Record<string, number>;
   /** 最近一次记下的改动统计（不现跑 git）；还没改过时为 null。 */
@@ -230,6 +234,8 @@ export interface Task {
   accountNote: AccountNote | null;
   /** The account chosen for this task's writer (`AgentAccount.id`): only it is used. null: the one chosen for the agent. */
   account: string | null;
+  /** The running writer's account, including "" for the system default. */
+  startedAccount?: string;
   /** A model explicitly selected for the task, even before its writer starts. */
   model?: string;
   /** Present when the host supports changing the writer's model on this surface. */
@@ -240,6 +246,9 @@ export interface Task {
     effort: string | null;
     defaultModel?: string | null;
     defaultEffort?: string | null;
+    /** What the running agent really works with, as it says itself: the model's full id, and the level. */
+    modelInUse?: string;
+    effortInUse?: string;
   };
   /** The writer was last started without the model chosen for the task, on its own default: said at the top until closed. */
   modelNote: ModelNote | null;
@@ -761,17 +770,24 @@ export interface BackgroundSettings {
 
 /** Sharing usage statistics (`view::UsageSharingView`). */
 export interface UsageSharing {
-  /** null: not asked yet, nothing is sent. */
-  on: boolean | null;
+  on: boolean;
   /** Nothing is ever sent from this build or server: there is nothing to choose. */
   available: boolean;
 }
 
+/** What quitting does with the agents (`duolo_core::OnQuit`): Duolo stays without a window, ends and leaves those in
+ * terminals running, or stops them all. */
+export type OnQuit = "background" | "leave" | "stop";
+
 /** What quitting does, and what would stop with it (`view::QuitOptionsView`). */
 export interface QuitOptions {
   live: number;
-  /** `true`: run in the background; `false`: stop everything and quit; `null`: ask. */
-  remembered: boolean | null;
+  /** How many of those go on when Duolo quits without stopping them. */
+  kept: number;
+  /** Agents in terminals can go on without Duolo on this computer. */
+  keeps: boolean;
+  /** `null`: ask. */
+  remembered: OnQuit | null;
   phones: number;
   /** Automations that are on. */
   automations: number;
@@ -785,7 +801,6 @@ export interface PhoneView {
   online: boolean;
   /** Unix 毫秒。 */
   pairedAt: number;
-  approval?: string | null;
   lastSeen?: number | null;
 }
 
@@ -1032,7 +1047,7 @@ export interface PluginProblem {
 }
 
 /** One plugin on Settings → Plugins (`PluginInfo` in crates/duolo-plugin-host). */
-export type DesktopPrompt = { kind: "login" } | { kind: "shareUsage" } | { kind: "plugin"; plugin: PluginInfo; node: PluginNode | null };
+export type DesktopPrompt = { kind: "login" } | { kind: "plugin"; plugin: PluginInfo; node: PluginNode | null };
 
 export interface PluginNode {
   state: "ready" | "missing" | "downloading" | "failed" | "unsupported";
@@ -1144,7 +1159,7 @@ export type NativeView = string;
 
 /** What a plugin puts in one slot of the interface outside the task toolbar (`EntryInfo`): `project.menu` (the
  *  sidebar's project and task menus), `sidebar.footer` and `sidebar.top` (a button at the bottom or the top of the
- *  sidebar), `app.dock` (a button at the bottom that docks the window at the right of the main window), and slots
+ *  sidebar), `app.dock` (a button at the top that docks the window at the right of the main window), and slots
  *  added later (`slot` in crates/duolo-plugin-api/src/manifest.rs). It opens one of the plugin's windows. */
 export interface PluginEntry {
   /** `<plugin id>:<slot>:<entry id>`: an entry id is unique within its slot only. */
@@ -1255,6 +1270,8 @@ export interface ModelInfo {
   /** The agent's name for it; left out when it gives none. */
   name?: string;
   description?: string;
+  /** The full id behind an alias, as the agent's records name it; left out when it doesn't say. */
+  resolved?: string;
   /** The one it uses when none is chosen; left out when not. */
   default?: boolean;
   /** Valid for a manually entered id, omitted from suggestions. */
@@ -1376,6 +1393,8 @@ export interface DocumentView {
   /** Where the file is served for its preview, see `previewUrl`. */
   token: string | null;
   file: string | null;
+  /** The address of an HTML page with its scripts running; null when it can only be shown without. */
+  page: string | null;
   /** Changes when the file does. */
   version: string;
 }
@@ -1385,6 +1404,8 @@ export interface EditText {
   content: string;
   /** Names these exact contents: saving with it finds out whether the file was changed since. */
   version: string;
+  /** Its encoding and line endings, handed back to make it again when it is gone. */
+  format?: string;
 }
 
 /** A text file in the user's notes' folder. */
@@ -1642,6 +1663,16 @@ export interface BaseBranch {
   remote: boolean;
 }
 
+/** What a new task working right on a branch would work on, as `commands.rs` `DirectBranchView` says it. */
+export interface DirectBranch {
+  /** The local branch; null when what was picked can't be worked on directly. */
+  name: string | null;
+  /** Checked out in the repository's own folder: the task runs there. */
+  here: boolean;
+  /** The other folder that has it checked out: a task can't work on it meanwhile. */
+  folder: string | null;
+}
+
 /** One of a multi-repo task's repositories. */
 export interface Checkout {
   name: string;
@@ -1676,6 +1707,8 @@ export interface NewTaskOptions {
   repos?: string[];
   /** The base branch of each of `repos` where chosen (by path). */
   bases?: Record<string, string>;
+  /** Work right on `base` (the repository's current branch without one) instead of a new branch made from it. */
+  onBase?: boolean;
 }
 
 export interface VoiceStatus {
@@ -1757,7 +1790,7 @@ export interface UiError {
 }
 
 /** Whether errors are reported, and if not, why (`duolo_core::reports::State`). */
-export type ErrorReportsState = "on" | "untold" | "off" | "environment" | "other_server" | "development";
+export type ErrorReportsState = "on" | "off" | "environment" | "other_server" | "development";
 
 /** An error report as it was sent (`duolo_core::reports::Sent`). */
 export interface SentErrorReport {
@@ -1781,7 +1814,6 @@ export interface StorageLocation {
 export const api = {
   errorReports: () => invoke<ErrorReportsState>("error_reports"),
   setErrorReports: (on: boolean) => invoke<void>("set_error_reports", { on }),
-  errorReportsTold: () => invoke<void>("error_reports_told"),
   sentErrorReports: () => invoke<SentErrorReport[]>("sent_error_reports"),
   /** Duolo's logs with private things taken out, to look through before sending. */
   diagnostics: () => invoke<{ text: string; canSend: boolean }>("diagnostics"),
@@ -1862,6 +1894,7 @@ export const api = {
       dir: opts.dir ?? null,
       repos: opts.repos?.length ? opts.repos : null,
       bases: opts.bases && Object.keys(opts.bases).length ? opts.bases : null,
+      onBase: opts.onBase || null,
     }),
   taskEvents: (task: number, after: number) => invoke<TaskEvent[]>("task_events", { task, after }),
   execute: (command: RemoteCommand) => invoke<CommandResult>("execute", { command }),
@@ -1929,6 +1962,8 @@ export const api = {
   /** The branches a task can start from: local ones (the current one first), then remote ones with no local twin.
    *  `project` is the repository's project: a remote host's repository is read on that host. */
   branches: (repo: string, project: string) => invoke<BaseBranch[]>("branches", { repo, project }),
+  directBranch: (repo: string, project: string, base: string | null) =>
+    invoke<DirectBranch>("direct_branch", { repo, project, base }),
   /** `branches` after fetching the remotes (seconds; the earlier fetch's when it fails). */
   reviewBases: (repo: string, project: string) => invoke<ReviewBase[]>("review_bases", { repo, project }),
   fetchBranches: (repo: string, project: string) => invoke<BaseBranch[]>("fetch_branches", { repo, project }),
@@ -2108,15 +2143,18 @@ export const api = {
     invokeLocal<DocumentView>("view_document", {
       path, worktree, cwd, host, task: terminal?.task, agent: terminal?.agent, line, exact,
     }),
+  /** `DocumentView.version` of the file as it is now; null when it is gone. */
+  documentVersion: (path: string, { worktree, host }: FilePlace) =>
+    invokeLocal<string | null>("document_version", { path, worktree, host }),
   /** All of a file `viewDocument` showed, to edit it; null when it can only be shown. */
   readDocument: (path: string, { worktree, host }: FilePlace) =>
     invokeLocal<EditText | null>("read_document", { path, worktree, host }),
   /**
    * Saves an edited file and returns its version now. Fails with `fileChanged` when it is no longer `version`; null
-   * writes over whatever is there.
+   * writes over whatever is there. `format` is what the file was read with.
    */
-  saveDocument: (path: string, { worktree, host }: FilePlace, content: string, version: string | null) =>
-    invokeLocal<string>("save_document", { path, worktree, host, content, version }),
+  saveDocument: (path: string, { worktree, host }: FilePlace, content: string, version: string | null, format?: string) =>
+    invokeLocal<string>("save_document", { path, worktree, host, content, version, format }),
   /** Makes an empty file or a folder, and the folders it is in. */
   createDocument: (path: string, { worktree, host }: FilePlace, folder = false) =>
     invokeLocal<void>("create_document", { path, worktree, host, folder }),
@@ -2164,9 +2202,10 @@ export const api = {
   },
   /** 用默认浏览器打开网址（只打开 http / https）。 */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  /** Whether the site can't be shown in a frame; fails when nothing answers there. */
+  refusesFrames: (url: string) => invoke<boolean>("refuses_frames", { url }),
   linkStatus: () => invoke<LinkStatus>("link_status"),
   linkPhones: () => invoke<PhoneView[]>("link_phones"),
-  linkDecidePairing: (requestId: string, allow: boolean) => invoke<void>("link_decide_pairing", { requestId, allow }),
   linkHidePreviews: (hide?: boolean) => invoke<boolean>("link_hide_previews", { hide }),
   linkPair: () => invoke<Pairing>("link_pair"),
   /** The QR code that installs the phone app; null when this computer has no server. */
@@ -2200,13 +2239,14 @@ export const api = {
   /** 右侧正在显示的任务：窗口在前台时，这些任务不发系统通知。 */
   setViewing: (tasks: number[]) => invoke<void>("set_viewing", { tasks }),
   voiceFinish: () => invokeLocal<VoiceResult>("voice_finish"),
-  /** Stops every agent and quits; `remember` makes it the answer from now on. */
+  /** Quits as remembered, or asks with the system's dialog. */
   requestFullQuit: () => invoke<void>("request_full_quit"),
-  quit: (remember = false) => invoke<void>("quit", { remember }),
+  /** Quits; `stop`: every agent stops, otherwise those that can go on do. `remember` makes it the answer from now on. */
+  quit: (stop: boolean, remember = false) => invoke<void>("quit", { stop, remember }),
   quitOptions: (showDialog = false) => invoke<QuitOptions>("quit_options", { showDialog }),
   /** Keeps running in the background without a window; `remember` makes it the answer from now on. */
   goBackground: (remember = false) => invoke<void>("go_background", { remember }),
-  setQuitToBackground: (background: boolean | null) => invoke<void>("set_quit_to_background", { background }),
+  setOnQuit: (choice: OnQuit | null) => invoke<void>("set_on_quit", { choice }),
   backgroundSettings: () => invoke<BackgroundSettings>("background_settings"),
   /** Starts Duolo in the background at login (also records that we asked). */
   setLaunchAtLogin: (on: boolean) => invoke<void>("set_launch_at_login", { on }),
@@ -2217,6 +2257,10 @@ export const api = {
   setKeepAwake: (on: boolean) => invoke<void>("set_keep_awake", { on }),
   usageSharing: () => invoke<UsageSharing>("usage_sharing"),
   setShareUsage: (on: boolean) => invoke<void>("set_share_usage", { on }),
+  /** Whether Duolo quit during the first-run guide. */
+  firstRunUnfinished: () => invoke<boolean>("first_run_unfinished"),
+  /** The first-run guide opened (false), or was left or isn't needed: usage statistics wait for that. */
+  setFirstRunOver: (over: boolean) => invoke<void>("set_first_run_over", { over }),
   offlineSummary: () => invoke<OfflineSummary>("offline_summary"),
 
   /** WSL on this computer, from the registry (nothing elsewhere; nothing is started). */

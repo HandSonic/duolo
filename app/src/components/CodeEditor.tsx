@@ -37,7 +37,7 @@ import { tags } from "@lezer/highlight";
 import { useT, type MessageKey, type Translate } from "../i18n";
 
 /** The classes of lib/highlight.ts, so a file looks the same shown and edited. */
-const HIGHLIGHT = HighlightStyle.define([
+export const HIGHLIGHT = HighlightStyle.define([
   { tag: tags.comment, class: "tok-cmt" },
   { tag: [tags.keyword, tags.operatorKeyword, tags.modifier, tags.bool, tags.null, tags.self], class: "tok-kw" },
   { tag: [tags.string, tags.special(tags.string), tags.regexp, tags.character], class: "tok-str" },
@@ -76,11 +76,11 @@ const PHRASES: Record<string, MessageKey> = {
   Reject: "editor.useTheirs",
 };
 
-const phrases = (t: Translate) =>
+export const phrases = (t: Translate) =>
   EditorState.phrases.of(Object.fromEntries(Object.entries(PHRASES).map(([own, key]) => [own, t(key)])));
 
 /** Text put in by the program, not typed: a file read again. */
-const FromFile = Annotation.define<boolean>();
+export const FromFile = Annotation.define<boolean>();
 
 /** Where the user was in each file: its undo history, selection and scrolling, for when it is shown again. */
 const left = new Map<string, { state: unknown; text: string; top: number }>();
@@ -113,7 +113,7 @@ export function indentOf(text: string): string {
 }
 
 /** The smallest change that makes `from` into `to`, so the cursor and the scrolling stay where they are. */
-function changeBetween(from: string, to: string) {
+export function changeBetween(from: string, to: string) {
   let start = 0;
   const shorter = Math.min(from.length, to.length);
   while (start < shorter && from[start] === to[start]) start++;

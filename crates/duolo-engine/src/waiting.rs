@@ -129,7 +129,6 @@ impl Engine {
     /// The process is about to end its agents: the file stays as it is now, whatever happens to them. The returned
     /// closure waits until it is written.
     pub(crate) fn close_waiting_messages(&mut self) -> impl FnOnce() + Send + 'static + use<> {
-        self.save_waiting_messages();
         let keeper = self.live.waiting.take();
         move || {
             if let Some(Keeper { write, writer, .. }) = keeper {
@@ -146,8 +145,9 @@ impl Engine {
         let mut messages = Vec::new();
         for key in keys {
             for (waiting, transform) in self.unread_messages(key) {
-                // Review findings can be handed back again from the review, and a start's prompt is given again.
-                if self.rides_or_starts(key, waiting.message.delivery) {
+                // Review findings can be handed back again from the review, and a start's prompt is given again; not
+                // to an agent that goes on, which hasn't got it.
+                if self.rides_or_starts(key, waiting.message.delivery) && !self.is_kept(key) {
                     continue;
                 }
                 messages.push(Saved {

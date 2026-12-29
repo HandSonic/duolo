@@ -982,6 +982,49 @@ impl Plugin {
         args.iter().any(|a| known.contains(&a.split('=').next().unwrap_or(a)))
     }
 
+    /// A session picked up again stays on its last model unless one is named (`[models].resume_keeps_model`).
+    pub fn resume_keeps_model(&self) -> bool {
+        self.manifest.models.as_ref().is_some_and(|m| m.resume_keeps_model)
+    }
+
+    /// The settings file that sets its default model (`[models].settings`), with its data in `home`.
+    pub fn model_settings_file(&self, home: &Home) -> Option<std::path::PathBuf> {
+        let file = self.manifest.models.as_ref()?.settings.as_deref()?;
+        let spec = self.manifest.transcript.as_ref()?;
+        Some(home.data_dir(&spec.home, &transcript_envs(spec), &home.home()).join(file))
+    }
+
+    /// The model a settings file names in `[models].settings_key`. Reads the file.
+    fn model_in(&self, file: &Path) -> Option<String> {
+        let key = self.manifest.models.as_ref()?.settings_key.as_deref()?;
+        let text = std::fs::read_to_string(file).ok()?;
+        let model = if file.extension().is_some_and(|e| e == "toml") {
+            text.parse::<toml::Table>().ok()?.get(key)?.as_str().map(str::to_string)
+        } else {
+            serde_json::from_str::<serde_json::Value>(&text).ok()?[key].as_str().map(str::to_string)
+        };
+        model.filter(|m| !m.is_empty())
+    }
+
+    /// Marks the model set in the settings file `file` as the default of `models`, where the agent's list doesn't
+    /// (`[models].settings_key`). Reads the file.
+    pub fn mark_configured_model(&self, file: &Path, models: &mut Vec<duolo_core::models::ModelInfo>) {
+        if models.iter().any(|m| m.default) {
+            return;
+        }
+        let Some(set) = self.model_in(file) else { return };
+        // A name it doesn't list says nothing: it can't be told from an id.
+        if let Some(id) = models.iter().find(|m| m.id == set || m.name == set).map(|m| m.id.clone()) {
+            duolo_core::models::set_default(models, &id, None);
+        }
+    }
+
+    /// The default model the project in `folder` sets for itself (`[models].project_settings`). Reads the files.
+    pub fn project_model(&self, folder: &Path) -> Option<String> {
+        let files = &self.manifest.models.as_ref()?.project_settings;
+        files.iter().rev().find_map(|file| self.model_in(&folder.join(file))).filter(|m| is_model_name(m))
+    }
+
     /// The selected surface can use the effort levels listed for a model.
     pub fn picks_effort(&self, chat: bool) -> bool {
         let Some(spec) = &self.manifest.models else { return false };
@@ -1282,14 +1325,16 @@ impl Plugin {
     fn headless(&self, spec: &HeadlessSpec) -> OneShot {
         let mut argv = vec![self.command().to_string()];
         argv.extend(headless_args(spec, self.version().as_deref()));
-        let gate = |f: &crate::manifest::FeaturesSpec, fresh: bool| FeatureGate {
+        let gate = |f: &crate::manifest::FeaturesSpec| FeatureGate {
             list: f.list.clone(),
             allow: f.allow.clone(),
             disable: f.disable.clone(),
-            fresh,
+            config_flags: f.config_flags.clone(),
+            missing_transport: f.missing_transport.clone(),
+            fallback: f.fallback.clone(),
         };
-        let features = spec.features.as_ref().map(|f| gate(f, false));
-        let mcp_servers = spec.mcp_servers.as_ref().map(|f| gate(f, true));
+        let features = spec.features.as_ref().map(gate);
+        let mcp_servers = spec.mcp_servers.as_ref().map(gate);
         OneShot {
             argv,
             separator: spec.separator.clone(),
@@ -1342,7 +1387,7 @@ impl Plugin {
         let missing = |path: &Path| {
             format.session_path(&data, path, session).is_some_and(|file| matches!(file.try_exists(), Ok(false)))
         };
-        missing(worktree) && worktree.canonicalize().is_ok_and(|real| real == worktree || missing(&real))
+        missing(worktree) && duolo_core::paths::real(worktree).is_some_and(|real| real == worktree || missing(&real))
     }
 
     /// How large session `session`'s context is now. A window the record doesn't say is the declared one: by the model
@@ -1433,7 +1478,7 @@ impl Plugin {
             transcript::indexed_history(spec.format, &data, cwd, wanted)?
         } else if let Some((id, file)) = database {
             // Looked up by id: its command lists only the newest sessions.
-            let real = cwd.canonicalize().ok();
+            let real = duolo_core::paths::real(cwd);
             let here = |dir: &Path| [Some(cwd), real.as_deref()].into_iter().flatten().any(|d| same_folder(d, dir));
             let found = transcript::session_database_one(&file, id)?;
             found.filter(|(dir, _)| here(dir)).map(|(_, row)| row).into_iter().collect()
@@ -2005,7 +2050,7 @@ mod tests {
         assert!(claude.session_file_missing(&worktree, &home, "empty"));
         let name = crate::transcript::format("claude")
             .unwrap()
-            .session_path(&dir.path().join("home/.claude"), &worktree.canonicalize().unwrap(), "empty")
+            .session_path(&dir.path().join("home/.claude"), &duolo_core::paths::real(&worktree).unwrap(), "empty")
             .unwrap();
         std::fs::create_dir_all(name.parent().unwrap()).unwrap();
         std::fs::write(name, "{}\n").unwrap();
@@ -2167,13 +2212,58 @@ mod tests {
             ListFormat::Pi,
             r#"starting up
 {"type":"event","data":{"models":[{"provider":"x","id":"no"}]}}
-{"command":"get_available_models","success":true,"data":{"models":[{"id":"a","name":"Alpha","provider":"one"},{"id":"a","provider":"two"},{"id":"b"}]}}"#,
+{"command":"get_available_models","success":true,"data":{"models":[{"id":"a","name":"Alpha","provider":"one"},{"id":"a","provider":"two"},{"id":"b"}]}}
+{"command":"get_state","success":true,"data":{"model":{"id":"a","provider":"two"},"thinkingLevel":"high"}}"#,
         );
         assert_eq!(pi.len(), 2);
         assert_eq!(pi[0].id, "one/a");
         assert_eq!(pi[0].name, "Alpha");
         assert_eq!(pi[1].id, "two/a");
+        assert_eq!((pi[0].default, pi[1].default), (false, true), "the one it starts on");
+        assert_eq!(pi[1].default_effort.as_deref(), Some("high"));
         assert!(parse_models(ListFormat::Kiro, "Sign in first").is_empty());
+    }
+
+    #[test]
+    fn a_list_without_a_default_takes_the_one_in_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let registry = crate::Registry::builtin();
+        let antigravity = registry.get(&AgentKind("antigravity".into())).unwrap();
+        let listed = || antigravity.parse_models("neon-high\tNeon (High)\nneon-low\tNeon (Low)\n");
+        let default = |settings: &str| {
+            std::fs::write(&file, settings).unwrap();
+            let mut models = listed();
+            antigravity.mark_configured_model(&file, &mut models);
+            assert_eq!(models.len(), 2);
+            models.into_iter().find(|m| m.default).map(|m| m.id)
+        };
+        assert_eq!(default(r#"{"model": "Neon (Low)"}"#).as_deref(), Some("neon-low"), "by its name");
+        assert_eq!(default(r#"{"model": "neon-high"}"#).as_deref(), Some("neon-high"));
+        assert_eq!(default(r#"{"model": "Gone"}"#), None);
+        assert_eq!(default("not json"), None);
+    }
+
+    #[test]
+    fn a_project_can_set_a_default_of_its_own() {
+        let registry = crate::Registry::builtin();
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| {
+            let file = dir.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let model = |id: &str| registry.get(&AgentKind(id.into())).unwrap().project_model(dir.path());
+        assert_eq!((model("claude"), model("codex")), (None, None));
+        write(".codex/config.toml", "model = \"gpt-x\"\n");
+        write(".claude/settings.json", r#"{"model": "haiku"}"#);
+        assert_eq!((model("claude").as_deref(), model("codex").as_deref()), (Some("haiku"), Some("gpt-x")));
+        write(".claude/settings.local.json", r#"{"permissions": {}}"#);
+        assert_eq!(model("claude").as_deref(), Some("haiku"));
+        write(".claude/settings.local.json", r#"{"model": "opus"}"#);
+        assert_eq!(model("claude").as_deref(), Some("opus"), "the user's own for the project wins");
+        write(".claude/settings.local.json", r#"{"model": "--yolo"}"#);
+        assert_eq!(model("claude"), None, "never an option");
     }
 
     #[test]

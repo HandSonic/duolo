@@ -11,6 +11,7 @@ import { buildApp } from "../src/app.js";
 import { authOptions, createAuth } from "../src/auth.js";
 import { loadConfig } from "../src/config.js";
 import { migrate } from "../src/db.js";
+import type { ErrorAlert } from "../src/alert.js";
 import { MemoryMailer } from "../src/mailer.js";
 import { groupOf, purgeReports, type Record as ErrorRecord } from "../src/reports.js";
 
@@ -24,7 +25,7 @@ const contract = JSON.parse(readFileSync(new URL("../../mobile/contract/reports.
 
 let app: FastifyInstance;
 let db: pg.Pool;
-const alerts: string[] = [];
+const alerts: ErrorAlert[] = [];
 
 async function admin(sql: string) {
   const client = new pg.Client({ connectionString: ADMIN_URL });
@@ -46,7 +47,7 @@ beforeAll(async () => {
   await migrate(db, authOptions(config, db, mailer));
   app = await buildApp({
     config, pool: db, auth: createAuth(config, db, mailer), push: { send: async () => "sent" },
-    alert: async (text) => alerts.push(text),
+    alert: async (error) => alerts.push(error),
   });
 });
 
@@ -96,7 +97,11 @@ it("tells the developers once about a new error, and not about one the user can 
   await send("POST", "/v1/reports", { reports: [panic] });
   await send("POST", "/v1/reports", { reports: [panic] });
   expect(alerts).toHaveLength(1);
-  expect(alerts[0]).toContain("New error: panic at crates/duolo-core/src/log.rs");
+  expect(alerts[0]).toMatchObject({
+    spiking: false, title: expect.stringContaining("panic at crates/duolo-core/src/log.rs"), day: "2026-12-26", count: 3,
+    recent: { reports: 1, times: 3, systems: [["macos 15.2", 1]], versions: [["0.3.0", 1]] },
+  });
+  expect(alerts[0].firstSeen).toBeInstanceOf(Date);
   const known = { ...failure, record: { ...failure.record, code: "notGitRepo" } };
   await send("POST", "/v1/reports", { reports: [known] });
   expect(alerts).toHaveLength(1);
@@ -108,13 +113,16 @@ it("tells when a known error is suddenly common", async () => {
   alerts.length = 0;
   for (let i = 0; i < 19; i++) await send("POST", "/v1/reports", { reports: [contract.accepted[0]] });
   expect(alerts).toHaveLength(1);
-  expect(alerts[0]).toContain("suddenly common");
+  expect(alerts[0]).toMatchObject({ spiking: true, recent: { reports: 20, times: 60 } });
 });
 
 it("groups a panic with a message across versions, and tells different failures apart", () => {
   const panic = contract.accepted[0].record as Extract<ErrorRecord, { kind: "panic" }>;
   const later = { ...panic, version: "0.4.0", at: "crates/duolo-core/src/log.rs:40:5" };
   expect(groupOf(later).id).toBe(groupOf(panic).id);
+  const numbered = { ...panic, message: "os error 32" };
+  expect(groupOf({ ...numbered, at: later.at }).id).not.toBe(groupOf(numbered).id);
+  expect(groupOf({ ...numbered, message: "os error 28" }).id).not.toBe(groupOf(numbered).id);
   const failure = contract.accepted[2].record as Extract<ErrorRecord, { kind: "failure" }>;
   expect(groupOf({ ...failure, cause: "io.NotFound" }).id).not.toBe(groupOf(failure).id);
 });

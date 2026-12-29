@@ -15,6 +15,7 @@ import {
   type VoiceKeyStatus,
   type NotificationSettings,
   type Autonomy,
+  type OnQuit,
   type Surface,
   type Updates,
   type VoiceSettings,
@@ -164,6 +165,9 @@ export function SettingsDialog({
       ],
     },
   ];
+  if (__WEB__) {
+    for (const group of groups) group.items = group.items.filter((x) => !["voice", "phone", "hosts", "plugins"].includes(x.id));
+  }
   const tabs = groups.flatMap((g) => g.items);
   const [tab, setTab] = useState<Tab>(() => {
     const saved = readTab();
@@ -399,21 +403,23 @@ function General({ env, onError, accessPath }: { env: Check[] | null; onError(er
             </button>
           </span>
         </div>
-        <label className="settings-row">
-          <span className="grow">
-            {t("settings.openFilesAside")}
-            <span className="settings-hint">{t("settings.openFilesAsideHint")}</span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={openAside}
-            onChange={(e) => {
-              setOpenAside(e.target.checked);
-              setFilesOpenAside(e.target.checked);
-            }}
-          />
-        </label>
+        {!__WEB__ && (
+          <label className="settings-row">
+            <span className="grow">
+              {t("settings.openFilesAside")}
+              <span className="settings-hint">{t("settings.openFilesAsideHint")}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={openAside}
+              onChange={(e) => {
+                setOpenAside(e.target.checked);
+                setFilesOpenAside(e.target.checked);
+              }}
+            />
+          </label>
+        )}
         <label className="settings-row">
           <span className="grow">{t("settings.projectOrder")}</span>
           <select
@@ -502,30 +508,36 @@ function General({ env, onError, accessPath }: { env: Check[] | null; onError(er
             }}
           />
         </label>
-        <StorageLocation onError={onError} />
-        <label className="settings-row">
-          <span className="grow">
-            {t("settings.dispatch")}
-            <span className="settings-hint">{t("settings.dispatchHint")}</span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={dispatch ?? true}
-            disabled={dispatch === null}
-            onChange={(e) => {
-              const on = e.target.checked;
-              setDispatch(on);
-              api.setDispatchEnabled(on).catch(onError);
-            }}
-          />
-        </label>
+        {!__WEB__ && <StorageLocation onError={onError} />}
+        {!__WEB__ && (
+          <label className="settings-row">
+            <span className="grow">
+              {t("settings.dispatch")}
+              <span className="settings-hint">{t("settings.dispatchHint")}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={dispatch ?? true}
+              disabled={dispatch === null}
+              onChange={(e) => {
+                const on = e.target.checked;
+                setDispatch(on);
+                api.setDispatchEnabled(on).catch(onError);
+              }}
+            />
+          </label>
+        )}
       </div>
       {dispatch && <BotSettings env={env} onError={onError} />}
       {/* Duolo's notification channels; plugins only decide when to remind (`notify/task`). */}
-      <Notifications onError={onError} accessPath={accessPath} />
-      <BackgroundSettings onError={onError} />
-      <PrivacySettings onError={onError} />
+      {!__WEB__ && (
+        <>
+          <Notifications onError={onError} accessPath={accessPath} />
+          <BackgroundSettings onError={onError} />
+          <PrivacySettings onError={onError} />
+        </>
+      )}
     </>
   );
 }
@@ -534,10 +546,14 @@ function General({ env, onError, accessPath }: { env: Check[] | null; onError(er
 function BackgroundSettings({ onError }: { onError(err: unknown): void }) {
   const { t } = useI18n();
   /** `undefined` while loading. */
-  const [onQuit, setOnQuit] = useState<boolean | null | undefined>(undefined);
+  const [onQuit, setOnQuit] = useState<OnQuit | null | undefined>(undefined);
+  const [keeps, setKeeps] = useState(false);
   const [settings, setSettings] = useState<BackgroundSettingsView | null>(null);
   useEffect(() => {
-    api.quitOptions().then((o) => setOnQuit(o.remembered), onError);
+    api.quitOptions().then((o) => {
+      setOnQuit(o.remembered);
+      setKeeps(o.keeps);
+    }, onError);
     api.backgroundSettings().then(setSettings, onError);
   }, [onError]);
   const toggle = (label: string, hint: string, checked: boolean | undefined, set: (on: boolean) => Promise<void>, key: keyof BackgroundSettingsView) => (
@@ -562,7 +578,6 @@ function BackgroundSettings({ onError }: { onError(err: unknown): void }) {
       />
     </label>
   );
-  const value = onQuit === true ? "background" : onQuit === false ? "quit" : "ask";
   return (
     <>
       <div className="settings-group-title">{t("settings.background")}</div>
@@ -573,17 +588,18 @@ function BackgroundSettings({ onError }: { onError(err: unknown): void }) {
             <span className="settings-hint">{t(isMac ? "settings.onQuitHintMac" : "settings.onQuitHint")} {!isMac && t("quit.trayFallback")}</span>
           </span>
           <select
-            value={value}
+            value={onQuit ?? "ask"}
             disabled={onQuit === undefined}
             onChange={(e) => {
-              const next = e.target.value === "background" ? true : e.target.value === "quit" ? false : null;
+              const next = e.target.value === "ask" ? null : (e.target.value as OnQuit);
               setOnQuit(next);
-              api.setQuitToBackground(next).catch(onError);
+              api.setOnQuit(next).catch(onError);
             }}
           >
             <option value="ask">{t("settings.onQuitAsk")}</option>
             <option value="background">{t("settings.onQuitBackground")}</option>
-            <option value="quit">{t("settings.onQuitStop")}</option>
+            {(keeps || onQuit === "leave") && <option value="leave">{t("settings.onQuitLeave")}</option>}
+            <option value="stop">{t("settings.onQuitStop")}</option>
           </select>
         </label>
         {toggle(t("settings.launchAtLogin"), t("settings.launchAtLoginHint"), settings?.launchAtLogin, api.setLaunchAtLogin, "launchAtLogin")}
@@ -598,7 +614,7 @@ function PrivacySettings({ onError }: { onError(err: unknown): void }) {
   const { t } = useI18n();
   const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
-    api.usageSharing().then((sharing) => setOn(sharing.available ? sharing.on === true : null), onError);
+    api.usageSharing().then((sharing) => setOn(sharing.available ? sharing.on : null), onError);
   }, [onError]);
   if (on === null) return null;
   return (
@@ -620,7 +636,7 @@ function PrivacySettings({ onError }: { onError(err: unknown): void }) {
               api.setShareUsage(next).catch((err) => {
                 onError(err);
                 // It may have been saved all the same: show what it is now.
-                api.usageSharing().then((sharing) => setOn(sharing.on === true), onError);
+                api.usageSharing().then((sharing) => setOn(sharing.on), onError);
               });
             }}
           />
@@ -794,6 +810,20 @@ function About({
   // 打开这一页就查一次。
   useEffect(check, [check]);
 
+  // The server updates the page along with itself, and its folders can't be opened from here.
+  if (__WEB__) {
+    return (
+      <div className="settings-card">
+        <div className="settings-row"><span className="grow">Duolo {info?.version ?? ""}</span></div>
+        <div className="settings-row">
+          <span className="grow">
+            {t("settings.dataDir")}
+            <span className="settings-hint">{info?.dataDir}</span>
+          </span>
+        </div>
+      </div>
+    );
+  }
   const reveal = t(isMac ? "task.reveal" : "task.openFolder");
   return (
     <>

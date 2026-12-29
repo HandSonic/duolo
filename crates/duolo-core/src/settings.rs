@@ -71,10 +71,11 @@ pub struct Settings {
     /// Check in the background for newer releases of the installed agents; on when never set.
     #[serde(default)]
     pub check_agent_updates: Option<bool>,
-    /// Send error records to Duolo's developers ([`crate::reports`]); on when never set, once the user was told.
+    /// Send error records to Duolo's developers ([`crate::reports`]); on when never set.
     #[serde(default)]
     pub error_reports: Option<bool>,
-    /// The user saw that errors are sent and how to turn it off.
+    /// Whether the user answered the notice of 0.2.53, which sent nothing before that; still written so that such a
+    /// version doesn't show it again.
     #[serde(default)]
     pub error_reports_told: Option<bool>,
     /// 配好对的手机能不能打开这台电脑本机的网页（localhost 预览）；没有设置过时开着。
@@ -176,10 +177,15 @@ pub struct Settings {
     /// Plugin catalogs to search (URLs or paths of an `index.json`); [`DEFAULT_PLUGIN_CATALOG`] when unset.
     #[serde(default)]
     pub plugin_catalogs: Option<Vec<String>>,
-    /// What quitting Duolo (⌘Q, or closing the window on Windows / Linux) does: `true` keeps it running in the
-    /// background, `false` stops every agent and quits; asks each time when unset (docs/design/background-service.md).
+    /// What quitting Duolo (⌘Q, or closing the window on Windows / Linux) does, see [`Settings::on_quit`]: `true`
+    /// keeps it running in the background, `false` quits; asks each time when unset
+    /// (docs/design/background-service.md).
     #[serde(default)]
     pub quit_to_background: Option<bool>,
+    /// Quitting leaves the agents that can go on without Duolo running (docs/design/agents-outlive-app.md); otherwise
+    /// it stops them all.
+    #[serde(default)]
+    pub quit_leaves_agents: bool,
     /// Whether we already asked about starting in the background at login (asked once, after the first phone pairs).
     #[serde(default)]
     pub login_asked: Option<bool>,
@@ -193,10 +199,14 @@ pub struct Settings {
     /// own folder, on the branch checked out there (see `Task::in_place`).
     #[serde(default)]
     pub worktree_for_new_tasks: Option<bool>,
-    /// Share usage statistics (`duolo_host::stats`): the days Duolo was used and the tokens its tasks used. Unset: not
-    /// asked yet, and nothing is kept or sent.
+    /// Share usage statistics (`duolo_host::stats`): the days Duolo was used and the tokens its tasks used; on when never
+    /// set (see [`Self::shares_usage`]).
     #[serde(default)]
     pub share_usage: Option<bool>,
+    /// The first-run guide, where usage statistics can be turned off before any are sent: false while it is open, also
+    /// when Duolo quit during it; true once it was left, or wasn't needed; unset before the UI first started.
+    #[serde(default)]
+    pub first_run_over: Option<bool>,
     /// Where new worktrees, quick tasks, projects and clones go (see [`crate::storage`]). Unset: the usual places, and
     /// Duolo may pick a folder; empty: the usual places, as the user chose.
     #[serde(default)]
@@ -302,24 +312,45 @@ impl Default for Settings {
             patrol_min_mb: None,
             plugin_catalogs: None,
             quit_to_background: None,
+            quit_leaves_agents: false,
             login_asked: None,
             login_offer_pending: false,
             keep_awake: None,
             worktree_for_new_tasks: None,
             share_usage: None,
+            first_run_over: None,
             storage_dir: None,
             earlier_storage_dirs: Vec::new(),
         }
     }
 }
 
+/// What quitting Duolo does with the agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnQuit {
+    /// Duolo stays, without a window.
+    Background,
+    /// Duolo ends; agents in terminals go on, the others resume when it is opened again.
+    Leave,
+    /// Everything ends.
+    Stop,
+}
+
 impl Settings {
-    /// 读取；文件损坏时按默认值（只是偏好，下次修改时会重新写好）。
+    /// A damaged file is as good as none, except for what may be sent (see [`Self::lost`]); the next change writes a
+    /// good one.
     pub fn load(path: &Path) -> Result<Self> {
         match load_json(path) {
-            Err(err) if err.chain().any(|e| e.is::<serde_json::Error>()) => Ok(Self::default()),
+            Err(err) if err.chain().any(|e| e.is::<serde_json::Error>()) => Ok(Self::lost()),
             result => result,
         }
+    }
+
+    /// The defaults, for when what the user chose can't be known: they may have turned off what is sent to Duolo's
+    /// developers, so that is off.
+    pub fn lost() -> Self {
+        Self { error_reports: Some(false), share_usage: Some(false), ..Self::default() }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -463,6 +494,24 @@ impl Settings {
 
     pub fn sound_muted(&self) -> bool {
         self.sound_muted.unwrap_or(false)
+    }
+
+    pub fn shares_usage(&self) -> bool {
+        self.share_usage.unwrap_or(true)
+    }
+
+    /// What quitting does from now on; None: asks each time.
+    pub fn on_quit(&self) -> Option<OnQuit> {
+        self.quit_to_background.map(|background| match (background, self.quit_leaves_agents) {
+            (true, _) => OnQuit::Background,
+            (false, true) => OnQuit::Leave,
+            (false, false) => OnQuit::Stop,
+        })
+    }
+
+    pub fn set_on_quit(&mut self, choice: Option<OnQuit>) {
+        self.quit_to_background = choice.map(|choice| choice == OnQuit::Background);
+        self.quit_leaves_agents = choice == Some(OnQuit::Leave);
     }
 
     pub fn auto_check_updates(&self) -> bool {
@@ -691,11 +740,16 @@ mod tests {
     }
 
     #[test]
-    fn damaged_file_is_default() {
+    fn damaged_file_is_default_and_sends_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "{\"language\":").unwrap();
-        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(Settings { error_reports: None, share_usage: None, ..loaded.clone() }, Settings::default());
+        assert!(loaded.error_reports == Some(false) && !loaded.shares_usage());
+        // The next change writes a good file: still off.
+        Settings::update(&path, |s| s.language = "ja".into()).unwrap();
+        assert!(!Settings::load(&path).unwrap().shares_usage());
     }
 
     #[test]

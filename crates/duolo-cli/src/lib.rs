@@ -3,6 +3,10 @@
 //! 独立的 `duolo` 程序和桌面应用共用这些命令：桌面应用启动 Agent 时，把一个叫 `duolo` 的小脚本放进它的 PATH，
 //! 脚本带上 [`CLI_ARG`] 运行桌面应用自己，Agent 不用另外装命令行就能建定时任务、开新任务。
 
+// First: its `println!` and the like take the standard ones' place in the modules below.
+#[macro_use]
+mod output;
+
 mod bot;
 pub mod host_actions;
 mod hosts;
@@ -10,6 +14,7 @@ mod plugin;
 mod status;
 mod theme;
 mod tool;
+mod web;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -196,22 +201,32 @@ enum Cmd {
     Plugin(plugin::PluginCmd),
     #[command(subcommand, disable_help_subcommand = true, disable_help_flag = true)]
     Theme(theme::ThemeCmd),
-    /// Runs this computer as a host for a Duolo desktop on another system: a WSL distro over standard input and
-    /// output, a server over SSH as a daemon with `--attach` connecting to it. Started by the desktop app, not by
-    /// people, so it isn't listed in the help.
-    #[command(hide = true)]
-    #[command(group(clap::ArgGroup::new("how").required(true).args(["stdio", "daemon", "attach"])))]
+    /// Runs this computer as a host: with `--web` for the user's browser, else for a Duolo desktop on another system (a
+    /// WSL distro over standard input and output, a server over SSH as a daemon with `--attach` connecting to it). The
+    /// desktop app starts the latter by itself, so those options aren't in the help.
+    #[command(override_usage = "duolo serve --web [OPTIONS]")]
+    #[command(group(clap::ArgGroup::new("how").required(true).args(["stdio", "daemon", "attach", "web"])))]
     Serve {
-        #[arg(long)]
+        #[arg(long, hide = true)]
         stdio: bool,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         daemon: bool,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         attach: bool,
         /// Replaces a daemon of an older build though agents run in it.
-        #[arg(long, requires = "attach")]
+        #[arg(long, requires = "attach", hide = true)]
         replace: bool,
+        #[arg(long)]
+        web: bool,
+        #[arg(long, requires = "web")]
+        bind: Option<std::net::IpAddr>,
+        #[arg(long, requires = "web")]
+        port: Option<u16>,
+        #[arg(long = "origin", requires = "web")]
+        origins: Vec<String>,
     },
+    #[command(subcommand, disable_help_subcommand = true, disable_help_flag = true)]
+    Web(web::WebCmd),
 }
 
 /// `duolo plan`：调度 bot 提方案，等用户在 Duolo 里批准。
@@ -384,17 +399,22 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     }
     // A command for a task on one of the desktop's hosts (`wsl:Ubuntu/12`, `ssh:devbox/3`) runs there.
     if let Some((host, rest)) = hosts::forwarded(&args) {
-        return hosts::run_in(&host, &rest).unwrap_or_else(|err| {
+        duolo_core::errors::action("cli.on_host");
+        let code = hosts::run_in(&host, &rest).and_then(|code| Ok(output::finish().map(|()| code)?));
+        return code.unwrap_or_else(|err| {
             eprintln!("duolo: {}", duolo_core::error::describe(&err));
             ExitCode::FAILURE
         });
     }
-    let parsed = localized_command().try_get_matches_from(spaced(args)).and_then(|m| Cli::from_arg_matches(&m));
+    let parsed = localized_command().try_get_matches_from(spaced(args)).and_then(|m| {
+        duolo_core::errors::action(&command_name(&m));
+        Cli::from_arg_matches(&m)
+    });
     let cli = match parsed {
         Ok(cli) => cli,
         Err(err) => exit_with(err),
     };
-    match run(cli) {
+    match run(cli).and_then(|()| Ok(output::finish()?)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             match err.downcast_ref::<Plain>() {
@@ -406,8 +426,23 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     }
 }
 
+/// `cli.automation.ls`, for the records of errors: the names of the subcommands, never what they were given.
+fn command_name(matches: &clap::ArgMatches) -> String {
+    let mut name = String::from("cli");
+    let mut at = matches;
+    while let Some((sub, matches)) = at.subcommand() {
+        name = format!("{name}.{sub}");
+        at = matches;
+    }
+    name
+}
+
 /// What `args` print on each remote host, under its name, with its tasks written `#<host>/<number>`.
 fn print_hosts(hosts: &[String], args: &[&str]) {
+    // Nobody reads on (`duolo ls | head -1`): don't wait for servers to answer.
+    if output::closed() {
+        return;
+    }
     for (host, answer) in hosts.iter().zip(hosts::ask_all(hosts, args)) {
         println!("\n{}", tf("cli.onHost", &[("host", host)]));
         match answer {
@@ -516,6 +551,22 @@ fn localized_command() -> clap::Command {
                 .mut_arg("clear", |a| a.help(t("cli.help.setupClear")))
         })
         .mut_subcommand("ls", |c| c.about(t("cli.help.ls")))
+        .mut_subcommand("serve", |c| {
+            c.about(t("cli.help.serve"))
+                .mut_arg("web", |a| a.help(t("cli.help.serveWeb")))
+                .mut_arg("bind", |a| a.help(t("cli.help.serveBind")))
+                .mut_arg("port", |a| a.help(t("cli.help.servePort")))
+                .mut_arg("origins", |a| a.help(t("cli.help.serveOrigin")))
+        })
+        .mut_subcommand("web", |c| {
+            c.about(t("cli.help.web"))
+                .mut_subcommand("link", |c| c.about(t("cli.help.webLink")))
+                .mut_subcommand("status", |c| c.about(t("cli.help.webStatus")))
+                .mut_subcommand("revoke", |c| {
+                    c.about(t("cli.help.webRevoke")).mut_arg("id", |a| a.help(t("cli.help.webRevokeId")))
+                })
+                .mut_subcommand("off", |c| c.about(t("cli.help.webOff")))
+        })
         .mut_subcommand("status", |c| c.about(t("cli.help.status")).mut_arg("json", |a| a.help(t("cli.help.json"))))
         .mut_subcommand("answer", |c| {
             c.about(t("cli.help.answer"))
@@ -873,6 +924,7 @@ fn host_state(paths: Paths) -> Result<std::sync::Arc<duolo_host::HostState>> {
         engine.set_cli_dir(dir);
     }
     let host = std::sync::Arc::new(duolo_host::HostState::new(engine));
+    let _ = host.builtins.set(builtins());
     // Images of tasks closed since, as the desktop does for its own.
     let sweeping = host.clone();
     std::thread::spawn(move || duolo_engine::ops::sweep_attachments(&sweeping.engine));
@@ -980,16 +1032,13 @@ fn hosted_action(engine: Engine, id: TaskId, action: PrCmd, by_bot: bool) -> Res
         if by_bot {
             bail!(UserError::ActionNeedsApproval { kind: "pr merge".into() });
         }
-        let target = hosted::Target {
-            repo: row.name.clone(),
-            number: pr.number,
-            url: pr.url.clone(),
-            head: pr.head.clone(),
-            base: pr.base.clone(),
-        };
+        let target = hosted::Target::of(&row.name, pr);
         let result =
             hosted::run(&engine, id, &target, hosted::Action::Merge { how: duolo_git::MergeHow::Merge, auto })?;
         println!("{}  {}", pr.url, t(if result.merged == Some(true) { "changes.prMerged" } else { "hosted.pending" }));
+        if result.merged == Some(true) {
+            duolo_engine::changes::merged_now(&engine, id, &target);
+        }
     } else {
         let mut engine = engine.into_inner().unwrap_or_else(|p| p.into_inner());
         let task = engine.state().task(id).ok_or(UserError::TaskNotFound)?;
@@ -1030,6 +1079,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         #[cfg(unix)]
         Some(Cmd::Serve { attach: true, replace, .. }) => Ok(duolo_host::daemon::attach(&paths, replace)?),
+        Some(Cmd::Serve { web: true, bind, port, origins, .. }) => web::serve(paths, bind, port, &origins),
+        Some(Cmd::Web(cmd)) => web::run(&paths, cmd),
         #[cfg(not(unix))]
         Some(Cmd::Serve { stdio: false, .. }) => bail!("{}", t("cli.serveUnsupported")),
         Some(Cmd::Serve { .. }) => {
@@ -1095,6 +1146,7 @@ fn run(cli: Cli) -> Result<()> {
                 engine.set_reviewer(id, kind.clone())?;
                 println!("{}", tf("cli.reviewerSwitched", &[("id", &id), ("agent", &engine.agents().name(&kind))]));
             }
+            duolo_engine::kept::end_replaced(&Mutex::new(engine));
             Ok(())
         }
         Some(Cmd::Handoff { task, to, fork, review, request }) => {
@@ -1117,6 +1169,7 @@ fn run(cli: Cli) -> Result<()> {
                 // 只改状态：Agent 在桌面应用里跑的话，由它停掉原来的、在打开任务时启动新的。
                 engine.switch_writer_with(id, kind, &request)?;
                 println!("{}", tf("cli.writerSwitched", &[("id", &id), ("agent", &name)]));
+                duolo_engine::kept::end_replaced(&Mutex::new(engine));
             }
             Ok(())
         }
@@ -1460,6 +1513,7 @@ fn run(cli: Cli) -> Result<()> {
                     let agent = name(&kind, &engine);
                     let engine = Mutex::new(engine);
                     duolo_engine::ops::switch_writer(&engine, id, kind, &text)?;
+                    duolo_engine::kept::end_replaced(&engine);
                     engine.lock().unwrap_or_else(|p| p.into_inner()).mark_findings_sent(id, round, &sent)?;
                     agent
                 }
@@ -1758,7 +1812,15 @@ fn clip(text: &str, width: usize) -> String {
 mod tests {
     use unicode_width::UnicodeWidthStr;
 
-    use super::{clip, pad};
+    use super::{clip, command_name, localized_command, pad};
+
+    #[test]
+    fn error_records_name_the_command_without_what_it_was_given() {
+        let name = |args: &[&str]| command_name(&localized_command().try_get_matches_from(args).unwrap());
+        assert_eq!(name(&["duolo", "automation", "ls"]), "cli.automation.ls");
+        assert_eq!(name(&["duolo", "new", "a secret"]), "cli.new");
+        assert_eq!(name(&["duolo"]), "cli");
+    }
 
     /// A title wider than its column (a CJK one) is cut to it, so the columns after it stay in line.
     #[test]

@@ -83,7 +83,7 @@ final class AppModel {
     // MARK: Error reports (AppModel+Reports.swift)
 
     var errorReportsOn = true
-    var errorReportsTold = false
+    var errorReportsAgreed = false
     @ObservationIgnored let errorReports = ErrorReportQueue(file: .applicationSupportDirectory.appending(path: "reports.json"))
     @ObservationIgnored let crashes = CrashReceiver()
 
@@ -1240,6 +1240,13 @@ final class AppModel {
         guard let engine, availability(Feature.accounts).isAvailable else { return nil }
         // Every request is named: an answer without a name is from a computer too old to give it back.
         return await engine.requestAccounts(force: force, request: request ?? UUID().uuidString)
+    }
+
+    func checkedAccounts() async throws -> AccountsOverview {
+        guard let engine else { throw AppError.unauthorized }
+        let reply = try await engine.checkedAccounts()
+        guard self.engine === engine else { throw AppError.unauthorized }
+        return reply
     }
 
     /// The name an account goes by, like the desktop: the one the user gave it, its email, or by where it came from

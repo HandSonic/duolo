@@ -57,7 +57,9 @@ impl Engine {
 
     /// Persist resume intent before handing control to an installer that can exit the process.
     pub fn stage_restart(&mut self, previous: RestartMarks) -> Result<RestartMarks> {
-        let running: Vec<AgentKey> = self.sessions.keys().chain(self.chats.keys()).copied().collect();
+        // Those a holder keeps aren't cut short.
+        let ending = self.sessions.iter().filter(|(_, session)| !session.is_held()).map(|(key, _)| key);
+        let running: Vec<AgentKey> = ending.chain(self.chats.keys()).copied().collect();
         let mut marked = Vec::new();
         for key in running {
             if !self.is_running(key) {
@@ -101,7 +103,7 @@ impl Engine {
     /// Starts one of them, and takes its mark off; whether it started. The others keep theirs until their turn: Duolo
     /// may restart again before it comes, and quitting takes none off.
     pub(crate) fn resume_marked(&mut self, key: AgentKey) -> bool {
-        if self.check_staying().is_err() {
+        if self.check_staying().and_then(|()| self.check_reached(key)).is_err() {
             return false;
         }
         // Before the start: an agent that crashes Duolo on start must not be started again on every start.

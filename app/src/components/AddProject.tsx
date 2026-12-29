@@ -340,7 +340,7 @@ function AddHint({ adder, plan, folders, urls, group, setGroup, groupName, place
   if (plan.kind === "empty") {
     return (
       <p className="meta add-hint">
-        {adder.host ? t("addProject.inputHintHost") : dropzone ? t("onboard.inputHint") : t("addProject.inputHint")}
+        {adder.host ? t("addProject.inputHintHost") : dropzone || __WEB__ ? t("onboard.inputHint") : t("addProject.inputHint")}
       </p>
     );
   }

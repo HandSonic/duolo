@@ -31,6 +31,8 @@ const LIBRARY: &str = "library";
 const CONNECTIONS: &str = "connections/";
 /// Statements kept in the history, across connections.
 const HISTORY: usize = 100;
+/// How many of them keep what an agent read, for the analysis page and the chat.
+const SNAPSHOTS: usize = 32;
 
 /// The plugin's code, for the host.
 pub fn entry() -> NativeEntry {
@@ -57,6 +59,30 @@ pub struct Record {
     sql: String,
     success: bool,
     time: u64,
+    /// The same moment in milliseconds, as Duolo's events tell theirs: it places the result in the conversation.
+    at: u64,
+    #[serde(flatten)]
+    about: About,
+}
+
+/// What an agent says its query is for, shown with the result.
+#[derive(Debug, Clone, Default, Serialize)]
+struct About {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    /// The column of a chart's values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    measure: Option<String>,
+}
+
+impl About {
+    fn of(args: &Value) -> Self {
+        let text = |key: &str| {
+            let short: String = args[key].as_str()?.trim().chars().take(120).collect();
+            (!short.is_empty()).then_some(short)
+        };
+        Self { title: text("title"), measure: text("measure") }
+    }
 }
 
 /// A connection as the panel shows it: with the project's default for its tasks.
@@ -91,16 +117,24 @@ struct GrantView {
 }
 
 mod activity;
+mod proposals;
 use activity::Requests;
+use proposals::Proposals;
 
 #[derive(Default)]
 struct Database {
     requests: Requests,
+    proposals: Proposals,
     host: Option<Arc<dyn HostApi>>,
     /// Shared with the statements running as jobs.
     history: Arc<Mutex<VecDeque<(String, Record)>>>,
     /// Connection id → whether it connected the last time; shared with the jobs.
     status: Arc<Mutex<HashMap<String, bool>>>,
+}
+
+/// As Duolo's events tell the time.
+fn now_ms() -> u64 {
+    std::time::UNIX_EPOCH.elapsed().map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 fn failed(err: impl std::fmt::Display) -> PluginError {
@@ -353,6 +387,7 @@ impl Database {
         op: Operation,
         access: Access,
         record_id: Option<String>,
+        about: About,
     ) -> Result<Job, PluginError> {
         let (host, history, status) = (self.host()?.clone(), self.history.clone(), self.status.clone());
         Ok(Box::new(move || {
@@ -382,6 +417,8 @@ impl Database {
                 sql,
                 success: result.is_ok(),
                 time: duolo_core::text::now_secs(),
+                at: now_ms(),
+                about,
             };
             let mut history = history.lock().unwrap_or_else(|p| p.into_inner());
             history.push_back((c.id.clone(), record));
@@ -389,7 +426,7 @@ impl Database {
                 history.pop_front();
             }
             // The activity list stays cheap. Keep only a few snapshots, never the editor's rows.
-            for (_, old) in history.iter_mut().rev().filter(|(_, r)| r.result.is_some()).skip(12) {
+            for (_, old) in history.iter_mut().rev().filter(|(_, r)| r.result.is_some()).skip(SNAPSHOTS) {
                 old.result = None;
             }
             drop(history);
@@ -412,7 +449,14 @@ impl Database {
         let Run { id, operation } = parse(args)?;
         let c = self.saved(&id)?;
         let browsing = operation.action == Action::Query && (has_offset || operation.cell.is_some());
-        self.execute(c, None, operation, Access::Write, (!browsing).then(|| uuid::Uuid::new_v4().to_string()))
+        self.execute(
+            c,
+            None,
+            operation,
+            Access::Write,
+            (!browsing).then(|| uuid::Uuid::new_v4().to_string()),
+            About::default(),
+        )
     }
 
     /// An agent's `db_describe`, `db_query` or `db_execute`; `None` for another tool.
@@ -451,7 +495,7 @@ impl Database {
                 let pending = self.requests.enqueue(params.task, Some(&c), None, String::new(), Some(op))?;
                 return Ok(Box::new(move || Ok(pending)) as Job);
             }
-            self.execute(c, Some(params.task), op, access, Some(uuid::Uuid::new_v4().to_string()))
+            self.execute(c, Some(params.task), op, access, Some(uuid::Uuid::new_v4().to_string()), About::of(args))
         });
         Some(prepared)
     }
@@ -908,6 +952,7 @@ fn default_name(target: &Target) -> String {
 const COMMANDS: &[&str] = &[
     "activity",
     "resolve",
+    "settle",
     "drivers",
     "list",
     "library",
@@ -959,6 +1004,7 @@ impl NativePlugin for Database {
         match params.command.as_str() {
             "activity" => self.activity(args),
             "resolve" => self.resolve(args)?(),
+            "settle" => self.settle(args),
             "drivers" => Ok(json!(DRIVERS)),
             "list" => {
                 #[derive(Deserialize)]
@@ -1106,9 +1152,17 @@ impl NativePlugin for Database {
                 if self.connections(&project)?.is_empty() {
                     return Ok(json!({"status":"no_connections","executed":false}));
                 }
+                if params.arguments["write"] == true {
+                    let (c, access) = self.granted(&params)?;
+                    if access != Access::Read {
+                        return Ok(json!({"status":"granted","connection":c.id}));
+                    }
+                    return self.requests.write(params, &c);
+                }
                 self.requests.read(params, project)
             }
             "db_request_status" => self.requests.status(params),
+            "db_propose_query" => self.propose(params),
             "db_list_connections" => {
                 let mut list = Vec::new();
                 for c in self.reachable(params.task)? {
@@ -1875,6 +1929,67 @@ mod tests {
             run(&mut plugin, "activity", json!({"project":"shop","task":4,"record":record})).unwrap(),
             Value::Null
         );
+    }
+
+    #[test]
+    fn asking_to_write_raises_access_only_when_the_user_agrees() {
+        let (mut plugin, host) = start(json!({"projects":[{"id":"shop"}]}));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.db");
+        rusqlite::Connection::open(&file).unwrap().execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
+        let target = json!({"kind":"sqlite","path":file});
+        let id = run(&mut plugin, "add", json!({"projects":["shop"],"name":"sample","target":target,"password":""}))
+            .unwrap();
+        run(&mut plugin, "grant", json!({"project":"shop","task":3,"id":id,"access":"read"})).unwrap();
+        let read = [(id.as_str().unwrap(), "read")];
+        let level = |host: &FakeHost| host.grants.lock().unwrap()["shop"].tasks[0].grants.clone();
+        let ask = json!({"connection":"sample","write":true,"reason":"Fix the statuses"});
+        assert!(tool(&mut plugin, "db_request_access", &[], ask.clone()).is_err(), "nothing to raise without access");
+        let asked = tool(&mut plugin, "db_request_access", &read, ask.clone()).unwrap();
+        assert_eq!(asked["status"], "pending");
+        let shown = run(&mut plugin, "activity", json!({"project":"shop","task":3})).unwrap();
+        assert_eq!((&shown["pending"]["write"], &shown["pending"]["operation"]), (&json!(true), &Value::Null));
+        let mut decision =
+            json!({"task":3,"project":"shop","id":id,"request":asked["request"],"decision":"once","target":target});
+        assert!(run(&mut plugin, "resolve", decision.clone()).is_err(), "there is no statement to run");
+        assert!(format!("{:?}", level(&host)).contains("read"));
+        decision["decision"] = json!("ask");
+        run(&mut plugin, "resolve", decision).unwrap();
+        assert!(format!("{:?}", level(&host)).contains("ask"));
+        let ask_now = [(id.as_str().unwrap(), "ask")];
+        assert_eq!(tool(&mut plugin, "db_request_access", &ask_now, ask).unwrap()["status"], "granted");
+    }
+
+    #[test]
+    fn suggested_queries_wait_for_the_user_and_run_nothing() {
+        let (mut plugin, _) = start(json!({"projects":[{"id":"shop"}]}));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.db");
+        rusqlite::Connection::open(&file).unwrap().execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
+        let target = json!({"kind":"sqlite","path":file});
+        let id = run(&mut plugin, "add", json!({"projects":["shop"],"name":"sample","target":target,"password":""}))
+            .unwrap();
+        let read = [(id.as_str().unwrap(), "read")];
+        let offer = |sql: &str| json!({"connection":"sample","query":2,"sql":sql,"note":"By month"});
+        assert!(tool(&mut plugin, "db_propose_query", &[], offer("SELECT 1")).is_err());
+        assert!(tool(&mut plugin, "db_propose_query", &read, offer(" ")).is_err());
+        tool(&mut plugin, "db_propose_query", &read, offer("SELECT 1")).unwrap();
+        tool(&mut plugin, "db_propose_query", &read, offer("DROP TABLE t")).unwrap();
+        let list =
+            |plugin: &mut Database, task: i64| run(plugin, "activity", json!({"project":"shop","task":task})).unwrap();
+        let shown = list(&mut plugin, 3);
+        assert_eq!(shown["proposals"].as_array().unwrap().len(), 1, "the later one took its place");
+        assert_eq!(shown["proposals"][0]["sql"], "DROP TABLE t");
+        assert_eq!(shown["records"], json!([]), "nothing ran");
+        assert_eq!(list(&mut plugin, 4)["proposals"], json!([]));
+        let settle = json!({"task":3,"id":shown["proposals"][0]["id"]});
+        run(&mut plugin, "settle", settle).unwrap();
+        assert_eq!(list(&mut plugin, 3)["proposals"], json!([]));
+        let query = json!({"connection":"sample","sql":"SELECT n FROM t","title":" Rows ","measure":""});
+        tool(&mut plugin, "db_query", &read, query).unwrap();
+        let record = list(&mut plugin, 3)["records"][0]["record"].clone();
+        assert_eq!((&record["title"], record.get("measure")), (&json!("Rows"), None));
+        assert!(record["at"].as_u64().unwrap() / 1000 >= record["time"].as_u64().unwrap());
     }
 
     #[test]

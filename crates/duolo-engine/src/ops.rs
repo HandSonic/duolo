@@ -181,6 +181,22 @@ fn local_base(engine: &Mutex<Engine>, project: &ProjectId, opts: &TaskOptions) -
             ready.base = default_of(repo).or(ready.base);
         }
     }
+    if opts.works_on_base() {
+        // Refused before anything is fetched or moved: another task may be at work where the branch is checked out.
+        // One without commits runs in its folder, as it is.
+        if let Some(repo) = repo.filter(|repo| duolo_git::has_commits(repo)) {
+            if let Some(branch) = duolo_git::direct_branch(&repo, ready.base.as_deref())? {
+                if let duolo_git::BranchPlace::Elsewhere(at) = &branch.place {
+                    return Err(crate::engine::branch_in_use(branch.name, at));
+                }
+                if let Some(remote) = &branch.remote {
+                    duolo_git::track_remote_branch(&repo, remote)?;
+                }
+                ready.base = Some(branch.name);
+            }
+        }
+        return Ok(ready);
+    }
     for other in &opts.repos {
         if !ready.bases.iter().any(|(r, _)| duolo_core::paths::same_folder(r, other)) {
             if let Some(base) = default_of(other) {
@@ -885,6 +901,18 @@ pub fn add_folder(engine: &Mutex<Engine>, path: &str) -> Result<ProjectId> {
     lock(engine).add_project(&path)
 }
 
+/// Adds the repository just cloned to `dest` as a project. Git is asked for its top folder before taking the lock.
+pub fn add_cloned_project(engine: &Mutex<Engine>, dest: &Path) -> Result<ProjectId> {
+    let root = duolo_git::repo_root(dest).unwrap_or_else(|_| dest.to_path_buf());
+    Ok(lock(engine).add_project_as(&root, false)?.0)
+}
+
+/// Adds the repository just cloned to `dest`, outside the project's folder, to `project`; as [`add_cloned_project`].
+pub fn add_cloned_repo(engine: &Mutex<Engine>, project: &ProjectId, dest: &Path) -> Result<PathBuf> {
+    let root = duolo_git::repo_root(dest).map_err(|_| UserError::NoRepository)?;
+    lock(engine).add_repo_at(project, root)
+}
+
 /// The folder a clone of `url` goes to: `name` when given, else the repository's name; refused when `url` isn't one.
 pub fn clone_name(url: &str, name: Option<&str>) -> Result<String> {
     let from_url = duolo_git::repo_name_from_url(url)
@@ -949,6 +977,7 @@ pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Comma
             account.and_then(|account| named.map(|named| (account, named))).and_then(
                 |(account, (project, repo, repos, bases))| {
                     let opts = TaskOptions {
+                        on_base: false,
                         repo,
                         base,
                         branch,
@@ -1374,6 +1403,19 @@ mod tests {
         git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
     }
 
+    #[test]
+    fn adding_a_clone_runs_nothing_slow_under_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, web) = (dir.path().join("api"), dir.path().join("web"));
+        repo_at(&api);
+        repo_at(&web);
+        let engine = Mutex::new(Engine::open(Paths::at(dir.path().join("home"))).unwrap());
+        assert_eq!(slow_calls_held(|| drop(add_cloned_project(&engine, &api).unwrap())), 0);
+        let project = lock(&engine).state().projects[0].id.clone();
+        assert_eq!(slow_calls_held(|| drop(add_cloned_repo(&engine, &project, &web).unwrap())), 0);
+        assert_eq!(lock(&engine).state().projects[0].extra_repos.len(), 1);
+    }
+
     /// Typing and the window wait for the engine's lock: git and the look for the agent's program go on without it.
     #[test]
     fn making_and_starting_a_task_runs_nothing_slow_under_the_lock() {
@@ -1408,6 +1450,20 @@ mod tests {
         };
         assert_eq!(slow_calls_held(|| make(&both[..1], false)), 0, "one repository");
         assert_eq!(slow_calls_held(|| make(&both, true)), 0, "two, on a branch the user named");
+        let on_branch = || {
+            count.set(count.get() + 1);
+            let name = format!("there-{}", count.get());
+            git(&both[0], &["branch", &name]);
+            let opts = TaskOptions {
+                writer: writer.clone(),
+                repo: Some(both[0].clone()),
+                base: Some(name),
+                on_base: true,
+                ..Default::default()
+            };
+            create_task(&engine, &project, "Export orders", &opts).unwrap();
+        };
+        assert_eq!(slow_calls_held(on_branch), 0, "right on a branch there already");
         let next = || lock(&engine).writer_key(made.borrow_mut().pop().unwrap()).unwrap();
         let start = || {
             let key = next();
@@ -1875,6 +1931,230 @@ mod tests {
         assert_eq!(at("topic"), before, "not moved for a task that wasn't made");
         create_task(&engine, &project, "Fix login", &inside).unwrap();
         assert_ne!(at("topic"), before);
+    }
+
+    /// A task can work right on a branch that is there: checked out in its worktree, never renamed, kept with its commits
+    /// when the task closes, and compared with the default branch.
+    #[test]
+    fn a_task_works_right_on_an_existing_branch() {
+        let (_dir, engine, project) = crate::engine::tests::engine_with_repo();
+        let engine = Mutex::new(engine);
+        let root = lock(&engine).state().project(&project).unwrap().root.clone();
+        git(&root, &["branch", "-M", "main"]);
+        // One an earlier task left, named by Duolo.
+        git(&root, &["branch", "duolo/3-login"]);
+        let on = |base: &str| TaskOptions { base: Some(base.into()), on_base: true, ..Default::default() };
+        // The name asked for means nothing: no branch is made.
+        let opts = TaskOptions { branch: Some("bad name".into()), ..on("duolo/3-login") };
+        let id = create_task(&engine, &project, "", &opts).unwrap();
+        let task = lock(&engine).state().task(id).unwrap().clone();
+        assert!(task.existing_branch && !task.in_place);
+        assert_eq!((task.branch.as_str(), task.base.as_str()), ("duolo/3-login", "main"));
+        assert_eq!(duolo_git::current_branch(&task.worktree).unwrap(), "duolo/3-login");
+        lock(&engine).name_task(id, "Fix login", Some("fix/login")).unwrap();
+        lock(&engine).rename_branch(id, "fix/login").unwrap();
+        assert_eq!(lock(&engine).state().task(id).unwrap().title, "Fix login");
+        assert_eq!(lock(&engine).state().task(id).unwrap().branch, "duolo/3-login");
+        assert_eq!(duolo_git::current_branch(&task.worktree).unwrap(), "duolo/3-login");
+
+        // Git keeps a branch in one folder at a time.
+        let err = create_task(&engine, &project, "Again", &on("duolo/3-login")).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::BranchInUse { name, .. }) if name == "duolo/3-login"));
+        let err = create_task(&engine, &project, "Again", &on("gone")).unwrap_err();
+        assert_eq!(err.downcast_ref(), Some(&UserError::BaseNotUsable { name: "gone".into() }));
+
+        std::fs::write(task.worktree.join("login.rs"), "fn login() {}\n").unwrap();
+        let closed = lock(&engine).close_task(id).unwrap();
+        assert_eq!(closed.saved_to.as_deref(), Some("duolo/3-login"));
+        assert!(duolo_git::branch_has_own_commits(&root, "duolo/3-login").unwrap());
+
+        // The default branch, in no folder: compared with where it is now.
+        git(&root, &["checkout", "-q", "-b", "elsewhere"]);
+        let id = create_task(&engine, &project, "Fix main", &on("main")).unwrap();
+        let task = lock(&engine).state().task(id).unwrap().clone();
+        assert_eq!(task.branch, "main");
+        assert!(duolo_git::head_commit(&root).unwrap().starts_with(&task.base), "{}", task.base);
+        lock(&engine).close_task(id).unwrap();
+
+        // The one checked out in the repository's folder, also when none is picked: right there, as it is.
+        for opts in [on("elsewhere"), TaskOptions { on_base: true, ..Default::default() }] {
+            let id = create_task(&engine, &project, "Look around", &opts).unwrap();
+            let task = lock(&engine).state().task(id).unwrap().clone();
+            assert!(task.in_place && !task.existing_branch);
+            assert!(duolo_core::paths::same_folder(&task.worktree, &root));
+        }
+        lock(&engine).shutdown();
+    }
+
+    /// A remote branch to work right on: the local one tracking it is made and checked out.
+    #[test]
+    fn a_task_works_right_on_a_remote_branch() {
+        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+        let engine = Mutex::new(engine);
+        let root = lock(&engine).state().project(&project).unwrap().root.clone();
+        let upstream = dir.path().join("upstream.git");
+        git(dir.path(), &["clone", "-q", "--bare", &root.to_string_lossy(), &upstream.to_string_lossy()]);
+        git(&root, &["remote", "add", "origin", &upstream.to_string_lossy()]);
+        git(&root, &["push", "-q", "origin", "HEAD:topic"]);
+        git(&root, &["fetch", "-q", "origin"]);
+        let opts = TaskOptions { base: Some("origin/topic".into()), on_base: true, ..Default::default() };
+        let id = create_task(&engine, &project, "Fix login", &opts).unwrap();
+        let task = lock(&engine).state().task(id).unwrap().clone();
+        assert!(task.existing_branch);
+        assert_eq!(task.branch, "topic");
+        assert_eq!(duolo_git::current_branch(&task.worktree).unwrap(), "topic");
+        lock(&engine).shutdown();
+    }
+
+    /// A repository on `main` with `topic` pushed to `origin`, and a commit more on the remote's; `rev` reads a commit.
+    fn with_remote_topic() -> (tempfile::TempDir, Mutex<Engine>, ProjectId, PathBuf) {
+        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+        let root = engine.state().project(&project).unwrap().root.clone();
+        let upstream = dir.path().join("upstream.git");
+        git(&root, &["branch", "-M", "main"]);
+        git(dir.path(), &["clone", "-q", "--bare", &root.to_string_lossy(), &upstream.to_string_lossy()]);
+        git(&root, &["remote", "add", "origin", &upstream.to_string_lossy()]);
+        git(&root, &["branch", "topic"]);
+        git(&root, &["push", "-q", "origin", "topic"]);
+        let other = dir.path().join("other");
+        git(dir.path(), &["clone", "-q", "-b", "topic", &upstream.to_string_lossy(), &other.to_string_lossy()]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "more"];
+        git(&other, &commit);
+        git(&other, &["push", "-q", "origin", "topic"]);
+        git(&root, &["fetch", "-q", "origin"]);
+        (dir, Mutex::new(engine), project, root)
+    }
+
+    fn rev(dir: &Path, name: &str) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(["rev-parse", name]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn right_on(base: &str) -> TaskOptions {
+        TaskOptions { base: Some(base.into()), on_base: true, ..Default::default() }
+    }
+
+    /// A remote branch means its local twin, tracking it or not; one another task works on is refused before it moves.
+    #[test]
+    fn working_on_a_remote_branch_never_moves_another_tasks_files() {
+        let (_dir, engine, project, root) = with_remote_topic();
+        // Pushed without `-u`: the local branch as it is.
+        let id = create_task(&engine, &project, "One", &right_on("origin/topic")).unwrap();
+        let task = lock(&engine).state().task(id).unwrap().clone();
+        assert_eq!((task.branch.as_str(), task.base.as_str()), ("topic", "main"));
+        git(&root, &["branch", "-q", "--set-upstream-to=origin/topic", "topic"]);
+        let before = rev(&root, "topic");
+        assert_ne!(before, rev(&root, "origin/topic"));
+        let err = create_task(&engine, &project, "Two", &right_on("origin/topic")).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::BranchInUse { .. })), "{err}");
+        assert_eq!(rev(&root, "topic"), before, "the first task's branch and files stay");
+        // Free again: brought up to date first.
+        lock(&engine).close_task(id).unwrap();
+        create_task(&engine, &project, "Three", &right_on("origin/topic")).unwrap();
+        assert_eq!(rev(&root, "topic"), rev(&root, "origin/topic"));
+        lock(&engine).shutdown();
+    }
+
+    /// A detached HEAD is no branch, one being rebased is in use, and a folder deleted by hand doesn't hold one.
+    #[test]
+    fn a_branch_is_worked_on_only_where_it_can_be() {
+        let (dir, engine, project, root) = with_remote_topic();
+        let gone = dir.path().join("gone");
+        git(&root, &["worktree", "add", "-q", &gone.to_string_lossy(), "topic"]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let id = create_task(&engine, &project, "One", &right_on("topic")).unwrap();
+        assert_eq!(lock(&engine).state().task(id).unwrap().branch, "topic");
+        // The folder's old record is still first in git's list: the task's own counts.
+        let err = create_task(&engine, &project, "Two", &right_on("topic")).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::BranchInUse { .. })), "{err}");
+
+        git(&root, &["checkout", "-q", "--detach"]);
+        let current = TaskOptions { on_base: true, ..Default::default() };
+        let err = create_task(&engine, &project, "Three", &current).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::BaseNotUsable { .. })), "{err}");
+        // As git leaves it while a rebase of `main` waits here.
+        std::fs::create_dir_all(root.join(".git/rebase-merge")).unwrap();
+        std::fs::write(root.join(".git/rebase-merge/head-name"), "refs/heads/main\n").unwrap();
+        let err = create_task(&engine, &project, "Four", &right_on("main")).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::BranchInUse { .. })), "{err}");
+        lock(&engine).shutdown();
+    }
+
+    /// Without commits the task runs in the folder as it is: making the branch HEAD points at would show every file
+    /// as deleted.
+    #[test]
+    fn a_repository_without_commits_gets_no_branch_from_the_remote() {
+        let (dir, engine, project, _root) = with_remote_topic();
+        let root = lock(&engine).state().project(&project).unwrap().root.join("empty");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "topic"]);
+        git(&root, &["remote", "add", "origin", &dir.path().join("upstream.git").to_string_lossy()]);
+        git(&root, &["fetch", "-q", "origin"]);
+        let opts = TaskOptions { repo: Some(root.clone()), ..right_on("origin/topic") };
+        let id = create_task(&engine, &project, "One", &opts).unwrap();
+        assert!(lock(&engine).state().task(id).unwrap().in_place);
+        assert!(!duolo_git::branch_exists(&root, "topic"));
+        lock(&engine).shutdown();
+    }
+
+    /// A checkout hook that fails must not leave the user's branch held by a folder no task has.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_checkout_lets_the_branch_go() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, engine, project, root) = with_remote_topic();
+        let hook = root.join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        create_task(&engine, &project, "One", &right_on("topic")).unwrap_err();
+        std::fs::remove_file(&hook).unwrap();
+        create_task(&engine, &project, "One", &right_on("topic")).unwrap();
+        lock(&engine).shutdown();
+    }
+
+    /// Right on the default branch there is nothing to merge into, and a pull request would push to it: both are
+    /// refused until a base is picked. A fork goes into that branch.
+    #[test]
+    fn a_task_on_the_default_branch_has_nothing_to_go_into() {
+        let (_dir, engine, project, root) = with_remote_topic();
+        git(&root, &["checkout", "-q", "-b", "dev"]);
+        let id = create_task(&engine, &project, "Fix main", &right_on("main")).unwrap();
+        let before = rev(&root, "origin/main");
+        let refused = |err: anyhow::Error| {
+            assert_eq!(err.downcast_ref(), Some(&UserError::NoMergeTarget { name: "main".into() }), "{err}");
+        };
+        refused(merge_check(&engine, id).unwrap_err());
+        refused(merge_task(&engine, id, "x", false, None, None, false).unwrap_err());
+        refused(pr_target(&engine, id).unwrap_err());
+        refused(pull_request(&engine, id, "x", "x", "", Some("dev"), false).unwrap_err());
+        assert_eq!(rev(&root, "origin/main"), before);
+        let worktree = lock(&engine).state().task(id).unwrap().worktree.clone();
+        std::fs::write(worktree.join("fix.txt"), "fixed\n").unwrap();
+        let fork = lock(&engine).fork_task(id, AgentKind::shell(), "").unwrap();
+        let fork = lock(&engine).state().task(fork).unwrap().clone();
+        assert_eq!((fork.branch.as_str(), fork.base.as_str()), ("main-2", "main"));
+        assert!(!fork.existing_branch);
+        set_base(&engine, id, "dev").unwrap();
+        merge_check(&engine, id).unwrap();
+        lock(&engine).shutdown();
+    }
+
+    /// A task that couldn't be added takes its worktree with it, never the user's branch.
+    #[test]
+    fn a_task_that_is_not_added_leaves_the_branch_it_worked_on() {
+        let (_dir, engine, project) = crate::engine::tests::engine_with_repo();
+        let engine = Mutex::new(engine);
+        let root = lock(&engine).state().project(&project).unwrap().root.clone();
+        git(&root, &["branch", "topic"]);
+        let opts = TaskOptions { base: Some("topic".into()), on_base: true, ..Default::default() };
+        let new = lock(&engine).prepare_task(&project, "Export orders", &opts).unwrap();
+        let worktree = new.task.worktree.clone();
+        lock(&engine).remove_project(&project).unwrap();
+        make(&engine, new).unwrap_err();
+        assert!(!worktree.exists());
+        assert!(duolo_git::branch_exists(&root, "topic"));
+        lock(&engine).shutdown();
     }
 
     /// The branch a hook gives the task is the one checked, whether or not a base is given: the user's own, taken, is

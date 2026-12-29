@@ -25,7 +25,7 @@ pub use manifest::{
 };
 pub use plugin::{is_model_name, ChatLaunch, InstructionsVia, Launch, Plugin, Start};
 pub use registry::Registry;
-pub use transcript::{Context, Entry, HistoricalSession, Home, Sessions, Stream, StreamLine, Watch};
+pub use transcript::{Context, Entry, Found, HistoricalSession, Home, InUse, Sessions, Stream, StreamLine, Watch};
 pub use usage::{
     Extra, HttpMethod, NoQuery, ResetOutcome, ResetQuery, StepAction, StepInput, UsageCommandRequest, UsageHttpRequest,
     UsageLocation, UsagePlan, UsageQuery, UsageReport, UsageSource, UsageStepper, UsageWindow,

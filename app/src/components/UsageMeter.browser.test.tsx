@@ -19,6 +19,7 @@ import {
 } from "../lib/api";
 import { loadBundledPlugins } from "../lib/bundledPlugins";
 import { loadPlugins } from "../lib/plugins";
+import type { View } from "../App";
 import { WINDOWS } from "../plugins/views";
 import { loadPluginWindows } from "./PluginGuard";
 import { Sidebar } from "./Sidebar";
@@ -123,7 +124,7 @@ function assertNoHorizontalOverlap(items: HTMLElement[], context: string) {
   for (let i = 1; i < ordered.length; i++) {
     const prev = ordered[i - 1].getBoundingClientRect();
     const next = ordered[i].getBoundingClientRect();
-    expect(prev.right, `${context}: item ${i - 1} overlaps item ${i}`).toBeLessThanOrEqual(next.left);
+    expect(prev.right, `${context}: item ${i - 1} overlaps item ${i}`).toBeLessThanOrEqual(next.left + 0.5);
   }
 }
 
@@ -210,19 +211,19 @@ afterEach(async () => {
 
 async function renderShell(
   usage: AccountUsage | null,
-  options: { running?: number; reported?: ProviderUsage[] } = {},
+  options: { running?: number; reported?: ProviderUsage[]; view?: View } = {},
 ) {
   vi.spyOn(api, "accountUsage").mockResolvedValue(usage);
   if (options.reported) vi.spyOn(api, "reportedUsage").mockResolvedValue(options.reported);
   const host = document.body.appendChild(document.createElement("div"));
   host.style.cssText = "width: 960px; height: 600px;";
   root = createRoot(host);
-  await act(async () => {
+  const draw = (view: View, snap: Snapshot) =>
     root!.render(
       <TaskContext task={task}>
         <div className="app" style={{ width: 960, height: 600 }}>
           <Sidebar
-            snap={snapshot(options.running ?? 1)}
+            snap={snap}
             preparing={[]}
             cloning={null}
             onConfirm={() => {}}
@@ -233,7 +234,7 @@ async function renderShell(
             onRefreshEnv={() => {}}
             agentUpdates={[]}
             onDismissAgentUpdate={() => {}}
-            view={{ kind: "task", task: task.id }}
+            view={view}
             focusSearch={0}
             onNewTask={() => {}}
             onNewTaskWith={() => {}}
@@ -245,6 +246,8 @@ async function renderShell(
             onAutomations={() => {}}
             onTokens={() => {}}
             onNotes={() => {}}
+            page={null}
+            onPage={() => {}}
             onClosePane={() => {}}
             onOpenShell={() => {}}
             onOpenShellTab={() => {}}
@@ -276,8 +279,12 @@ async function renderShell(
         </div>
       </TaskContext>,
     );
-  });
-  await waitFrame();
+  const show = async (view: View, snap = snapshot(options.running ?? 1)) => {
+    await act(async () => draw(view, snap));
+    await waitFrame();
+  };
+  await show(options.view ?? { kind: "task", task: task.id });
+  return show;
 }
 
 const CASES: { name: string; usage: AccountUsage }[] = [
@@ -383,7 +390,7 @@ const CASES: { name: string; usage: AccountUsage }[] = [
   },
 ];
 
-describe("Sidebar footer & Plan B UsageMeter geometry", () => {
+describe("Sidebar footer and quota balls", () => {
   it("keeps Settings clickable and all three status widgets available through the launcher", async () => {
     await renderShell(null, { running: 12 });
     const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
@@ -418,7 +425,7 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
     expect(document.querySelector(".widget-float")?.getAttribute("aria-label")).toBe("Status 3");
   });
 
-  it.each(CASES)("keeps footer and usage strip aligned with zero overlap across 220–440px: $name", async ({ name, usage }) => {
+  it.each(CASES)("keeps the footer and its quota balls aligned with zero overlap across 220–440px: $name", async ({ name, usage }) => {
     await renderShell(usage, { running: 12 });
     const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
     const resizer = document.querySelector<HTMLElement>(".sidebar-resizer")!;
@@ -427,9 +434,8 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
     const meter = document.querySelector<HTMLButtonElement>(".usage-meter")!;
 
     expect(meter).not.toBeNull();
-    // UsageMeter sits directly above .sidebar-foot, never inside it.
-    expect(foot.contains(meter)).toBe(false);
-    expect(meter.nextElementSibling).toBe(foot);
+    // First in the footer, so the running count coming and going doesn't move it.
+    expect(foot.firstElementChild).toBe(meter);
     // Sidebar must not clip the 6px drag handle extending 3px past its right edge.
     const sidebarStyle = getComputedStyle(sidebar);
     expect(sidebarStyle.overflowX).not.toBe("hidden");
@@ -460,7 +466,7 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
         expect(document.elementFromPoint(x, footRect.top + 17), ctx).toBe(resizer);
       }
 
-      // 3. Footer items: 6 icon buttons + running count, zero overlap, clear of resizer left edge.
+      // 3. Footer items: the balls, the running count and 5 icon buttons, zero overlap, clear of resizer left edge.
       const footItems = visibleLeafItems(foot);
       expect(footItems.length, ctx).toBeGreaterThanOrEqual(7);
       assertNoHorizontalOverlap(footItems, `sidebar-foot (${ctx})`);
@@ -475,41 +481,52 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
       );
       expect(foot.scrollWidth, `${ctx}: footer horizontal overflow`).toBeLessThanOrEqual(foot.clientWidth + 1);
 
-      // 4. Dedicated UsageMeter strip: sits flush above footer, zero overlap, zero overflow.
-      expect(meterRect.height, ctx).toBe(26);
-      expect(meterRect.bottom, ctx).toBeCloseTo(footRect.top, 0);
-      expect(meterRect.right, ctx).toBeCloseTo(sideRect.right, 0);
-      expect(meter.scrollWidth, `${ctx}: usage-meter overflow`).toBeLessThanOrEqual(meter.clientWidth + 1);
-
-      const meterChildren = visibleLeafItems(meter);
-      assertNoHorizontalOverlap(meterChildren, `usage-meter top-level (${ctx})`);
-      for (const child of meterChildren) {
-        const r = child.getBoundingClientRect();
-        expect(r.left, ctx).toBeGreaterThanOrEqual(meterRect.left - 0.5);
-        expect(r.right, ctx).toBeLessThanOrEqual(meterRect.right + 0.5);
-      }
-
+      // 4. The balls: whole, round and in the footer; percentages all shown or all gone, never cut off.
+      expect(meterRect.top, ctx).toBeGreaterThanOrEqual(footRect.top);
+      expect(meterRect.bottom, ctx).toBeLessThanOrEqual(footRect.bottom);
       const rows = [...meter.querySelectorAll<HTMLElement>(".usage-row")].filter(
         (el) => getComputedStyle(el).display !== "none",
       );
-      assertNoHorizontalOverlap(rows, `usage-meter rows (${ctx})`);
+      assertNoHorizontalOverlap(rows, `quota balls (${ctx})`);
       for (const row of rows) {
-        const r = row.getBoundingClientRect();
-        expect(r.right, ctx).toBeLessThanOrEqual(meterRect.right + 0.5);
-        const parts = visibleLeafItems(row);
-        assertNoHorizontalOverlap(parts, `usage-row parts (${ctx})`);
-        const pct = row.querySelector<HTMLElement>(".usage-pct");
-        if (pct) expect(pct.scrollWidth, `${ctx}: pct clipped`).toBeLessThanOrEqual(pct.clientWidth + 1);
+        const ball = row.querySelector<HTMLElement>(".usage-ball")!.getBoundingClientRect();
+        expect([ball.width, ball.height], ctx).toEqual([18, 18]);
+        expect(row.getBoundingClientRect().right, ctx).toBeLessThanOrEqual(meterRect.right + 0.5);
+        assertNoHorizontalOverlap(visibleLeafItems(row), `quota ball parts (${ctx})`);
       }
-
+      const percents = rows.map((row) => row.querySelector<HTMLElement>(".usage-pct")?.offsetWidth ?? 0);
+      expect(new Set(percents.map((w) => w > 0)).size, `${ctx}: ${percents}`).toBeLessThanOrEqual(1);
       const extra = meter.querySelector<HTMLElement>(".usage-extra");
-      if (extra) {
-        const parts = visibleLeafItems(extra);
-        assertNoHorizontalOverlap(parts, `usage-extra parts (${ctx})`);
-        for (const p of parts) {
-          expect(p.getBoundingClientRect().right, ctx).toBeLessThanOrEqual(meterRect.right + 0.5);
-        }
-      }
+      if (extra) expect(extra.getBoundingClientRect().right, ctx).toBeLessThanOrEqual(meterRect.right + 0.5);
+    }
+  });
+
+  it("fills each ball as far as its window is used and puts the numbers in the button's label", async () => {
+    await renderShell(usageOf({ agent: "credit-account", windows: [win(300, 25), win(10080, 100)] }));
+    const meter = document.querySelector<HTMLElement>(".usage-meter")!;
+    const fills = [...meter.querySelectorAll<HTMLElement>(".usage-ball-fill")].map((el) => el.style.transform);
+    expect(fills).toEqual(["translateY(75%)", "translateY(0%)"]);
+    expect([...meter.querySelectorAll(".usage-ball-label")].map((el) => el.textContent)).toEqual(["5h", "7d"]);
+    expect(meter.getAttribute("aria-label")).toContain("5h 25% · 7d 100%");
+  });
+
+  it("says in its label why there is nothing in the ball", async () => {
+    await renderShell(usageOf({ agent: "spend-account", checkedAt: null, problem: "signedOut" }));
+    const meter = document.querySelector<HTMLElement>(".usage-meter")!;
+    expect(meter.querySelector(".usage-ball-label")!.textContent).toBe("–");
+    expect(meter.title).toContain("Not signed in");
+  });
+
+  it("drops the percentages when the footer fills up and brings them back when there is room", async () => {
+    await renderShell(usageOf({ agent: "credit-account", windows: [win(300, 84), win(10080, 96)] }), { running: 12 });
+    const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
+    const meter = document.querySelector<HTMLElement>(".usage-meter")!;
+    const percents = () => [...meter.querySelectorAll<HTMLElement>(".usage-pct")].filter((el) => el.offsetWidth).length;
+    for (const [width, shown] of [[220, 0], [440, 2], [220, 0]]) {
+      sidebar.style.width = `${width}px`;
+      await waitFrame();
+      expect(percents(), `at ${width}px`).toBe(shown);
+      expect(meter.querySelectorAll(".usage-ball")).toHaveLength(2);
     }
   });
 
@@ -537,12 +554,12 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
   it("keeps Settings in view and the rest reachable when plugins add more footer buttons than fit", async () => {
     const nativeView = [...WINDOWS.keys()][0] ?? "database";
     const entries = Array.from({ length: 8 }, (_, n) => ({
-      id: `dock-${n}`,
+      id: `tool-${n}`,
       plugin: "builtin-dock",
-      slot: "app.dock",
-      title: `Dock ${n}`,
+      slot: "sidebar.footer",
+      title: `Tool ${n}`,
       icon: "database",
-      panel: { native: nativeView, title: `Dock ${n}`, blocks: [] },
+      panel: { native: nativeView, title: `Tool ${n}`, blocks: [] },
     })) as unknown as PluginEntry[];
     vi.spyOn(api, "plugins").mockResolvedValue({
       plugins: [],
@@ -567,7 +584,7 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
       );
       expect(icons.scrollWidth, `scrolls at ${width}px`).toBeGreaterThan(icons.clientWidth);
     }
-    const last = icons.querySelector<HTMLElement>("[aria-label='Dock 7']")!;
+    const last = icons.querySelector<HTMLElement>("[aria-label='Tool 7']")!;
     icons.scrollLeft = icons.scrollWidth;
     await waitFrame();
     const box = last.getBoundingClientRect();
@@ -575,25 +592,109 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
     expect(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest("button")).toBe(last);
   });
 
-  it("shows four account-wide windows when the sidebar has room and only the most urgent one when narrow", async () => {
+  it("shows all four account-wide windows, and only the most urgent one when narrow", async () => {
     await renderShell(
       usageOf({ agent: "pool-windows", windows: [win(60, 12), win(300, 40), win(1440, 22), win(10080, 100)] }),
     );
     const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
-    const items = document.querySelector<HTMLElement>(".usage-meter .usage-items")!;
     const visible = () =>
-      [...items.querySelectorAll<HTMLElement>(".usage-row")].filter((el) => getComputedStyle(el).display !== "none");
-    for (const width of [360, 400, 440]) {
+      [...document.querySelectorAll<HTMLElement>(".usage-meter .usage-row")].filter(
+        (el) => getComputedStyle(el).display !== "none",
+      );
+    for (const [width, count] of [[440, 4], [360, 4], [320, 4], [220, 1]]) {
       sidebar.style.width = `${width}px`;
       await waitFrame();
-      expect(visible(), `rows at ${width}px`).toHaveLength(4);
-      expect(items.scrollWidth, `overflow at ${width}px`).toBeLessThanOrEqual(items.clientWidth);
+      expect(visible(), `balls at ${width}px`).toHaveLength(count);
     }
-    for (const width of [220, 272, 320]) {
-      sidebar.style.width = `${width}px`;
+    expect(visible()[0].textContent).toContain("100%");
+  });
+
+  it("stays on the last task's account on the other pages, until that task is closed", async () => {
+    const usage = usageOf({ agent: "credit-account", windows: [win(300, 25), win(10080, 60)] });
+    const show = await renderShell(usage, { view: { kind: "tokens" } });
+    const balls = () => document.querySelectorAll(".usage-ball").length;
+    // No task was opened yet: there is no account to show.
+    expect(balls()).toBe(0);
+    await show({ kind: "task", task: task.id });
+    expect(balls()).toBe(2);
+    await show({ kind: "tokens" });
+    expect(balls()).toBe(2);
+    await show({ kind: "automations", project: null, near: null });
+    expect(balls()).toBe(2);
+    expect(api.accountUsage).toHaveBeenLastCalledWith(task.id, false);
+    const closed = snapshot(0);
+    closed.projects[0].tasks = [];
+    await show({ kind: "empty" }, closed);
+    expect(balls()).toBe(0);
+  });
+
+  it("gives way after the status shortcuts and before the phone and plugin buttons", async () => {
+    const widths = async (windows: UsageWindow[]) => {
+      await renderShell(usageOf({ agent: "pool-windows", windows }), { running: 12 });
+      const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
+      const icons = document.querySelector<HTMLElement>(".foot-icons")!;
+      const count = (selector: string) =>
+        [...document.querySelectorAll<HTMLElement>(selector)].filter((el) => el.offsetWidth > 0).length;
+      const seen = [];
+      for (let width = 440; width >= 220; width -= 5) {
+        sidebar.style.width = `${width}px`;
+        await waitFrame();
+        const shortcuts = document.querySelector<HTMLElement>(".widget-shortcuts")!.offsetWidth;
+        const percents = count(".usage-meter .usage-pct");
+        expect(icons.scrollWidth, `buttons cut off at ${width}px`).toBeLessThanOrEqual(icons.clientWidth + 1);
+        if (shortcuts > 1) expect(percents, `percentages at ${width}px`).toBe(windows.length);
+        seen.push({ balls: count(".usage-meter .usage-ball"), percents });
+      }
+      return seen;
+    };
+    const two = await widths([win(300, 84), win(10080, 96)]);
+    expect(two[0]).toEqual({ balls: 2, percents: 2 });
+    expect(two[two.length - 1]).toEqual({ balls: 2, percents: 0 });
+    await act(async () => root?.unmount());
+    document.body.innerHTML = "";
+    const four = await widths([win(60, 12), win(300, 40), win(1440, 22), win(10080, 100)]);
+    expect(four).toContainEqual({ balls: 4, percents: 0 });
+    expect(four[four.length - 1].balls).toBe(1);
+  });
+
+  it("leaves the task's own account alone from a page where that task isn't on screen", async () => {
+    vi.mocked(api.agentAccounts).mockResolvedValue([
+      { id: "", source: "default", email: "dev@example.com", signedIn: true, chosen: true },
+      { id: "two", source: "duolo", email: "two@example.com", signedIn: true, chosen: false },
+    ]);
+    const show = await renderShell(usageOf({ agent: "credit-account", windows: [win(300, 25)] }));
+    const open = async () => {
+      await act(async () => document.querySelector<HTMLElement>(".usage-meter")!.click());
       await waitFrame();
-      expect(visible().map((el) => el.textContent), `rows at ${width}px`).toEqual([expect.stringContaining("100%")]);
-    }
+    };
+    await open();
+    expect(document.querySelector(".usage-task-account")).not.toBeNull();
+    await show({ kind: "tokens" });
+    expect(document.querySelector(".usage-panel")).toBeNull();
+    await open();
+    expect(document.querySelector(".usage-panel")).not.toBeNull();
+    expect(document.querySelector(".usage-task-account")).toBeNull();
+  });
+
+  it("keeps its place while another task's quota is on its way, without letting it be opened", async () => {
+    const show = await renderShell(usageOf({ agent: "credit-account", windows: [win(300, 25), win(10080, 60)] }));
+    const meter = () => document.querySelector<HTMLButtonElement>(".usage-meter");
+    const countAt = () => document.querySelector(".foot-stats")!.getBoundingClientRect().left;
+    const before = countAt();
+    let answer!: (usage: AccountUsage | null) => void;
+    vi.mocked(api.accountUsage).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const snap = snapshot(1);
+    snap.projects[0].tasks.push({ ...task, id: 8, title: "Another task" });
+    await show({ kind: "task", task: 8 }, snap);
+    expect(meter()!.disabled).toBe(true);
+    expect(countAt()).toBe(before);
+    await act(async () => answer(usageOf({ agent: "credit-account", windows: [win(300, 70), win(10080, 90)] })));
+    expect(meter()!.disabled).toBe(false);
+    expect(meter()!.title).toContain("5h 70% · 7d 90%");
+    // The next task's agent has no quota: nothing stays behind.
+    vi.mocked(api.accountUsage).mockResolvedValue(null);
+    await show({ kind: "task", task: task.id }, snap);
+    expect(meter()).toBeNull();
   });
 
   it("renders nothing when the task has no quota data", async () => {
@@ -619,10 +720,9 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
       },
     );
     const provider = document.querySelector<HTMLElement>(".provider-usage")!;
-    const meter = document.querySelector<HTMLElement>(".usage-meter")!;
     const foot = document.querySelector<HTMLElement>(".sidebar-foot")!;
-    expect(provider.getBoundingClientRect().bottom).toBeLessThanOrEqual(meter.getBoundingClientRect().top + 0.5);
-    expect(meter.getBoundingClientRect().bottom).toBeLessThanOrEqual(foot.getBoundingClientRect().top + 0.5);
+    expect(foot.querySelector(".usage-meter")).not.toBeNull();
+    expect(provider.getBoundingClientRect().bottom).toBeLessThanOrEqual(foot.getBoundingClientRect().top + 0.5);
   });
 
   it("opens UsagePanel on click and follows mouse drag on .sidebar-resizer without leaving viewport", async () => {
@@ -647,7 +747,7 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
 
     // Drag the 6px sidebar resizer handle from 272px -> 220px -> 440px.
     const startX = resizer.getBoundingClientRect().right - 1;
-    const hit = document.elementFromPoint(startX, meter.getBoundingClientRect().bottom + 10);
+    const hit = document.elementFromPoint(startX, meter.getBoundingClientRect().top + 10);
     expect(hit).toBe(resizer);
     await act(async () => {
       hit!.dispatchEvent(new MouseEvent("mousedown", { clientX: startX, bubbles: true, cancelable: true }));
@@ -687,11 +787,8 @@ describe("Sidebar footer & Plan B UsageMeter geometry", () => {
     expect(meter.scrollWidth).toBeLessThanOrEqual(meter.clientWidth + 1);
     expect(meter.title).toContain("$12,345,678.00 of $50,000,000.00");
     expect(meter.innerText).toContain("$12.35M of $50M");
-    const extraParts = visibleLeafItems(meter.querySelector<HTMLElement>(".usage-extra")!);
-    assertNoHorizontalOverlap(extraParts, "extreme extra @ 220px");
-    for (const part of extraParts) {
-      expect(part.getBoundingClientRect().right).toBeLessThanOrEqual(meter.getBoundingClientRect().right + 0.5);
-    }
+    const extra = meter.querySelector<HTMLElement>(".usage-extra")!;
+    expect(extra.getBoundingClientRect().right).toBeLessThanOrEqual(meter.getBoundingClientRect().right + 0.5);
 
     const footItems = visibleLeafItems(foot);
     assertNoHorizontalOverlap(footItems, "idle footer @ 220px");

@@ -29,7 +29,7 @@ object Crashes {
         val system = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             // Whatever goes wrong here, the crash itself must still reach the system.
-            runCatching { queue.add(ErrorReport.uncaught(error, BuildConfig.VERSION_NAME, abi), day()) }
+            runCatching { queue.add(ErrorReport.uncaught(error, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE, abi), day()) }
             system?.uncaughtException(thread, error)
         }
     }
@@ -53,7 +53,7 @@ object Crashes {
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> "signal ${exit.status}"
                 else -> continue
             }
-            queue.add(ErrorReport.ended(what, BuildConfig.VERSION_NAME, abi), day(exit.timestamp))
+            queue.add(ErrorReport.ended(what, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE, abi), day(exit.timestamp))
         }
     }
 }

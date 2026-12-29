@@ -25,6 +25,7 @@ base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 duolo-cli.workspace = true
+ureq.workspace = true
 duolo-core.workspace = true
 duolo-host.workspace = true
 duolo-ssh.workspace = true

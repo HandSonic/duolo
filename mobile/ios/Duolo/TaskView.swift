@@ -707,6 +707,11 @@ struct TaskView: View {
         Task { await model.submit(.sendMessage(task: id, text: text)) }
     }
 
+    private func accountAttention(_ task: TaskOverview) -> Bool {
+        if case .error = timeline.items.last { return true }
+        return task.waiting.contains { $0.hasPrefix("quota-") || $0.hasPrefix("restart-") }
+    }
+
     private func composer(_ row: TaskRow) -> some View {
         VStack(spacing: 10) {
             // The one entry to what waits for you.
@@ -725,6 +730,11 @@ struct TaskView: View {
             }
             if !isBot, delivering != nil || showsNextStep(row) {
                 NextStepBar(task: row.task, delivering: delivering, openChanges: { showChanges = true }) { deliverAsk = .pullRequest }
+            }
+            if isBot {
+                BotAccountPicker(task: row.task, failed: accountAttention(row.task))
+                    .id(row.task.writer.kind)
+                    .padding(.bottom, -10)
             }
             Composer(text: $draft, focused: $composing, placeholder: isBot ? model.t("bot.placeholder") : model.t("mobile.composer"),
                      more: isBot ? { moreOpen = true } : {

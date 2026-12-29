@@ -833,10 +833,34 @@ func events(_ range: ClosedRange<Int>, latest: Int, task: Int = 3, request: Stri
         try await rig.online()
         let first = Task { await rig.engine.requestAccounts() }
         let second = Task { await rig.engine.requestAccounts(force: true) }
-        try await until("asked") { rig.received.filter { $0["type"].string == "accounts" }.count == 2 }
+        let picker = Task { try await rig.engine.checkedAccounts() }
+        try await until("asked") { rig.received.filter { $0["type"].string == "accounts" }.count == 3 }
         rig.desktop(#"{"v":1,"type":"accounts","at":1,"autoSwitch":false,"agents":[]}"#)
         #expect(await first.value == nil)
         #expect(await second.value == nil)
+        #expect(try await picker.value.at == 1)
+    }
+
+    @Test func botAccountSwitchWaitsForItsOwnCheckedReply() async throws {
+        let rig = try Rig()
+        try await rig.online()
+        let pending = Task { try await rig.engine.checkedAccounts() }
+        try await until("asked") { rig.received.contains { $0["type"].string == "accounts" } }
+        let name = try #require(rig.received.last { $0["type"].string == "accounts" })["request"].string
+        rig.desktop(#"{"v":1,"type":"accounts","at":1,"agents":[],"request":"\#(name)"}"#)
+        rig.desktop(#"{"v":1,"type":"accounts","at":2,"agents":[],"request":"another","checked":true}"#)
+        rig.desktop(#"{"v":1,"type":"accounts","at":3,"agents":[],"request":"\#(name)","checked":true}"#)
+        #expect(try await pending.value.at == 3)
+    }
+
+    @Test func uncheckedAccountReplyTimesOut() async throws {
+        let rig = try Rig { $0.answer = .milliseconds(500) }
+        try await rig.online()
+        let pending = Task { try await rig.engine.checkedAccounts() }
+        try await until("asked") { rig.received.contains { $0["type"].string == "accounts" } }
+        let name = try #require(rig.received.last { $0["type"].string == "accounts" })["request"].string
+        rig.desktop(#"{"v":1,"type":"accounts","at":1,"agents":[],"request":"\#(name)"}"#)
+        await #expect(throws: AppError.noAnswer) { try await pending.value }
     }
 
     /// A request made before the connection is up waits for it and goes then; it returns once its answer came, known by

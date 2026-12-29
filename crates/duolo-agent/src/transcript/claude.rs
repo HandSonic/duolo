@@ -7,7 +7,8 @@ use duolo_core::tokens::Tokens;
 use serde_json::Value;
 
 use super::{
-    first_lines, recent_sessions, tool_target, user_text, Context, Entry, Format, StreamLine, Usage, UsageState,
+    first_lines, recent_sessions, said, tool_target, user_text, Context, Entry, Format, InUse, StreamLine, Usage,
+    UsageState,
 };
 
 #[derive(Debug)]
@@ -150,6 +151,15 @@ impl Format for Claude {
 
     fn model(&self, v: &Value) -> Option<String> {
         v["message"]["model"].as_str().filter(|m| !m.is_empty()).map(str::to_string)
+    }
+
+    /// A reply's `message.model`, and the `effort` beside it (seen on 2.1.345).
+    fn in_use(&self, v: &Value) -> Option<InUse> {
+        if v["type"] != "assistant" || v["isSidechain"] == true {
+            return None;
+        }
+        let model = self.model(v).filter(|m| m != "<synthetic>")?;
+        Some(InUse { model, effort: said(&v["effort"]) })
     }
 
     /// Every session, a subagent's too (`<session>/subagents/`).

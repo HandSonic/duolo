@@ -146,6 +146,11 @@ public struct Timeline: Hashable, Sendable {
             times[event.seq] = event.at
         case .agentError(let text):
             activity = nil
+            // Some agents emit the same diagnostic as a reply and as the failed turn's error.
+            if case .agent(let seq, let reply) = items.last, reply == text {
+                items.removeLast()
+                times.removeValue(forKey: seq)
+            }
             items.append(.error(seq: event.seq, text: text))
             times[event.seq] = event.at
         case .noAccountLeft(let resetsAt):

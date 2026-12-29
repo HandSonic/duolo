@@ -128,6 +128,21 @@ fn repo_bases(project: &duolo_core::Project) -> std::collections::BTreeMap<Strin
     project.repo_bases.iter().map(|(repo, base)| (duolo_engine::repo_name(&project.root, repo), base.clone())).collect()
 }
 
+/// Only agents with account support expose a switcher. Even agents without it record a default account at launch.
+fn writer_account(
+    engine: &Engine,
+    kind: &AgentKind,
+    started: Option<String>,
+    pinned: Option<TaskId>,
+    chosen: &mut HashMap<AgentKind, String>,
+) -> Option<String> {
+    engine.available_agent(kind).ok()?.account_env()?;
+    if let Some(account) = started.or_else(|| pinned.and_then(|id| engine.next_writer_account(id))) {
+        return Some(account);
+    }
+    Some(chosen.entry(kind.clone()).or_insert_with(|| engine.chosen_account(kind).id()).clone())
+}
+
 fn read_branches(root: &Path) -> (String, Vec<String>) {
     let list = duolo_git::base_branches(root).unwrap_or_default();
     (
@@ -350,7 +365,7 @@ impl PhoneView {
         let mut projects = Vec::new();
         let mut tasks = Vec::new();
         // Each agent's chosen account, read from its folders once per overview.
-        let mut chosen: HashMap<AgentKind, Option<String>> = HashMap::new();
+        let mut chosen = HashMap::new();
         for project in &snapshot.projects {
             // 定时任务专用的项目不给手机看（里面的任务照样显示在各自的列表里）。
             if automations.as_deref() == Some(project.id.as_str()) && project.tasks.is_empty() {
@@ -390,17 +405,9 @@ impl PhoneView {
                 let reviewer = AgentKind(task.reviewer.kind.clone());
                 // Running: the one it started with. Otherwise the one it starts with next: its task's own, else the
                 // one chosen for its kind.
-                let own = engine.chosen_task_account(id).and_then(|_| engine.next_writer_account(id));
-                let account = match writer.and_then(|a| engine.started_account(model.key(a.id))).or(own) {
-                    Some(id) => Some(id),
-                    None => chosen
-                        .entry(writer_kind.clone())
-                        .or_insert_with(|| {
-                            let accounts = engine.agents().get(&writer_kind).is_ok_and(|p| p.account_env().is_some());
-                            accounts.then(|| engine.chosen_account(&writer_kind).id())
-                        })
-                        .clone(),
-                };
+                let pinned = task.account.as_deref();
+                let account =
+                    writer_account(engine, &writer_kind, task.started_account.clone(), pinned.map(|_| id), &mut chosen);
                 tasks.push(TaskOverview {
                     id,
                     host: None,
@@ -455,8 +462,9 @@ impl PhoneView {
                     in_place: task.in_place,
                     resumable: task.resumable.clone(),
                     account: account.map(|id| duolo_engine::account_token(&id)),
-                    account_pinned: engine.chosen_task_account(id).is_some(),
-                    waiting: crate::reminders::waiting(snapshot, task),
+                    account_pinned: pinned.is_some(),
+                    pinned_account: pinned.map(duolo_engine::account_token),
+                    waiting: crate::reminders::phone_waiting(snapshot, task),
                     replies_unseen: !engine.reads_conversation(id),
                     unread: writer.map(|a| unread(engine, model.key(a.id))).unwrap_or_default(),
                     v: String::new(),
@@ -704,6 +712,8 @@ pub fn remote_part(host: &str, name: &str, overview: Overview) -> RemotePart {
             // Its accounts are the host's: phones show and switch this computer's only, for now (docs/design/
             // mobile-architecture-rules.md, rule 3).
             account: None,
+            account_pinned: false,
+            pinned_account: None,
             ..t
         })
         .collect();
@@ -1453,6 +1463,66 @@ pub fn localhost_enabled(settings: &duolo_core::Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_overview_separates_the_running_account_from_the_saved_pin_and_preserves_waits() {
+        use crate::view::AccountNoteView;
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open(duolo_core::Paths::at(dir.path().join(".duolo"))).unwrap();
+        let folder = dir.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let project = engine.add_project(&folder).unwrap();
+        let kind = engine.agents().iter().find(|p| p.account_env().is_some()).unwrap().kind();
+        let opts = duolo_engine::TaskOptions { writer: Some(kind), ..Default::default() };
+        let id = engine.create_task_with(&project, "", &opts).unwrap();
+        let state = HostState::new(engine);
+        look_up_agents(&state);
+        let calls = duolo_engine::held::slow_calls();
+        {
+            let mut engine = state.engine();
+            let mut snapshot = state.snapshot(&mut engine);
+            snapshot.bot = Some(id.0);
+            let row = &mut snapshot.projects[0].tasks[0];
+            row.started_account = Some("running".into());
+            row.account = Some(String::new());
+            row.account_note =
+                Some(AccountNoteView::Waiting { seq: 18, agent: "Test".into(), until: None, choose: false });
+            let overview = state.phone.overview(&mut engine, &snapshot);
+            let task = &overview.tasks[0];
+            assert_eq!(task.account, Some(duolo_engine::account_token("running")));
+            assert!(task.account_pinned);
+            assert_eq!(task.pinned_account.as_deref(), Some(""));
+            assert_eq!(task.waiting, ["quota-18"]);
+            let row = &mut snapshot.projects[0].tasks[0];
+            row.account = Some("next".into());
+            row.account_note = Some(AccountNoteView::Failed { seq: 19, agent: "Test".into(), to: "next".into() });
+            let overview = state.phone.overview(&mut engine, &snapshot);
+            assert_eq!(overview.tasks[0].pinned_account, Some(duolo_engine::account_token("next")));
+            assert_eq!(overview.tasks[0].waiting, ["restart-19"]);
+            engine.set_agent_packages(|_| false);
+            assert_eq!(state.phone.overview(&mut engine, &snapshot).tasks[0].account, None);
+        }
+        assert_eq!(duolo_engine::held::slow_calls(), calls);
+    }
+
+    #[test]
+    fn running_writers_only_offer_accounts_when_supported() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(duolo_core::Paths::at(dir.path().join(".duolo"))).unwrap();
+        let state = HostState::new(engine);
+        let calls = duolo_engine::held::slow_calls();
+        {
+            let engine = state.engine();
+            let mut chosen = HashMap::new();
+            for agent in engine.agents().iter() {
+                let started = Some(String::new());
+                let account = writer_account(&engine, &agent.kind(), started.clone(), None, &mut chosen);
+                assert_eq!(account, started.filter(|_| agent.account_env().is_some()));
+            }
+            assert!(chosen.is_empty());
+        }
+        assert_eq!(duolo_engine::held::slow_calls(), calls);
+    }
 
     #[test]
     fn desktop_appearance_stays_out_of_phone_overviews() {

@@ -11,10 +11,9 @@ export interface Phones {
   status: LinkStatus | null;
   /** Null until the first answer. */
   phones: PhoneView[] | null;
-  pending: PhoneView | null;
 }
 
-let current: Phones = { status: null, phones: null, pending: null };
+let current: Phones = { status: null, phones: null };
 const watchers = new Map<symbol, { every: number; set(p: Phones): void }>();
 let stopPolling: (() => void) | undefined;
 let interval = Infinity;
@@ -23,9 +22,7 @@ let interval = Infinity;
 function poll() {
   void Promise.all([api.linkStatus().catch(() => current.status), api.linkPhones().catch(() => undefined)]).then(
     ([status, phones]) => {
-      current = phones === undefined
-        ? { ...current, status }
-        : { status, phones: phones.filter((p) => !p.approval), pending: phones.find((p) => p.approval) ?? null };
+      current = { status, phones: phones ?? current.phones };
       watchers.forEach((w) => w.set(current));
     },
   );
@@ -59,7 +56,7 @@ export function usePhones(every: number): Phones & { refresh(): void } {
  * A one-time pairing code: made on `pair`, put away when it expires or when a phone not in `phones` before shows up
  * (it used the code), which is then `paired`. Phones still unknown (`null`) are not taken as none.
  */
-export function usePairing(phones: PhoneView[] | null, pending: PhoneView | null, onError: (err: unknown) => void) {
+export function usePairing(phones: PhoneView[] | null, onError: (err: unknown) => void) {
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [making, setMaking] = useState(false);
   const [paired, setPaired] = useState<PhoneView | null>(null);
@@ -77,14 +74,9 @@ export function usePairing(phones: PhoneView[] | null, pending: PhoneView | null
 
   useEffect(() => {
     if (!pairing) return;
-    // A scan consumes the code even when the user rejects the phone.
-    if (pending) {
-      setPairing(null);
-      return;
-    }
     const timer = window.setTimeout(() => setPairing(null), Math.max(0, pairing.expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [pairing, pending]);
+  }, [pairing]);
 
   const pair = useCallback(async () => {
     setMaking(true);

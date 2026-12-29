@@ -13,6 +13,7 @@ mod host_ui;
 mod hosts;
 mod image_files;
 mod in_order;
+mod pages;
 mod platform;
 mod plugin_files;
 mod plugins;
@@ -36,7 +37,7 @@ use duolo_voice::Recorder;
 #[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 use tauri_plugin_window_state::StateFlags;
 
 /// Started with this argument (at login), Duolo opens in the background, without a window.
@@ -119,6 +120,20 @@ impl<T> OrInternal<T> for Result<T, tauri::Error> {
     }
 }
 
+/// `__hold <socket> <build>`: see `duolo_engine::kept`.
+fn hold() {
+    #[cfg(target_os = "macos")]
+    duolo_core::process::answer_for_itself();
+    #[cfg(unix)]
+    duolo_core::process::new_session();
+    let mut args = std::env::args_os().skip(2);
+    let (Some(socket), Some(build)) = (args.next(), args.next()) else { std::process::exit(2) };
+    if let Err(err) = duolo_engine::kept::run_holder(std::path::Path::new(&socket), &build.to_string_lossy()) {
+        eprintln!("holder: {err}");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     // `ssh` runs this program to ask for a password (see duolo_ssh::askpass): asks the Duolo that started it.
     if let Some(code) = duolo_ssh::askpass::run_if_asked() {
@@ -127,6 +142,10 @@ fn main() {
     // Agent 运行钩子时用的就是这个程序（见 duolo_core::hook）：写下事件就退出，什么界面都不开。
     if std::env::args_os().nth(1).is_some_and(|arg| arg == duolo_core::hook::HOOK_ARG) {
         return duolo_core::hook::run();
+    }
+    // The process that keeps agents' terminals running without Duolo (docs/design/agents-outlive-app.md).
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == duolo_engine::kept::HOLD_ARG) {
+        return hold();
     }
     // A built-in plugin's own process (`NativeEntry::own_process`), started by the plugin host: no window either.
     let args: Vec<_> = std::env::args_os().collect();
@@ -173,7 +192,8 @@ fn main() {
             Ok(()) => engine.set_cli_dir(bin),
             Err(err) => eprintln!("cannot install the duolo command: {err}"),
         }
-        engine.set_hook_program(exe);
+        // The agents that go on without Duolo run it too.
+        engine.set_hook_program(platform::cli_program(exe));
     }
     let safe = plugins::safe_mode(std::env::args());
     let plugin_files = std::sync::Arc::new(plugin_files::PluginFiles::new(engine.paths().clone(), safe));
@@ -240,6 +260,13 @@ fn main() {
             // gets this far, and must not look like the running one having crashed.
             let paths = app.state::<AppState>().paths().clone();
             crashes::start(paths.reports(), uptime::start(paths.root().to_path_buf()));
+            // The agents that went on without Duolo, before anything can start them a second time. Not in `main`
+            // either: a second launch must not take them from the running one.
+            let picked_up = duolo_engine::kept::pick_up(&app.state::<AppState>().engine, true);
+            if picked_up > 0 {
+                eprintln!("picked up {picked_up} agents that went on without Duolo");
+            }
+            duolo_engine::kept::expect_holder(&app.state::<AppState>().engine);
             first_launch_size(app);
             themed_background(app);
             // The window starts hidden (tauri.conf.json): started at login it stays in the background.
@@ -273,11 +300,23 @@ fn main() {
             // Agents that were running when Duolo restarted to update pick up where they were.
             let handle = app.handle().clone();
             thread::spawn(move || {
+                // Also without its path: agents already started wait to hear that there is no holder.
+                let program = std::env::current_exe().map(platform::cli_program).unwrap_or_default();
+                let engine = &handle.state::<AppState>().engine;
+                duolo_engine::kept::open_holder(engine, &program, duolo_core::build());
                 // With the user's variables, read from the login shell in the meantime, even when it is slow.
                 duolo_core::process::await_shell_env_to_resume();
-                let resumed = duolo_engine::ops::resume_after_restart(&handle.state::<AppState>().engine);
-                if !resumed.is_empty() {
-                    eprintln!("resumed {} agents after the restart", resumed.len());
+                let engine = &handle.state::<AppState>().engine;
+                let resume = || {
+                    let resumed = duolo_engine::ops::resume_after_restart(engine);
+                    if !resumed.is_empty() {
+                        eprintln!("resumed {} agents after the restart", resumed.len());
+                    }
+                };
+                resume();
+                // Those left out until it was known whether they still run.
+                if duolo_engine::kept::pick_up_rest(engine, true, None) {
+                    resume();
                 }
             });
             // Images of drafts never sent and of tasks closed since.
@@ -363,8 +402,10 @@ fn main() {
             commands::set_keep_awake,
             commands::usage_sharing,
             commands::set_share_usage,
+            commands::first_run_unfinished,
+            commands::set_first_run_over,
             commands::offline_summary,
-            commands::set_quit_to_background,
+            commands::set_on_quit,
             commands::startup_notices,
             commands::environment,
             commands::take_open_request,
@@ -437,6 +478,7 @@ fn main() {
             commands::rename_task,
             commands::branches,
             commands::fetch_branches,
+            commands::direct_branch,
             commands::review_bases,
             commands::github_issue,
             commands::discover_repos,
@@ -559,6 +601,7 @@ fn main() {
             commands::reveal,
             commands::open_document,
             commands::view_document,
+            commands::document_version,
             commands::read_document,
             commands::save_document,
             commands::create_document,
@@ -569,9 +612,9 @@ fn main() {
             commands::path_readable,
             commands::open_terminal,
             commands::open_url,
+            commands::refuses_frames,
             commands::link_status,
             commands::link_phones,
-            commands::link_decide_pairing,
             commands::link_hide_previews,
             commands::link_localhost,
             commands::set_link_localhost,
@@ -596,7 +639,6 @@ fn main() {
             commands::command_failed,
             commands::error_reports,
             commands::set_error_reports,
-            commands::error_reports_told,
             commands::sent_error_reports,
             commands::diagnostics,
             commands::send_diagnostics,
@@ -632,7 +674,9 @@ fn main() {
                 plugins.shutdown();
             }
             hosts::disconnect_all(&state);
-            state.engine().shutdown();
+            // Nothing is left to end after `quit_now`; otherwise the system ends Duolo, not the user the agents.
+            let leave = state.engine().take_leave();
+            leave();
         }
         _ => {}
     });
@@ -747,7 +791,7 @@ fn ask_to_force_quit(app: &AppHandle) {
     dialog.kind(MessageDialogKind::Warning).show(move |yes| {
         handle.state::<AppState>().asking_quit.store(false, Ordering::Relaxed);
         if yes {
-            force_quit(handle);
+            force_quit(handle, false);
         }
     });
 }
@@ -766,13 +810,17 @@ fn engine_answers(app: &AppHandle) -> bool {
 }
 
 /// 尽量先停下 Agent 再退出；后端也卡住时不再等。
-fn force_quit(app: AppHandle) {
-    thread::spawn(|| {
+fn force_quit(app: AppHandle, stop: bool) {
+    let root = app.state::<AppState>().paths().root().to_path_buf();
+    thread::spawn(move || {
         thread::sleep(FORCE_QUIT_AFTER);
+        if stop {
+            duolo_engine::kept::end_all(&root);
+        }
         std::process::exit(1);
     });
     thread::spawn(move || {
-        app.state::<AppState>().engine().shutdown();
+        updater::end_agents(&app.state::<AppState>(), stop);
         app.exit(0);
     });
 }
@@ -788,16 +836,17 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     let _ = app.emit("window-shown", ());
 }
 
-/// Stops every agent and quits, once the user chose to (the quit dialog, or "Quit Duolo" in the tray). A new
-/// version already downloaded is installed on the way out, so the next start is the new one.
-pub(crate) fn quit_now(app: &AppHandle) {
+/// Quits, once the user chose to (the quit dialog, or "Quit Duolo" in the tray); `stop`: every agent stops, otherwise
+/// those that can go on do. A new version already downloaded is installed on the way out, so the next start is the new
+/// one.
+pub(crate) fn quit_now(app: &AppHandle, stop: bool) {
     let app = app.clone();
     // Waits for the agents' processes to go, off the UI thread.
     thread::spawn(move || {
         if !engine_answers(&app) {
-            return force_quit(app);
+            return force_quit(app, stop);
         }
-        updater::install_on_quit(&app);
+        updater::install_on_quit(&app, stop);
         app.exit(0);
     });
 }
@@ -815,7 +864,7 @@ fn confirm_full_quit(app: AppHandle) {
     }
     let options = commands::current_quit_options(&app.state::<AppState>());
     if !options.confirm_full_quit() {
-        return quit_now(&app);
+        return quit_now(&app, options.remembered != Some(duolo_core::OnQuit::Leave));
     }
     // The tray menu still works while the dialog is up: a second "Quit" doesn't stack another one.
     static ASKING: AtomicBool = AtomicBool::new(false);
@@ -823,18 +872,32 @@ fn confirm_full_quit(app: AppHandle) {
         return;
     }
     let count = options.live;
-    let buttons =
-        MessageDialogButtons::OkCancelCustom(duolo_core::t("confirm.quitAction"), duolo_core::t("common.cancel"));
-    let handle = app.clone();
+    let cancel = duolo_core::t("common.cancel");
+    let (leave, stop) = (duolo_core::t("quit.leave"), duolo_core::t("quit.stopAll"));
+    let (body, buttons) = if options.keeps {
+        let buttons = MessageDialogButtons::YesNoCancelCustom(leave.clone(), stop.clone(), cancel);
+        ("confirm.quitKeepsBody", buttons)
+    } else {
+        let quit = duolo_core::t("confirm.quitAction");
+        ("confirm.quitBody", MessageDialogButtons::OkCancelCustom(quit, cancel))
+    };
+    let (handle, keeps) = (app.clone(), options.keeps);
     app.dialog()
-        .message(duolo_core::tf("confirm.quitBody", &[("count", &count)]))
+        .message(duolo_core::tf(body, &[("count", &count)]))
         .title(duolo_core::t("confirm.quitTitle"))
         .buttons(buttons)
         .kind(MessageDialogKind::Warning)
-        .show(move |yes| {
+        .show_with_result(move |answer| {
             ASKING.store(false, Ordering::SeqCst);
-            if yes {
-                quit_now(&handle);
+            // Which button it was comes back as a kind or as its text, by system.
+            let is = |text: &str| matches!(&answer, MessageDialogResult::Custom(chosen) if chosen == text);
+            match keeps {
+                true if answer == MessageDialogResult::Yes || is(&leave) => quit_now(&handle, false),
+                true if answer == MessageDialogResult::No || is(&stop) => quit_now(&handle, true),
+                false if answer == MessageDialogResult::Ok || is(&duolo_core::t("confirm.quitAction")) => {
+                    quit_now(&handle, true)
+                }
+                _ => {}
             }
         });
 }

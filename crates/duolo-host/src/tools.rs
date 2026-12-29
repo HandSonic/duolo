@@ -101,7 +101,12 @@ fn serve(state: &Runtime, host: &Host, socket: TcpStream) -> Result<()> {
 
 /// Starts taking tool requests. Call after the plugin host has started.
 pub fn listen(state: &Arc<Runtime>) -> Result<()> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("tool listener")?;
+    // Agents that went on without Duolo were told the port it had: the same again when it is free.
+    let kept = state.engine().kept_tools_port();
+    let listener = kept
+        .and_then(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok())
+        .map_or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
+        .context("tool listener")?;
     state.engine().enable_agent_tools(listener.local_addr()?.port());
     let listener = Arc::new(listener);
     // A fixed number of workers, so slow clients never make threads without end.

@@ -14,6 +14,8 @@ struct Pending {
     operation: Option<Operation>,
     #[serde(rename = "operation")]
     display: Option<Value>,
+    /// To ask before each write from now on, where the task may only read.
+    write: bool,
     #[serde(skip)]
     target: Option<String>,
     #[serde(skip)]
@@ -89,6 +91,7 @@ impl Requests {
             operation,
             at: Instant::now(),
             connection: c.map(|c| c.id.clone()),
+            write: false,
             target: c.map(secret_key),
         });
         Ok(json!({"status":"pending","request":id,"executed":false}))
@@ -133,6 +136,19 @@ impl Requests {
             params: p.arguments["params"].as_array().cloned().unwrap_or_default(),
         });
         self.enqueue(p.task, None, Some(project), reason.into(), op)
+    }
+
+    /// Asks to be allowed to propose writes. Only the user raises what a task may do.
+    pub(super) fn write(&mut self, p: ToolCallParams, c: &Connection) -> Result<Value, PluginError> {
+        let reason = p.arguments["reason"].as_str().unwrap_or_default().trim();
+        if reason.is_empty() || reason.len() > 1024 {
+            return Err(refused(crate::Refusal::access()));
+        }
+        let answer = self.enqueue(p.task, Some(c), None, reason.into(), None)?;
+        if let Some(asked) = self.pending.last_mut().filter(|r| answer["request"] == r.id.as_str()) {
+            asked.write = true;
+        }
+        Ok(answer)
     }
 
     pub(super) fn status(&mut self, p: ToolCallParams) -> Result<Value, PluginError> {
@@ -223,13 +239,14 @@ impl Database {
             })
             .collect();
         drop(history);
+        let proposals = self.proposals.of(task, |id| targets.contains_key(id));
         let pending = self.requests.pending.iter().find(|p| {
             p.task == task
                 && p.project.as_ref().is_none_or(|v| v == &project)
                 && p.connection.as_ref().is_none_or(|id| targets.contains_key(id))
         });
         let expires = pending.map(|p| TTL.saturating_sub(p.at.elapsed()).as_millis() as u64);
-        Ok(json!({"records":records,"pending":pending,"expiresInMs":expires}))
+        Ok(json!({"records":records,"pending":pending,"proposals":proposals,"expiresInMs":expires}))
     }
 
     pub(super) fn resolve(&mut self, args: Value) -> Result<Job, PluginError> {
@@ -262,6 +279,16 @@ impl Database {
                     Box::new(move || Ok(json!({"status":"granted","connection":connection})))
                 }
             }
+            "ask"
+                if p.write
+                    && p.connection.as_ref() == Some(&id)
+                    && p.target.as_ref() == Some(&secret_key(&c))
+                    && task_access(&self.grants(&project)?, task, &id).0 == Some(Access::Read) =>
+            {
+                self.set_grant(&project, Some(task), &id, Some(Access::Ask))?;
+                let connection = id.clone();
+                Box::new(move || Ok(json!({"status":"granted","connection":connection,"access":"ask"})))
+            }
             "once" => {
                 let op = p.operation.clone().ok_or_else(denied)?;
                 let level = match op.action {
@@ -275,7 +302,7 @@ impl Database {
                     }
                     _ => return Err(denied()),
                 };
-                self.execute(c, Some(task), op, level, Some(request.clone()))?
+                self.execute(c, Some(task), op, level, Some(request.clone()), About::default())?
             }
             _ => return Err(denied()),
         };

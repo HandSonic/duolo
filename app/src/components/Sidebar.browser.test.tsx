@@ -181,6 +181,36 @@ it("toggles the sidebar via button and Cmd/Ctrl+Shift+B, persists state, and aut
   await vi.waitFor(() => expect(document.activeElement).toBe(document.querySelector(".search-box input")));
 });
 
+it("keeps its icons inside a narrow sidebar, and lets the open search take their row", async () => {
+  mockApp([makeTask(1, "First task")]);
+  localStorage.setItem("duolo.sidebarWidth", "220");
+  const host = document.body.appendChild(document.createElement("div"));
+  host.style.cssText = "width: 1200px; height: 700px;";
+  root = createRoot(host);
+  await act(async () => root!.render(<App />));
+  await vi.waitFor(() => expect(document.querySelector(".side-top .side-tool")).not.toBeNull());
+
+  const row = document.querySelector<HTMLElement>(".side-top")!;
+  const buttons = () => [...row.querySelectorAll<HTMLElement>(".side-tool")];
+  const count = buttons().length;
+  const right = row.getBoundingClientRect().right - 8;
+  for (const button of buttons()) expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(right + 0.5);
+
+  await act(async () => buttons()[0].click());
+  const box = () => row.querySelector<HTMLElement>(".search-box");
+  await vi.waitFor(() => expect(box()!.getBoundingClientRect().width).toBeCloseTo(row.clientWidth - 16, 0));
+  expect(buttons()).toHaveLength(0);
+
+  const input = box()!.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "first");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => box()!.querySelector<HTMLButtonElement>(".search-close")!.click());
+  expect(box()).toBeNull();
+  expect(buttons()).toHaveLength(count);
+});
+
 it("clears macOS traffic lights when collapsed and only pads the top-left pane in split view", async () => {
   document.documentElement.classList.add("mac");
   localStorage.setItem("duolo.sidebarCollapsed", "1");

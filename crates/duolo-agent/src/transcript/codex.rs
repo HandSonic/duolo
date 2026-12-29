@@ -9,8 +9,8 @@ use duolo_core::{Finding, Severity};
 use serde_json::Value;
 
 use super::{
-    first_lines, recent_sessions, short, sorted_dirs, tool_target, user_text, Context, Entry, Format, StreamLine,
-    Usage, UsageState,
+    first_lines, recent_sessions, said, short, sorted_dirs, tool_target, user_text, Context, Entry, Format, InUse,
+    StreamLine, Usage, UsageState,
 };
 
 #[derive(Debug)]
@@ -217,6 +217,14 @@ impl Format for Codex {
             .as_u64()
             .or_else(|| Some(last["input_tokens"].as_u64()? + last["output_tokens"].as_u64().unwrap_or(0)))?;
         Some(Context { tokens, window: info["model_context_window"].as_u64() })
+    }
+
+    /// Each turn's `turn_context`.
+    fn in_use(&self, v: &Value) -> Option<InUse> {
+        if v["type"] != "turn_context" {
+            return None;
+        }
+        Some(InUse { model: said(&v["payload"]["model"])?, effort: said(&v["payload"]["effort"]) })
     }
 
     /// Archived sessions were moved (or copied) out of `sessions`.

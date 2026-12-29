@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 
 import { useT } from "../i18n";
-import { composing, matches } from "../lib/platform";
+import { composing, isMac, matches } from "../lib/platform";
 
 /** Every place `word` is in the text under `root`, whatever its case; not across blocks. */
 export function findText(root: Node, word: string): Range[] {
@@ -72,6 +72,8 @@ export function ChatFind({ chat, column, version, onJump }: {
       const e = (event as CustomEvent<globalThis.KeyboardEvent>).detail;
       const pane = chat.current?.closest(".pane");
       if (pane?.closest(".panes.is-split") && !pane.classList.contains("is-active")) return;
+      // On Windows and Linux that is Ctrl+F, which programs in a terminal use themselves.
+      if (!isMac && e.target instanceof Element && e.target.closest(".xterm")) return;
       if (e.defaultPrevented || !matches(e, "⌘F") || document.querySelector('[aria-modal="true"], .scrim, .context-menu')) return;
       e.preventDefault();
       setOpen(true);
@@ -125,10 +127,13 @@ export function ChatFind({ chat, column, version, onJump }: {
   }, [current, word, index]);
 
   if (!open) return null;
-  const close = () => {
-    setOpen(false);
+  const clearMatches = () => {
     setFound([]);
     seen.current = "";
+  };
+  const close = () => {
+    setOpen(false);
+    clearMatches();
     chat.current?.querySelector<HTMLElement>(".chat-input textarea")?.focus();
   };
   const step = (by: number) => found.length > 0 && setIndex((index + by + found.length) % found.length);
@@ -140,7 +145,11 @@ export function ChatFind({ chat, column, version, onJump }: {
         value={word}
         placeholder={t("chat.find")}
         aria-label={t("chat.find")}
-        onChange={(e) => setWord(e.target.value)}
+        onChange={(e) => {
+          // The old ranges must not count as a jump for the new word while its search is pending.
+          clearMatches();
+          setWord(e.target.value);
+        }}
         onKeyDown={(e) => {
           if (composing(e.nativeEvent)) return;
           if (e.key === "Escape") close();

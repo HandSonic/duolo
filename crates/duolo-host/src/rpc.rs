@@ -31,7 +31,7 @@ pub fn build() -> &'static str {
 }
 
 /// Different for every run of the program.
-fn instance() -> &'static str {
+pub fn instance() -> &'static str {
     static INSTANCE: OnceLock<String> = OnceLock::new();
     INSTANCE.get_or_init(|| {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -193,8 +193,10 @@ impl Out {
     }
 
     fn push(&self, kind: Kind, message: &Value) -> io::Result<()> {
-        let mut line = serde_json::to_vec(message)?;
-        line.push(b'\n');
+        self.push_line(kind, line(message)?)
+    }
+
+    fn push_line(&self, kind: Kind, line: Vec<u8>) -> io::Result<()> {
         let mut queue = self.0.lock();
         if queue.ended || queue.broken {
             return Err(io::ErrorKind::BrokenPipe.into());
@@ -264,6 +266,12 @@ impl Out {
         self.push(Kind::Latest(method.to_string()), &message)
     }
 
+    /// A notification several get, made once with [`notification`]; `latest` as in [`Out::notify_latest`].
+    pub fn notify_line(&self, method: &str, line: &[u8], latest: bool) -> io::Result<()> {
+        let kind = if latest { Kind::Latest(method.to_string()) } else { Kind::Plain };
+        self.push_line(kind, line.to_vec())
+    }
+
     /// Output of a terminal, dropped when too much of it waits already.
     pub fn terminal(&self, key: TerminalKey, bytes: &[u8]) -> io::Result<()> {
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -318,6 +326,17 @@ impl Queue {
         self.lines.retain(|(kind, ..)| *kind != Kind::Terminal(key));
         self.terminals.remove(&key);
     }
+}
+
+fn line(message: &Value) -> io::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// A notification as [`Out::notify_line`] takes it.
+pub fn notification(method: &str, params: impl Serialize) -> io::Result<Vec<u8>> {
+    line(&json!({ "jsonrpc": "2.0", "method": method, "params": params }))
 }
 
 /// What a request is answered with, but for its id.

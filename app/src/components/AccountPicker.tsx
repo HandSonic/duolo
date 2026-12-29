@@ -16,7 +16,7 @@ export function accountLabel(t: ReturnType<typeof useI18n>["t"], a: AgentAccount
 }
 
 /** The account's tightest window, or when it is back when used up. */
-function usageLine(t: ReturnType<typeof useI18n>["t"], locale: string, usage: AccountUsage | undefined) {
+export function usageLine(t: ReturnType<typeof useI18n>["t"], locale: string, usage: AccountUsage | undefined) {
   if (!usage || usage.windows.length === 0) return "";
   const full = usage.windows.filter((w) => w.percent >= 100 && w.resetsAt != null);
   if (full.length > 0) return t("accountPick.backAt", { time: clock(Math.max(...full.map((w) => w.resetsAt!)), locale) });

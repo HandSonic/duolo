@@ -22,11 +22,14 @@ workspace = true
 default = ["voice"]
 # The standalone Linux build leaves it out so it runs where there is no sound library (WSL, servers).
 voice = ["duolo-tui/voice"]
+# Serving browsers (`duolo serve --web`). Not in the desktop app, whose size it would add to.
+web = ["duolo-host/web", "dep:chrono"]
 
 [dependencies]
 which.workspace = true
 unicode-width.workspace = true
 anyhow.workspace = true
+chrono = { version = "0.4", optional = true }
 clap.workspace = true
 duolo-core.workspace = true
 duolo-engine.workspace = true
@@ -43,3 +46,5 @@ tempfile.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+flate2.workspace = true
+tungstenite.workspace = true

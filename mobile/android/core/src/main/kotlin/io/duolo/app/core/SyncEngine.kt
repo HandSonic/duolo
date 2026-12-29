@@ -11,9 +11,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -157,6 +154,7 @@ class SyncEngine(
     private val token = secrets.token
     private val channel = SecureChannel(secrets.privateKeyBytes(), Base64.getDecoder().decode(computer.desktopKey), secrets.secretBytes())
 
+    /** Changed by [set] only. */
     private val linkState = MutableStateFlow<Link>(Link.Connecting)
     val link: StateFlow<Link> get() = linkState
 
@@ -251,12 +249,15 @@ class SyncEngine(
     /** The terminals mirrored on this phone (see Terminal.kt): messages for them go through one queue, in order. */
     internal val terminals = TerminalHub()
     private val terminalInbox = Channel<TerminalIncoming>(Channel.UNLIMITED)
+    /** How often the computer came online. */
+    private var timesOnline = 0L
+    /** The computer coming online or going away, and which time online that began or ended: every change, in order (a
+     *  state flow leaves out what is over before it is looked at). */
+    private val linkChanges = Channel<Pair<Boolean, Long>>(Channel.UNLIMITED)
 
     init {
         scope.launch { for (message in terminalInbox) terminals.receive(message) }
-        scope.launch {
-            linkState.map { it == Link.Connected(true) }.distinctUntilChanged().drop(1).collect { terminals.linkChanged(it) }
-        }
+        scope.launch { for ((online, time) in linkChanges) terminals.linkChanged(online, time) }
     }
 
     /** The outbox going out ([pump]): one pass at a time, in the order queued. */
@@ -276,6 +277,14 @@ class SyncEngine(
         changeFlow.tryEmit(change)
     }
 
+    private fun set(next: Link) {
+        val wasOnline = linkState.value == Link.Connected(true)
+        val online = next == Link.Connected(true)
+        if (online && !wasOnline) timesOnline += 1
+        linkState.value = next
+        if (online != wasOnline) linkChanges.trySend(online to timesOnline)
+    }
+
     // ---- 生命周期 ----
 
     suspend fun start() = withContext(confined) {
@@ -289,7 +298,7 @@ class SyncEngine(
         runner?.cancelAndJoin()
         runner = null
         connection = null
-        if (linkState.value != Link.Unlinked) linkState.value = Link.Connecting
+        if (linkState.value != Link.Unlinked) set(Link.Connecting)
         failLive(AppError.network)
         unsendAsks()
         localhost.failAll(AppError.network)
@@ -312,7 +321,7 @@ class SyncEngine(
 
     private suspend fun loop() {
         while (coroutineContext.isActive) {
-            linkState.value = Link.Connecting
+            set(Link.Connecting)
             val closed = connectOnce()
             connection?.close()
             connection = null
@@ -320,14 +329,14 @@ class SyncEngine(
             unsendAsks()
             localhost.failAll(AppError.network)
             if (closed == 4401) {
-                linkState.value = Link.Unlinked
+                set(Link.Unlinked)
                 // Not to be connected again: what waits is told now, not when its time is up.
                 for (asked in asks.values.toList()) asked.answer.complete(AppError.offlineToView)
                 asks.clear()
                 runner = null
                 return
             }
-            linkState.value = Link.Waiting
+            set(Link.Waiting)
             wake = CompletableDeferred()
             withTimeoutOrNull(timing.backoff(attempt)) { wake.await() }
             attempt += 1
@@ -387,14 +396,14 @@ class SyncEngine(
                 val peers = runCatching { WireJson.decodeFromString<List<PeerInfo>>(m.getValue("peers").jsonArray.toString()) }.getOrDefault(emptyList())
                 val peer = peers.firstOrNull { it.id == computer.id }
                 if (peer != null && peer.name != computer.name) runCatching { store.rename(computer.id, peer.name) }
-                linkState.value = Link.Connected(peer?.online ?: false)
+                set(Link.Connected(peer?.online ?: false))
                 pump(all = true)
                 if (peer?.online == true) catchUp()
             }
             "presence" -> {
                 if (field("device") != computer.id) return
                 val online = m["online"]?.jsonPrimitive?.boolean ?: return
-                linkState.value = Link.Connected(online)
+                set(Link.Connected(online))
                 if (online) {
                     pump(all = true)
                     catchUp()
@@ -763,6 +772,18 @@ class SyncEngine(
             // Emitted first: whoever waits for the ask finds them there.
             is DesktopMessage.Accounts -> {
                 emit(Change.Accounts(message.accounts))
+                val name = message.accounts.request
+                if (name != null) {
+                    namedAccounts = true
+                    if (asks[name]?.key == "checkedAccounts") {
+                        if (!message.accounts.checked) return
+                        checkedReplies[name] = message.accounts
+                    }
+                } else if (!namedAccounts) {
+                    // Older hosts have no request IDs or checked flag.
+                    for ((id, ask) in asks) if (ask.key == "checkedAccounts") checkedReplies[id] = message.accounts
+                    settleAsk(null, "checkedAccounts", all = true)
+                }
                 // A computer that doesn't name them answers each ask twice, so which one an answer is for can't be
                 // told: the accounts as they are now answer all that wait.
                 settleAsk(message.accounts.request, "accounts", all = message.accounts.request == null)
@@ -1056,6 +1077,20 @@ class SyncEngine(
     suspend fun requestAccounts(force: Boolean = false, request: String? = null): AppError? =
         ask("accounts", request) { PhoneMessage.Accounts(force, it) }
 
+    private var namedAccounts = false
+    private val checkedReplies = mutableMapOf<String, AccountsOverview>()
+
+    /** Use the exact answer that cleared this request, even if the shared account list changes meanwhile. */
+    suspend fun checkedAccounts(): AccountsOverview = withContext(confined) {
+        val name = UUID.randomUUID().toString()
+        try {
+            ask("checkedAccounts", name) { PhoneMessage.Accounts(false, it) }?.let { throw it }
+            checkedReplies[name] ?: throw AppError.noAnswer
+        } finally {
+            checkedReplies.remove(name)
+        }
+    }
+
     /** Asks for the tokens the agents used in the last [days] days, the days starting at this phone's midnight (they
      *  arrive as [Change.TokenUsage]). */
     suspend fun requestTokenUsage(days: Int, request: String? = null): AppError? {
@@ -1289,8 +1324,12 @@ class SyncEngine(
 
     /** [ttl]: how long the server may keep it for a computer that is away. */
     /** Sends a message that is no use later (the terminal's): only while the computer is online, never to its mailbox. */
-    internal suspend fun sendTransient(json: JsonObject): Boolean = withContext(confined) {
-        linkState.value == Link.Connected(true) && sendPlain(json, UUID.randomUUID().toString(), transient = true)
+    internal suspend fun sendTransient(json: JsonObject): Boolean = sendOnline(json) > 0
+
+    /** The same, telling which time online it went out in; 0 when it didn't. */
+    internal suspend fun sendOnline(json: JsonObject): Long = withContext(confined) {
+        val sent = linkState.value == Link.Connected(true) && sendPlain(json, UUID.randomUUID().toString(), transient = true)
+        if (sent) timesOnline else 0
     }
 
     /** Mirrors [task]'s terminal: its writer's, as the computer shows it. The computer must have [Feature.TERMINAL]. */

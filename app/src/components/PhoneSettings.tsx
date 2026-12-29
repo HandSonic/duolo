@@ -13,9 +13,9 @@ const POLL_MS = 2000;
 /** 设置里的"手机"：连接状态、配对二维码、配好对的手机。 */
 export function PhoneSettings({ onError }: { onError(err: unknown): void }) {
   const { t, locale } = useI18n();
-  const { status, phones: listed, pending, refresh } = usePhones(POLL_MS);
+  const { status, phones: listed, refresh } = usePhones(POLL_MS);
   const phones = listed ?? [];
-  const { pairing, making, pair } = usePairing(listed, pending, onError);
+  const { pairing, making, pair } = usePairing(listed, onError);
   const install = useInstallCode();
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null);
   const [hidden, setHidden] = useState<boolean | null>(null);

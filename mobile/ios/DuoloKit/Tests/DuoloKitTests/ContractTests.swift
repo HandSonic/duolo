@@ -404,6 +404,18 @@ extension JSONValue {
         return try JSONValue.object(o).decoded(TaskOverview.self)
     }
 
+    @Test func botAccountChoices() throws {
+        let fixture = contract["botAccount"]
+        let accounts = try fixture["accounts"].decoded([AccountOverview].self)
+        for c in fixture["cases"].array {
+            let row = try task(c["task"])
+            let pick = try c["pick"].decoded(String?.self)
+            let saved = try c["saved"].decoded(String?.self)
+            #expect(Usage.savedAccount(row) == saved)
+            #expect(Usage.canSwitch(row, to: pick, accounts: accounts) == c["canSwitch"].bool)
+        }
+    }
+
     @Test func findingPicks() throws {
         for c in contract["findingPicks"]["cases"].array {
             let review = try JSONValue.object([

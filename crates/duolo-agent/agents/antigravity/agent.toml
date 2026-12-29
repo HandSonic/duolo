@@ -72,17 +72,17 @@ review_args = ["--mode", "plan"]
 instructions_file = "AGENTS.md"
 
 # Background review, read-only whatever the user's settings.json says (checked against 1.5.32's `agy --help`,
-# its docs on permissions and headless mode, and `--settings` validation; not yet run to the end with an eligible
-# account):
-# - plan mode, though headless runs go ahead past the plan on their own, so the deny rules below are what holds:
-#   deny beats any allow rule and every mode. `request-review` soft-denies anything else headless would ask about.
+# its docs on permissions and headless mode, and `--settings` validation; on 1.6.3, signed in, writing a file and
+# running a command were both refused):
+# - the deny rules are what holds: deny beats any allow rule and every mode. `request-review` soft-denies anything else
+#   headless would ask about. No `--mode plan`: it works by expanding a slash command, which is off here, so it would
+#   do nothing but print a warning into the review.
 # - `--settings` only lasts this run and is never saved; no access outside the review copy.
 # - `--sandbox` contains any command that got through anyway; no slash commands or skills from the prompt.
 # - The copy's `.agents/` hooks only load in a trusted folder, and the copy is never trusted.
 # Its conversation is kept under the copy's folder, so `--continue` in the task's worktree doesn't pick it up.
 [review]
 args = [
-  "--mode", "plan",
   "--sandbox",
   "--disable-slash-commands",
   "--settings", '{"toolPermission":"request-review","allowNonWorkspaceAccess":false,"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","read_url(*)","execute_url(*)"]}}',
@@ -151,6 +151,9 @@ env = { AGY_CLI_DISABLE_AUTO_UPDATE = "1" }
 args = ["--model", "{model}"]
 list = ["models"]
 format = "tsv"
+# `/model` keeps the user's default here, by the name in the list; the list doesn't mark it.
+settings = "antigravity-cli/settings.json"
+settings_key = "model"
 
 [transcript]
 format = "antigravity"

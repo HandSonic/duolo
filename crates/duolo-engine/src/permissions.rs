@@ -56,6 +56,7 @@ impl Engine {
         let key = self.writer_key(task)?;
         if restart && self.sessions.contains_key(&key) {
             self.available_agent(&self.plugin_of(key)?.kind())?;
+            self.ready_folder(key)?;
         }
         self.update(|state| {
             if let Some(task) = state.task_mut(task) {

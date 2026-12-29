@@ -416,10 +416,21 @@ pub struct ModelsSpec {
     pub chat_effort: Option<ChatEffort>,
     /// The command listing the models, run with the account's environment in an empty folder; empty: none.
     pub list: Vec<String>,
-    /// Optional single request sent on stdin, followed by a newline and EOF.
+    /// Optional requests sent on stdin, one a line, followed by a newline and EOF.
     pub list_stdin: Option<String>,
     /// Session-free ACP extension to query when initialization has no model state.
     pub acp_list: Option<String>,
+    /// The settings file in its data folder (`[transcript].home`) where the user sets the default model: once it
+    /// changes, the list is looked up again.
+    pub settings: Option<String>,
+    /// The field of `settings` (JSON or TOML) holding that model, by its id or its name: for a list that doesn't mark
+    /// it, and for `project_settings`.
+    pub settings_key: Option<String>,
+    /// Files in the task's folder with a default model of the project's own, in the same field; a later one wins.
+    pub project_settings: Vec<String>,
+    /// A session picked up again stays on the model it was last on when `args` name none, whatever the default is:
+    /// the default has to be named to go back to it.
+    pub resume_keeps_model: bool,
     /// Only an authoritative inventory can rule out a user-supplied model.
     pub strict: bool,
     /// How to read the listing.
@@ -452,7 +463,7 @@ pub enum ListFormat {
 /// The models in a list command's output. Lines that can't be an id (blank, a heading ending in `:`, with spaces
 /// before a tab) are skipped; ids are kept once, in order.
 pub(crate) fn parse_models(format: ListFormat, output: &str) -> Vec<duolo_core::models::ModelInfo> {
-    use duolo_core::models::ModelInfo;
+    use duolo_core::models::{set_default, ModelInfo};
     use serde_json::Value;
 
     let mut models: Vec<ModelInfo> = Vec::new();
@@ -478,12 +489,27 @@ pub(crate) fn parse_models(format: ListFormat, output: &str) -> Vec<duolo_core::
         }
         return models;
     }
+    // Pi's: the model it starts on, and its level.
+    let mut current = None;
     for line in output.lines().map(str::trim_end) {
         let (id, name) = match format {
             ListFormat::Kiro => unreachable!(),
             ListFormat::Pi => {
                 let Ok(reply) = serde_json::from_str::<Value>(line) else { continue };
-                if reply["command"] != "get_available_models" || reply["success"] != true {
+                if reply["success"] != true {
+                    continue;
+                }
+                if reply["command"] == "get_state" {
+                    let state = &reply["data"];
+                    if let (Some(provider), Some(id)) =
+                        (state["model"]["provider"].as_str(), state["model"]["id"].as_str())
+                    {
+                        let level = state["thinkingLevel"].as_str().filter(|l| !l.is_empty()).map(str::to_string);
+                        current = Some((format!("{provider}/{id}"), level));
+                    }
+                    continue;
+                }
+                if reply["command"] != "get_available_models" {
                     continue;
                 }
                 for row in reply["data"]["models"].as_array().into_iter().flatten() {
@@ -505,6 +531,9 @@ pub(crate) fn parse_models(format: ListFormat, output: &str) -> Vec<duolo_core::
             continue;
         }
         add(ModelInfo { name: name.into(), ..ModelInfo::new(id) });
+    }
+    if let Some((model, level)) = current {
+        set_default(&mut models, &model, level.as_deref());
     }
     models
 }
@@ -557,6 +586,12 @@ pub struct FeaturesSpec {
     pub allow: Vec<String>,
     /// 关掉一个功能的参数，`{feature}` 换成功能名。
     pub disable: Vec<String>,
+    #[serde(default)]
+    pub config_flags: Vec<String>,
+    #[serde(default)]
+    pub missing_transport: String,
+    #[serde(default)]
+    pub fallback: Vec<String>,
 }
 
 /// 怎么从画面认出它的状态，统一按小写比较。
@@ -1189,6 +1224,14 @@ impl Manifest {
             ensure!(trust.env_file.as_deref().is_none_or(inside), "trust env_file must be a relative path");
         }
         if let Some(models) = &self.models {
+            ensure!(
+                models.settings_key.is_none() || models.settings.is_some(),
+                "models.settings_key requires settings"
+            );
+            ensure!(
+                models.project_settings.is_empty() || models.settings_key.is_some(),
+                "models.project_settings requires settings_key"
+            );
             ensure!(models.list_stdin.is_none() || !models.list.is_empty(), "models.list_stdin requires list");
             if let Some(method) = &models.acp_list {
                 ensure!(

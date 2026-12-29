@@ -11,6 +11,7 @@ import { requestSetup } from "../lib/setup";
 import {
   accountName,
   ago,
+  ballLabel,
   clock,
   compactSummary,
   compactSummaryText,
@@ -76,18 +77,22 @@ export function ProviderUsageRows() {
 }
 
 /**
- * Dedicated quota strip above the sidebar footer for the active task's account (the running writer's account, or the
- * selected one when idle). Shows each summarized window with a warning/critical accent and opens [`UsagePanel`] on click.
- * Renders nothing when no task is selected or the agent has no quota source.
+ * The active task's account quota at the left of the sidebar footer (the running writer's account, or the selected one
+ * when idle): a small ball per summarized window that fills up as the window is used, with its percentage beside it
+ * while the footer has room. Opens [`UsagePanel`] on click. Renders nothing when no task is selected or the agent has
+ * no quota source.
  */
 export function UsageMeter({
   task,
+  onScreen,
   taskAccount,
   running,
   onManage,
   onConfirm,
 }: {
   task: number | null;
+  /** The task is the one being looked at, not the last one while another page is open. */
+  onScreen: boolean;
   /** The account chosen for the task (`Task.account`). */
   taskAccount: string | null;
   /** Its writer is running: a new account would only be used from its next start. */
@@ -120,21 +125,62 @@ export function UsageMeter({
     };
   }, [task]);
 
-  useEffect(() => setOpen(false), [task]);
+  useEffect(() => setOpen(false), [task, onScreen]);
 
-  if (task === null || !usage || usage.task !== task) return null;
+  // The percentages, then the less urgent of three or more balls, give way before the phone and plugin buttons do; the
+  // status shortcuts, which the launcher has too, give way first. An attribute rather than state: it is measured and
+  // set before anything is painted. Watches the footer, never the meter, whose size this changes.
+  const visible = task !== null && usage !== null;
+  useLayoutEffect(() => {
+    const meter = button.current;
+    const foot = meter?.parentElement;
+    if (!meter || !foot) return;
+    const fit = () => {
+      const icons = foot.querySelector(".foot-icons");
+      // Over a pixel: the shortcuts leave a fraction of one to the buttons.
+      const squeezed = () => !!icons && icons.scrollWidth > icons.clientWidth + 1;
+      meter.removeAttribute("data-compact");
+      const windows = meter.querySelectorAll(".usage-pct").length;
+      if (!windows) return;
+      for (const step of windows > 2 ? ["balls", "urgent", "urgent balls"] : ["balls"]) {
+        if (!squeezed()) return;
+        meter.setAttribute("data-compact", step);
+      }
+    };
+    fit();
+    const resized = new ResizeObserver(fit);
+    resized.observe(foot);
+    // The running count, the updates button and the percentages themselves come, go and change width.
+    const changed = new MutationObserver(fit);
+    changed.observe(foot, { childList: true, characterData: true, subtree: true });
+    return () => {
+      resized.disconnect();
+      changed.disconnect();
+    };
+  }, [visible]);
+
+  if (task === null || !usage) return null;
   const { data } = usage;
+  // Another task was just opened: the last one's quota keeps its place, faded and not clickable, until this one's is
+  // here, so the rest of the footer doesn't jump there and back.
+  const stale = usage.task !== task;
   const summary = compactSummary(t, data.windows);
   const urgent = urgentWindow(summary.items.map((item) => item.window));
-  const hasDistinctModels = summary.items.some((item) => item.model !== null);
   const openLabel = t("usage.open", { agent: pluginName(data.agent), account: accountName(t, data) });
   const extra = !summary.items.length && data.extra ? extraText(t, data.extra, locale) : null;
+  // The ball alone can't say why it is empty.
+  const status =
+    data.problem === "signedOut"
+      ? t("usage.signedOut")
+      : data.problem === "expired"
+        ? t("usage.expired", { agent: pluginName(data.agent) })
+        : t(data.problem ? "usage.failed" : "usage.checking");
   const detailLine =
     data.windows.length > 0
       ? compactSummaryText(t, data.windows)
       : data.extra && extra
         ? `${t(extraLabelKey(data.extra))} · ${extra}`
-        : null;
+        : status;
   const title = detailLine ? `${openLabel}\n${detailLine}` : openLabel;
 
   return (
@@ -144,52 +190,36 @@ export function UsageMeter({
         type="button"
         className={open ? "usage-meter is-open" : "usage-meter"}
         title={title}
-        aria-label={openLabel}
+        aria-label={title}
         aria-expanded={open}
+        disabled={stale}
         onClick={() => setOpen((v) => !v)}
       >
-        {summary.items.length === 0 ? (
-          data.extra && extra ? (
-            <span className="usage-extra usage-normal">
-              <span className="usage-prefix ellipsis">{t(extraLabelKey(data.extra))}</span>
-              <span className="usage-extra-value">
-                {extra.length > 24 ? extraText(t, data.extra, locale, true) : extra}
-              </span>
-            </span>
-          ) : (
-            <span className="usage-extra usage-unknown">
-              <span className="usage-prefix ellipsis">{t("usage.title")}</span>
-              <span className="usage-extra-value ellipsis">{data.problem ? "–" : t("usage.checking")}</span>
-            </span>
-          )
-        ) : (
-          <>
-            {summary.prefix && <span className="usage-prefix ellipsis">{summary.prefix}</span>}
+        {summary.items.length > 0 ? (
+          summary.items.map(({ window: w, span }) => (
             <span
-              className={`usage-items${summary.prefix ? " has-prefix" : ""}${hasDistinctModels ? " has-models" : ""}`}
+              key={`${w.minutes}-${w.model ?? ""}`}
+              className={`usage-row usage-${w.level}${urgent === w ? " is-urgent" : ""}`}
             >
-              {summary.items.map((item) => {
-                const w = item.window;
-                return (
-                  <span
-                    key={`${w.minutes}-${w.model ?? ""}`}
-                    className={`usage-row usage-${w.level}${urgent === w ? " is-urgent" : ""}`}
-                  >
-                    {item.model && <span className="usage-item-model ellipsis">{item.model}</span>}
-                    <span className="usage-label">{item.span}</span>
-                    <Bar window={w} />
-                    <span className="usage-pct">{Math.round(w.percent)}%</span>
-                  </span>
-                );
-              })}
+              <Ball percent={w.percent} label={ballLabel(span)} />
+              <span className="usage-pct">{Math.round(w.percent)}%</span>
             </span>
-          </>
+          ))
+        ) : data.extra && extra ? (
+          <span className="usage-extra ellipsis">
+            {extra.length > 16 ? extraText(t, data.extra, locale, true) : extra}
+          </span>
+        ) : (
+          <span className="usage-row usage-unknown">
+            <Ball percent={0} label="–" />
+          </span>
         )}
       </button>
-      {open && (
+      {open && !stale && (
         <UsagePanel
           key={JSON.stringify([task, data.agent, data.account])}
           task={task}
+          onScreen={onScreen}
           taskAccount={taskAccount}
           running={running}
           onConfirm={onConfirm}
@@ -207,6 +237,16 @@ export function UsageMeter({
   );
 }
 
+/** One quota window as a ball filled to `percent`. What it says is in the button's label, so it is hidden from readers. */
+function Ball({ percent, label }: { percent: number; label: string }) {
+  return (
+    <span className="usage-ball" aria-hidden="true">
+      <span className="usage-ball-fill" style={{ transform: `translateY(${100 - Math.min(100, Math.max(0, percent))}%)` }} />
+      <span className={label.length > 3 ? "usage-ball-label is-long" : "usage-ball-label"}>{label}</span>
+    </span>
+  );
+}
+
 function Bar({ window: w, wide = false }: { window: UsageWindow; wide?: boolean }) {
   return (
     <span className={wide ? "usage-bar is-wide" : "usage-bar"}>
@@ -221,6 +261,7 @@ function Bar({ window: w, wide = false }: { window: UsageWindow; wide?: boolean 
  */
 function UsagePanel({
   task,
+  onScreen,
   taskAccount,
   running,
   onConfirm,
@@ -232,6 +273,7 @@ function UsagePanel({
 }: {
   /** The task whose account this is: on a remote host, its accounts are that host's. */
   task: number;
+  onScreen: boolean;
   taskAccount: string | null;
   running: boolean;
   onConfirm(spec: ConfirmSpec): void;
@@ -457,7 +499,8 @@ function UsagePanel({
         </div>
       )}
 
-      {accounts && accounts.length > 1 && (
+      {/* "For this task" has to mean the one on screen. */}
+      {onScreen && accounts && accounts.length > 1 && (
         <div className="usage-section usage-task-account">
           <span className="meta grow">{t("accountPick.forTask")}</span>
           <AccountPicker agent={agent} task={task} value={taskAccount} onPick={pickForTask} />

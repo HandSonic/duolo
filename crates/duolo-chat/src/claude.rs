@@ -11,15 +11,22 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
-use duolo_core::models::ModelInfo;
+use duolo_core::models::{set_default, ModelInfo};
 use duolo_core::{t, FormAnswer, Permission, Question, QuestionOption};
 use serde_json::{json, Value};
 
 use crate::conversation::Conversation;
 use crate::detail::FilePatch;
 use crate::rpc::{lock, wait, Failure, Incoming};
-use crate::{starts_with_command, BackgroundTask, CommandInfo, Driver, Inner, Link, Outgoing, Spec, SETUP_TIMEOUT};
+use crate::{
+    starts_with_command, Asked, BackgroundTask, CommandInfo, Driver, Inner, Link, ModelSelection, Outgoing, Spec,
+    SETUP_TIMEOUT,
+};
+
+/// Answered at once, by a refusal from versions that don't know it: one that says nothing doesn't hold the chat up.
+const SETTINGS_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(crate) struct Claude {
@@ -32,6 +39,8 @@ pub(crate) struct Claude {
     asked: Mutex<(String, bool)>,
     /// The model of the last reply: its context window is told with the turn's result.
     model: Mutex<String>,
+    /// What it runs on, asked again as each turn ends: `/model` and `/effort` change it within the session.
+    settings: Asked,
 }
 
 impl Driver for Claude {
@@ -113,6 +122,15 @@ impl Driver for Claude {
         }
     }
 
+    fn look_up_in_use(&self, link: &Link) {
+        if let Ok(Some(settings)) = self.settings.answer() {
+            let in_use = applied_in(&settings);
+            if in_use.model.is_some() {
+                link.inner().in_use = in_use;
+            }
+        }
+    }
+
     fn open(&self, link: &Link, spec: &Spec) -> Result<(), Failure> {
         // The earlier session is picked up by the start arguments: without them this process never got it.
         let continues = match &spec.session {
@@ -125,7 +143,14 @@ impl Driver for Claude {
             return Err(crate::not_picked_up());
         }
         let init = wait(&link.rpc.request("initialize", json!({})), Some(SETUP_TIMEOUT))?;
-        link.models(models(&init["models"]));
+        // Before a model is chosen below: what it runs on without one.
+        let mut in_use = applied(link);
+        // A level given for this task (a start argument) is not its default.
+        let effort = in_use.effort.clone().filter(|_| spec.effort.is_none());
+        let offered = models(&init["models"], &ModelSelection { model: in_use.model.clone(), effort: effort.clone() });
+        link.inner().model_defaults =
+            ModelSelection { model: offered.iter().find(|m| m.default).map(|m| m.id.clone()), effort };
+        link.models(offered);
         link.commands(commands(&init["commands"]));
         if let Some(model) = &spec.model {
             // It refuses one it doesn't know, staying on the one it was on.
@@ -133,7 +158,9 @@ impl Driver for Claude {
             if let Err(Failure::Rejected(_)) = wait(&set, Some(SETUP_TIMEOUT)) {
                 link.model_refused(model);
             }
+            in_use = applied(link);
         }
+        link.inner().in_use = in_use;
         // The permission as it is now: the user may have changed it while it started (then that change was sent
         // too, and this one must not undo it). Sent again if it changes in between.
         loop {
@@ -196,7 +223,7 @@ impl Driver for Claude {
 
     fn list_models(&self, link: &Link, _spec: &Spec) -> Result<Vec<ModelInfo>, Failure> {
         let init = wait(&link.rpc.request("initialize", json!({})), Some(SETUP_TIMEOUT))?;
-        Ok(models(&init["models"]))
+        Ok(models(&init["models"], &applied(link)))
     }
 
     fn interrupt(&self, link: &Link) {
@@ -246,27 +273,47 @@ fn commands(list: &Value) -> Vec<CommandInfo> {
         .collect()
 }
 
-/// The models `initialize` lists. Its `default` entry is left out (Duolo offers the default itself): the one it
-/// stands for is marked instead.
-fn models(list: &Value) -> Vec<ModelInfo> {
+/// The model and level it runs on now, as its settings files, variables and arguments add up (`get_settings`). Empty
+/// from versions that don't tell.
+fn applied(link: &Link) -> ModelSelection {
+    applied_in(&wait(&link.rpc.request("get_settings", json!({})), Some(SETTINGS_TIMEOUT)).unwrap_or_default())
+}
+
+/// The same from the answer to `get_settings`.
+fn applied_in(settings: &Value) -> ModelSelection {
+    let text = |key: &str| settings["applied"][key].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    ModelSelection { model: text("model"), effort: text("effort") }
+}
+
+/// The models `initialize` lists, the one it uses when none is chosen marked. That is the one `applied` names: the
+/// list's own `default` entry is only what Claude Code recommends, whatever the user set. It counts when nothing was
+/// applied, and is left out (Duolo offers the default itself).
+fn models(list: &Value, applied: &ModelSelection) -> Vec<ModelInfo> {
     let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
-    let default = list.iter().find(|m| m["value"] == "default").and_then(|m| m["resolvedModel"].as_str());
-    let mut marked = false;
-    list.iter()
+    let recommended = list.iter().find(|m| m["value"] == "default").and_then(|m| m["resolvedModel"].as_str());
+    let mut models: Vec<ModelInfo> = list
+        .iter()
         .filter(|m| m["value"] != "default")
         .filter_map(|m| {
-            let is_default = !marked && default.is_some() && m["resolvedModel"].as_str() == default;
-            marked |= is_default;
             Some(ModelInfo {
                 id: m["value"].as_str()?.to_string(),
                 name: m["displayName"].as_str().unwrap_or_default().to_string(),
                 description: m["description"].as_str().unwrap_or_default().to_string(),
-                default: is_default,
+                resolved: m["resolvedModel"].as_str().map(str::to_string),
                 efforts: crate::efforts(&m["supportedEffortLevels"], Value::as_str),
                 ..ModelInfo::default()
             })
         })
-        .collect()
+        .collect();
+    match (applied.model.as_deref(), recommended) {
+        (Some(model), _) => set_default(&mut models, model, applied.effort.as_deref()),
+        // An older version, that doesn't tell: only when it is one of those listed.
+        (None, Some(model)) if models.iter().any(|m| m.id == model || m.resolved.as_deref() == Some(model)) => {
+            set_default(&mut models, model, applied.effort.as_deref());
+        }
+        _ => {}
+    }
+    models
 }
 
 /// What the user says: images first, as the Messages API suggests; an empty text block is refused.
@@ -327,6 +374,7 @@ impl Claude {
     /// A turn ended. One it took by itself (something it left in the background ended) is not the end of the user's,
     /// sent meanwhile, unless it read that message within it.
     fn ended(&self, link: &Link, result: &Value) {
+        self.settings.ask(link.rpc.request("get_settings", json!({})));
         let window = |usage: &Value| usage["contextWindow"].as_u64();
         let usage = &result["modelUsage"];
         let model = lock(&self.model).clone();

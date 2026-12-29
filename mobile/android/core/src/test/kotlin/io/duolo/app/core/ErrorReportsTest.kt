@@ -13,7 +13,7 @@ import java.nio.file.Files
 
 class ErrorReportsTest {
     private val file = File(Files.createTempDirectory("reports").toFile(), "reports.json")
-    private val record = ErrorReport.ended("ANR", "0.3.0", "arm64-v8a")
+    private val record = ErrorReport.ended("ANR", "0.3.0", "15", "arm64-v8a")
 
     @Test
     fun matchesTheContract() = runBlocking {
@@ -36,7 +36,9 @@ class ErrorReportsTest {
     @Test
     fun anExceptionKeepsItsPlaceAndNotItsText() {
         val error = RuntimeException("outer", IllegalStateException("cannot open /sdcard/private"))
-        val record = ErrorReport.uncaught(error, "0.3.0", "arm64-v8a")
+        val record = ErrorReport.uncaught(error, "0.3.0", "15", "arm64-v8a")
+        assertEquals("15", record.system)
+        assertEquals(null, ErrorReport.uncaught(error, "0.3.0", "Baklava", "arm64-v8a").system)
         assertEquals("IllegalStateException", record.name)
         assertEquals("ErrorReportsTest.kt", record.frames.first().file)
         assertFalse(record.toString().contains("private"))

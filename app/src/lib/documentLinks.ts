@@ -108,7 +108,8 @@ export function bindDocuments(
       }
     });
     const open = (path: string) => {
-      const inPanel = aside && filesOpenAside() === (action !== "other");
+      // A browser has no other app to open it in.
+      const inPanel = aside && (__WEB__ || filesOpenAside() === (action !== "other"));
       void (inPanel ? aside(path) : outside(path));
     };
     const [path] = paths;

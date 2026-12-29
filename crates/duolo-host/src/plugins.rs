@@ -67,7 +67,7 @@ pub fn start(state: &Arc<Runtime>, ui: Arc<dyn Ui>, options: HostOptions) {
 }
 
 /// Ids of the built-in plugins that work and are on.
-fn enabled_builtins(registry: &duolo_plugin_host::Registry) -> HashSet<String> {
+pub(crate) fn enabled_builtins(registry: &duolo_plugin_host::Registry) -> HashSet<String> {
     registry.active().filter(|plugin| plugin.origin == duolo_plugin_host::Origin::Builtin).map(|p| p.id()).collect()
 }
 

@@ -127,3 +127,5 @@ data_env = "QWEN_RUNTIME_DIR"
 args = ["--model", "{model}"]
 flags = ["-m"]
 chat_ids = false
+# Over ACP; in the terminal it starts on the configured one by itself.
+resume_keeps_model = true

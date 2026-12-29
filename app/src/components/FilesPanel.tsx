@@ -30,7 +30,7 @@ import {
   saveTreeWidth,
 } from "../lib/filesTree";
 import { writerOf } from "../lib/format";
-import { folderEntry } from "../lib/folderMenu";
+import { desktopOnly, folderEntry } from "../lib/folderMenu";
 import { isSsh } from "../lib/remoteLinks";
 import { composing } from "../lib/platform";
 import type { OpenFile } from "../lib/sidePanel";
@@ -413,10 +413,11 @@ export function FilesPanel({
 
   const startNaming = (next: Naming) => {
     setShowTree(true);
-    // The tree shows only what matches while filtering.
+    // Filtering temporarily opens matching paths. Keep the name input visible when the filter clears.
     setQuery("");
-    if (next.kind !== "rename" && next.at) {
-      const folders = next.at.split("/").map((_, i, all) => all.slice(0, i + 1).join("/"));
+    const folder = next.kind === "rename" ? parentOf(next.at) : next.at;
+    if (folder) {
+      const folders = folder.split("/").map((_, i, all) => all.slice(0, i + 1).join("/"));
       setExpanded((prev) => new Set([...prev, ...folders]));
     }
     setNaming(next);
@@ -499,16 +500,19 @@ export function FilesPanel({
       items.push({ label: t("files.attachContext"), kbd: "@", run: () => attachToAgent(node.path) }, { sep: true });
     }
     const folder = node.dir ? node.path : parentOf(node.path);
+    // A browser only looks at files (docs/design/web-client.md).
     items.push(
-      { label: t("files.newFile"), run: () => startNaming({ kind: "file", at: folder }) },
-      { label: t("files.newFolder"), run: () => startNaming({ kind: "folder", at: folder }) },
-      { label: t("files.rename"), run: () => startNaming({ kind: "rename", at: node.path }) },
-      { sep: true },
+      ...desktopOnly<MenuEntry>(
+        { label: t("files.newFile"), run: () => startNaming({ kind: "file", at: folder }) },
+        { label: t("files.newFolder"), run: () => startNaming({ kind: "folder", at: folder }) },
+        { label: t("files.rename"), run: () => startNaming({ kind: "rename", at: node.path }) },
+        { sep: true },
+      ),
       { label: t("files.copyRelativePath"), run: () => void navigator.clipboard.writeText(node.path).catch(() => {}) },
       { label: t("files.copyFullPath"), run: () => void navigator.clipboard.writeText(fullPath).catch(() => {}) },
-      { sep: true },
-      folderEntry(t, isSsh(task.host) ? dirFullPath : fullPath, task.host, onError),
     );
+    if (__WEB__) return items;
+    items.push({ sep: true }, folderEntry(t, isSsh(task.host) ? dirFullPath : fullPath, task.host, onError));
     if (!node.dir) {
       items.push({
         label: t("files.openDefault"),
@@ -622,9 +626,11 @@ export function FilesPanel({
         <DocumentTools doc={doc} />
         {selected && (
           <>
-            <button type="button" className="icon-btn" title={t("files.openDefault")} onClick={() => openOutside(selected)}>
-              <ExternalLink size={13} strokeWidth={1.75} />
-            </button>
+            {!__WEB__ && (
+              <button type="button" className="icon-btn" title={t("files.openDefault")} onClick={() => openOutside(selected)}>
+                <ExternalLink size={13} strokeWidth={1.75} />
+              </button>
+            )}
             <button type="button" className="icon-btn" title={t("files.copyPath")} onClick={copyPath}>
               {copied ? <Check size={13} strokeWidth={1.75} /> : <Copy size={13} strokeWidth={1.75} />}
             </button>
@@ -791,15 +797,17 @@ export function FilesPanel({
                 placeholder={t("files.filterPlaceholder")}
                 aria-label={t("files.filterPlaceholder")}
               />
-              <button
-                type="button"
-                className="icon-btn"
-                title={t("files.newFile")}
-                aria-label={t("files.newFile")}
-                onClick={() => startNaming({ kind: "file", at: selected && entries?.some((e) => e.path === selected) ? parentOf(selected) : "" })}
-              >
-                <FilePlus2 size={14} strokeWidth={1.75} />
-              </button>
+              {!__WEB__ && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={t("files.newFile")}
+                  aria-label={t("files.newFile")}
+                  onClick={() => startNaming({ kind: "file", at: selected && entries?.some((e) => e.path === selected) ? parentOf(selected) : "" })}
+                >
+                  <FilePlus2 size={14} strokeWidth={1.75} />
+                </button>
+              )}
             </div>
             <div className="files-tree">
               {entries == null && failure ? (

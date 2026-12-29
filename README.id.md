@@ -22,7 +22,7 @@
   <img src="server/site/shots/phone-tasks.webp" height="420" alt="Duolo di iPhone: tugas dari semua proyek, dua di antaranya menunggu Anda">
 </p>
 
-Duolo adalah aplikasi desktop untuk menjalankan agen coding secara paralel. Setiap tugas mendapat branch git dan worktree sendiri, dengan CLI asli agen di dalamnya. Model kedua meninjau hasil kerjanya, dan satu bot bisa menjalankan semuanya untuk Anda. Semuanya berjalan di komputer Anda, dengan akun Anda sendiri. macOS, Windows, dan Linux, plus aplikasi untuk [iPhone](https://apps.apple.com/id/app/duolo/id6839929556) dan [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
+Duolo adalah aplikasi desktop untuk menjalankan agen coding secara paralel. Setiap tugas mendapat branch git dan worktree sendiri, dengan CLI asli agen di dalamnya. Model kedua meninjau hasil kerjanya, dan satu bot bisa menjalankan semuanya untuk Anda. Semuanya berjalan di komputer atau server Anda sendiri, dengan akun Anda sendiri. macOS, Windows, dan Linux, plus aplikasi untuk [iPhone](https://apps.apple.com/id/app/duolo/id6839929556) dan [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
 
 ## Prinsip desain
 
@@ -41,7 +41,7 @@ Duolo adalah aplikasi desktop untuk menjalankan agen coding secara paralel. Seti
 - **Lanjutkan dari terakhir kali.** Impor sesi yang Anda mulai di luar Duolo, dari agen terpasang mana pun dan folder mana pun, dan sesi itu berlanjut di tempat, dengan riwayatnya sendiri.
 - **Satu baris memberi tahu siapa yang menunggu Anda.** Agen melaporkan statusnya sendiri, jadi Duolo tidak perlu menebak dari layar. Baris setiap tugas menunjukkan berjalan, menunggu Anda, selesai, atau gagal, dan `⌥↓` melompat ke tugas berikutnya yang membutuhkan Anda. Agen dimulai tanpa berhenti di pertanyaan kepercayaan atau pembaruan.
 - **Beberapa agen dalam satu tugas.** Claude menulis, Codex meninjau, dan Gemini mengambil alih di tengah jalan. Anda juga bisa mencabangkan tugas agar dua agen mencobanya secara paralel. Beralih kembali dan setiap agen melanjutkan percakapannya sendiri.
-- **Kendalikan dari mana saja.** Dari meja Anda, dari ponsel, dengan suara, dari baris perintah `duolo`, atau dari antarmuka terminal lewat SSH. Semuanya bekerja dengan tugas yang sama.
+- **Kendalikan dari mana saja.** Dari meja Anda, dari ponsel, dari browser, dengan suara, dari baris perintah `duolo`, atau dari antarmuka terminal lewat SSH. Semuanya bekerja dengan tugas yang sama.
 
 ### Satu menulis, satu lagi meninjau
 
@@ -51,15 +51,22 @@ Anda tidak perlu membaca setiap diff sendiri. Agen mana pun bisa meninjau pekerj
 
 Disematkan di bagian atas bilah samping, Duolo Bot adalah tempat Anda memulai. Katakan apa yang Anda inginkan, di semua proyek Anda. Bot membagi pekerjaan menjadi tugas, menjaga langkah yang saling bergantung dalam satu tugas, memilih agen dan memulainya, lalu memberi tahu dalam satu baris siapa mendapat apa. Setelah itu ia menindaklanjuti: memasang pengingat untuk dirinya sendiri, memeriksa tugas saat berhenti, dan hanya kembali kepada Anda ketika ada keputusan yang diperlukan. Rencana besar menunggu persetujuan Anda. Merge, push, pull request, dan pemasangan plugin selalu menunggu, dan aturan ini ditegakkan oleh kode, bukan diserahkan kepada bot. Ia berjalan di agen yang Anda pilih, mengingat cara kerja yang Anda sukai di `memory.md` yang bisa Anda edit, dan di ponsel, itulah layar pertama yang Anda lihat.
 
+### Di server Anda sendiri, dari browser mana pun
+
+Agen tidak harus berjalan di laptop Anda. Tambahkan server Linux yang Anda akses lewat SSH, dan proyek, agen, serta terminalnya tampil di aplikasi desktop di samping yang lokal. Tutup laptop, dan mereka tetap bekerja. Atau jalankan `duolo serve --web` di server, langsung atau dengan [Docker Compose](docker/compose.yml), lalu buka Duolo di browser mana pun tanpa memasang apa pun di tempat Anda berada: buat tugas, bicara dengan agen, tinjau, merge, dan buka pull request. Aplikasi desktop dan browser menampilkan tugas yang sama. Ini salinan milik Anda sendiri, hanya untuk Anda, dan hanya bisa diakses dari server itu sendiri sampai Anda membuka jalan lewat SSH, Tailscale, atau HTTPS.
+
 ### Cukup ringan untuk dibiarkan menyala
 
 Duolo adalah inti Rust dalam cangkang Tauri yang memakai WebView bawaan sistem, dan aplikasi ponselnya adalah Swift dan Kotlin native. Karena itu ukurannya hanya sebagian kecil dari alat yang dibangun dengan Electron dan React Native: unduhan 33 MB di Mac dan 12 MB di Windows, 10,5 MB di iPhone, dan 4,5 MB di Android. Dengan sepuluh tugas Claude Code terbuka, ia memakai 160–370 MB memori, sepertiga hingga seperenam dari yang dipakai Orca untuk tugas yang sama, dan sekitar separuh CPU-nya. Tugas yang menganggur hampir tidak memakan apa-apa. Saat jendela disembunyikan, animasi, pengatur waktu, dan pembaruan layar berhenti, dan perubahan sebuah tugas hanya dihitung ulang ketika sesuatu mungkin telah mengubahnya, sehingga CPU dan GPU tersedia untuk agen Anda. Pemeriksaan latar belakang, seperti mencari folder tugas yang hasil build-nya memakan ruang disk, adalah kode biasa dan tidak memakai token.
 
 ### Dan masih banyak lagi
 
+- **GitHub dan GitLab, dari issue sampai merge.** Mulai tugas dari issue, atau dari pull request atau merge request yang masih terbuka. Ikuti pemeriksaan dan komentarnya di samping tugas, kirim pemeriksaan yang gagal dan masukan ke agen, lalu merge saat sudah siap. GitLab yang di-hosting sendiri juga didukung.
+- **Ubah arah di tengah jalan.** Di tampilan chat Anda bisa terus menulis selagi agen bekerja; Claude Code dan Codex langsung membacanya. Dengan keduanya, Anda juga bisa kembali ke pesan sebelumnya dan mengembalikan berkasnya sekaligus.
 - **Suara yang memahami kode Anda.** Tekan `⌥Space` dan bicara. Pengenalan suara mengetahui nama file dan nama dalam kode tugas, dan menyatukan nama yang diucapkan terpisah-pisah ("use state" → `useState`). Juga berfungsi di ponsel.
 - **Tunjukkan ke agen persis apa yang Anda maksud.** Ketik `@` di obrolan, atau tekan `⌘⇧U` di terminal, untuk melampirkan file, perubahan tugas, branch, tabel, atau baris yang Anda pilih dari hasil kueri. Agen menerima apa yang Anda pilih sebagai data, dan tidak ada yang terkirim sampai Anda mengirimnya.
-- **Agen yang bisa membaca database Anda.** Tambahkan koneksi SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, Dameng, ClickHouse, atau DuckDB ke proyek, lalu tentukan per tugas: hanya baca, konfirmasi setiap penulisan, atau baca dan tulis. Agen akan bertanya bila butuh lebih, dan di samping tugas Anda melihat setiap kueri yang dijalankannya, dengan hasil berupa tabel atau grafik. Kata sandi disimpan di penyimpanan kredensial sistem.
+- **Agen yang bisa membaca database Anda.** Tambahkan ke proyek koneksi ke salah satu dari 20 database yang didukung (SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Db2, ClickHouse, DuckDB, TiDB, Dameng, dan lainnya), lewat jump host SSH bila perlu, lalu tentukan per tugas: hanya baca, konfirmasi setiap penulisan, atau baca dan tulis. Agen akan bertanya bila butuh lebih, dan di samping tugas Anda melihat setiap kueri yang dijalankannya, dengan hasil berupa tabel atau grafik. Kata sandi disimpan di penyimpanan kredensial sistem.
+- **Berkas dan catatan di samping tugas.** Buka, edit, dan cari di dalam berkas dengan penyorotan sintaks, lihat pratinjau Markdown dan HTML, dan simpan catatan yang bisa Anda serahkan ke agen.
 - **Plugin.** Pasang dari katalog, atau minta Duolo Bot membuatkannya untuk Anda. Plugin yang menjalankan kode tetap mati sampai Anda menyetujui apa yang boleh dilakukannya.
 - **Tidak berhenti di batas penggunaan.** Masuk ke beberapa akun Claude atau ChatGPT. Ketika satu habis, tugas pindah ke akun berikutnya dan melanjutkan percakapan yang sama.
 - **Lihat ke mana token Anda pergi.** Satu halaman menampilkan token yang dipakai agen Anda dalam sehari, seminggu, atau hingga 90 hari, per agen dan model, termasuk sesi yang dijalankan di luar Duolo.
@@ -103,6 +110,7 @@ Aplikasi Electron membawa Chromium dan Node.js sendiri; jendela Duolo memakai We
 | Input suara yang mengetahui nama dalam kode tugas | ✓ otomatis | Dikte dengan kosakata yang Anda kelola |
 | Antarmuka terminal lewat SSH | ✓ | – |
 | Agen di mesin jarak jauh | ✓ server SSH | ✓ host SSH, server jarak jauh, VM cloud |
+| Di browser, dari server Anda sendiri | ✓ dipasang langsung atau dengan Docker Compose | ✓ `orca serve` |
 | Bot di Slack, GitHub, dan Linear | – | ✓ |
 
 Diukur di Mac Apple silicon dengan [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 melawan Orca 1.4.301, masing-masing dengan sepuluh tugas Claude Code, menghitung proses aplikasi itu sendiri dan perintah git yang dijalankannya, bukan agennya. Ukuran unduhan adalah Duolo 0.2.30 dan Orca 1.4.309; ukuran ponsel adalah ukuran di App Store dan APK universal. Fitur Orca diambil dari README dan situs webnya pada Desember 2026; "–" berarti kami tidak menemukannya di sana.
@@ -129,13 +137,23 @@ irm https://duolo.ottermind.cn/install.ps1 | iex
 
 Skrip memilih build untuk sistem Anda, memeriksanya, memasang aplikasi, dan menaruh perintah `duolo` di PATH Anda. Anda juga bisa mengunduh paket (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) dari [rilis terbaru](https://github.com/OtterMind/duolo/releases/latest). Duolo memperbarui dirinya sendiri.
 
-**Ponsel:** pindai kode QR unduhan di Pengaturan → Ponsel di komputer Anda, atau pasang Duolo dari [App Store](https://apps.apple.com/id/app/duolo/id6839929556) atau [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (atau `.apk` di rilis terbaru). Lalu pasangkan dengan kode QR di tempat yang sama dan setujui ponsel itu di komputer Anda.
+**Ponsel:** pindai kode QR unduhan di Pengaturan → Ponsel di komputer Anda, atau pasang Duolo dari [App Store](https://apps.apple.com/id/app/duolo/id6839929556) atau [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (atau `.apk` di rilis terbaru). Lalu pasangkan dengan kode QR di tempat yang sama.
+
+**Di server Linux, untuk dipakai dari browser:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # terus berjalan sampai Anda menghentikannya
+duolo web link      # di terminal lain: mencetak tautan untuk masuk dari browser
+```
+
+Duolo mendengarkan di `127.0.0.1:7420` pada server. Akses dari tempat lain, systemd, dan Docker ada di [Panduan](docs/guide.md#duolo-in-a-browser) (bahasa Inggris).
 
 Anda juga memerlukan git dan setidaknya satu CLI agen. Duolo bisa memasang Claude Code dan Codex untuk Anda dan memasukkan Anda dengan akun Claude atau ChatGPT. Opsi instalasi, semua paket, instalasi khusus baris perintah untuk server, dan build dari kode sumber ada di [Panduan](docs/guide.md#install) (bahasa Inggris).
 
 ## Mulai cepat
 
-1. **Tambahkan proyek** (`⌘O`): buka folder, clone satu atau beberapa repositori dari GitHub, atau pilih repositori yang ditemukan Duolo di komputer Anda. Untuk pekerjaan sekali jalan tanpa proyek, tekan `⌘⌥N` untuk tugas cepat.
+1. **Tambahkan proyek** (`⌘O`): buka folder, clone satu atau beberapa repositori dari GitHub atau GitLab, atau pilih repositori yang ditemukan Duolo di komputer Anda. Untuk pekerjaan sekali jalan tanpa proyek, tekan `⌘⌥N` untuk tugas cepat.
 2. **Jelaskan tugasnya** (`⌘N`): ketik atau ucapkan apa yang Anda inginkan lalu tekan Enter. Duolo membuat branch dan worktree lalu memulai agen. Atau beri tahu Duolo Bot, dan ia akan memulai tugas untuk Anda.
 3. **Tinjau** (`⌘⇧R`): agen kedua meninjau perubahan dan Anda mengirim balik temuannya. Lalu buka Perubahan untuk me-merge branch atau membuat pull request.
 
@@ -145,18 +163,19 @@ Dari baris perintah:
 cd ~/code/shop
 duolo                                                                # buka Duolo dengan repositori ini
 duolo new "Ekspor pesanan sebagai CSV, filter berdasarkan tanggal"   # buat tugas tanpa membuka aplikasi
-duolo new --issue 123                                                # buat tugas dari GitHub issue #123
+duolo new --issue 123                                                # buat tugas dari issue #123 GitHub atau GitLab
 duolo new --repo api --repo web "Ganti nama userId"                  # satu tugas di dua repositori
 duolo new --no-project "Ubah CSV ini menjadi JSON"                   # tugas cepat, tanpa proyek atau git
 duolo review 3 -r codex                                              # minta Codex meninjau tugas 3
 duolo handoff 3 --to gemini --fork                                   # Gemini mencoba di tugas baru; tugas 3 tetap berjalan
 duolo pr 3                                                           # push branch tugas 3 dan buka pull request
 duolo tui                                                            # antarmuka terminal, praktis lewat SSH
+duolo serve --web                                                    # pakai Duolo di browser, dari server Anda sendiri
 ```
 
 ## Komunitas
 
-- **Di dalam aplikasi.** Tombol balon percakapan di bagian bawah bilah samping membuka komunitas Duolo di samping tugas Anda. Laporkan bug, minta fitur, dan dapatkan jawaban di sana, tanpa meninggalkan pekerjaan.
+- **Di dalam aplikasi.** Tombol bergambar orang di bagian atas bilah samping membuka komunitas Duolo di samping tugas Anda. Laporkan bug, minta fitur, dan dapatkan jawaban di sana, tanpa meninggalkan pekerjaan.
 - **Grup WeChat** (bahasa Mandarin). Untuk mencoba build baru lebih dulu dan ikut menentukan langkah berikutnya, pindai kodenya dengan WeChat. Kode grup berlaku tujuh hari; jika sudah kedaluwarsa, Anda bisa menemukan kami di komunitas dalam aplikasi.
 - **GitHub.** [Issue](https://github.com/OtterMind/duolo/issues) juga kami baca.
 

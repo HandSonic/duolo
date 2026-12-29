@@ -481,8 +481,10 @@ data class TaskOverview(
     val resumable: List<String> = emptyList(),
     /** The account its writer uses ([AccountOverview.id]); null when its agent has no accounts to pick from. */
     val account: String? = null,
-    /** [account] was chosen for this task: only it is used, waiting when it runs out. False from old computers. */
+    /** The writer has a saved account for its next launch. */
     val accountPinned: Boolean = false,
+    /** The saved account token can differ from the live one. Older computers only send the flag. */
+    val pinnedAccount: String? = null,
     /** How many times its writer was given work since the computer's Duolo started; a relay names the one the user saw. */
     val turn: Long = 0,
     /** What it waits on the user for, one key per thing with its version (a push's [Notice.keys]); empty from old computers. */

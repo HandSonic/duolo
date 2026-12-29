@@ -38,6 +38,9 @@ pub mod tokens;
 pub mod tools;
 pub mod tunnel;
 pub mod view;
+pub mod viewer;
+#[cfg(all(unix, feature = "web"))]
+pub mod web;
 pub mod wsl;
 
 pub use error::{Error, Res};
@@ -128,6 +131,7 @@ pub trait Ui: Send + Sync {
 /// as other commands do (see [`HostState::changed`]). `host_call` reaches a remote host, which reports its own changes.
 pub const QUIET_COMMANDS: &[&str] = &[
     "diff_stat",
+    "document_version",
     "link_status",
     "link_phones",
     "log",

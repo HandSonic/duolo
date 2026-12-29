@@ -39,6 +39,17 @@ public enum Handoff {
 
 /// How usage reads, like the desktop's (app/src/lib/usage.ts; contract `usage`).
 public enum Usage {
+    public static func savedAccount(_ task: TaskOverview) -> String? {
+        task.pinnedAccount ?? (task.accountPinned ? task.account : nil)
+    }
+
+    /// A quota lookup can fail even when the agent itself is signed in.
+    public static func canSwitch(_ task: TaskOverview, to pick: String?, accounts: [AccountOverview]) -> Bool {
+        guard let target = accounts.first(where: { pick == nil ? $0.chosen : $0.id == pick }),
+              target.signedIn != false else { return false }
+        return pick != savedAccount(task) || target.id != task.account
+    }
+
     /// "5 hours", "Weekly", "Opus · Weekly".
     public static func windowName(_ t: Localizer, minutes: Int, model: String?) -> String {
         let span =

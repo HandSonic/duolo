@@ -137,6 +137,8 @@ AccountSwitched {
   即编号），电脑用 `choose_account_by_token` 同样的办法找回路径，找不到回 `accountNotFound`，**不建任务**（规则 5：先检查后修改）。
 - 总览的 `features` 加 `task_account`；电脑不支持时手机不显示账号选择，也不发这个字段。
 - `TaskOverview` 加 `#[serde(default, skip_serializing_if = "std::ops::Not::not")] account_pinned: bool`，任务详情里用量环旁显示一个小图钉。
+- `account` 是当前运行的账号，未运行时是下次启动的账号。`pinnedAccount` 单独传任务保存的账号编号，空字符串代表系统默认账号。选「稍后换」时两者可能不同。旧电脑只传 `accountPinned` 时，手机按原来的 `account` 显示指定账号。
+- Bot 切换账号前，手机等本次请求对应的 `checked` 回包，超时后可以重试。旧电脑不返回请求编号时沿用首次响应。登录状态以 Agent 报告的 `signedIn` 为准，额度查询失败不阻止切换。
 - `Command::SetTaskAccount { task, account: Option<String>, #[serde(default)] restart: bool }`：改任务写代码的 Agent 用的账号
   （None = 自动）；`restart: true` 时停下正在运行的 Agent、用新账号接着做（走 `restart_after_limit` 同一条路径）。
   「这次换用其他账号」就是 `{ account: None, restart: true }`。归在 `task_account` 这个功能下。

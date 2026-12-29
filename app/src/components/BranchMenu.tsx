@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, Cloud, GitBranch, Search } from "lucide-react";
 import { errorMessage, useT } from "../i18n";
 import { api, type BaseBranch, type ReviewBase } from "../lib/api";
@@ -11,6 +11,7 @@ import { Popover } from "./AgentMenu";
  */
 export function BranchMenu({
   title,
+  mode,
   branches,
   remote,
   reviews,
@@ -21,6 +22,8 @@ export function BranchMenu({
   onClose,
 }: {
   title: string;
+  /** Under the title: what picking a branch does, when there is a choice. */
+  mode?: ReactNode;
   branches: string[] | null;
   remote?: Set<string>;
   reviews?: () => Promise<ReviewBase[]>;
@@ -51,6 +54,7 @@ export function BranchMenu({
       <div className="menu-title row"><span className="grow">{showing ? t("hosted.reviews") : title}</span>
         {reviews && <button type="button" className="btn small" disabled={items === null} onClick={toggle}>{showing ? title : t("hosted.reviews")}</button>}
       </div>
+      {mode}
       <div className="menu-search">
         <Search size={14} strokeWidth={1.75} />
         <input
@@ -96,6 +100,8 @@ export function BranchMenu({
 export function RepoBranchMenu({
   repo,
   project,
+  title,
+  mode,
   selected,
   onPick,
   onClose,
@@ -103,6 +109,9 @@ export function RepoBranchMenu({
   repo: string;
   /** The repository's project: a remote host's repository is read and fetched there. */
   project: string;
+  /** What the branch is picked for; the one to start from by default. */
+  title?: string;
+  mode?: ReactNode;
   selected: string | null;
   onPick(branch: string): void;
   onClose(): void;
@@ -125,7 +134,8 @@ export function RepoBranchMenu({
   }, [repo, project]);
   return (
     <BranchMenu
-      title={t("newTask.baseBranch")}
+      title={title ?? t("newTask.baseBranch")}
+      mode={mode}
       reviews={() => api.reviewBases(repo, project)}
       branches={branches?.map((b) => b.name) ?? null}
       remote={new Set(branches?.filter((b) => b.remote).map((b) => b.name))}

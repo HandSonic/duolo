@@ -1,10 +1,10 @@
-// Every native panel a built-in plugin's manifest names has its window in that plugin's UI (`index.tsx`), and no
+// Every native panel a built-in plugin's manifest names has its window or its page in that plugin's UI (`index.tsx`), and no
 // name is used twice: the manifest check can't see the UI, and a clash would open one plugin's window as another.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, expect, it, vi } from "vitest";
-import { loadPluginUi, WINDOWS, type Guard } from "./views";
+import { loadPluginUi, PAGES, WINDOWS, type Guard } from "./views";
 
 const unguarded: Guard = (View) => View;
 const report = vi.fn();
@@ -48,17 +48,18 @@ it("leaves out only the plugin whose UI fails to load", async () => {
   expect(failed.mock.calls).toEqual([[expect.stringContaining("./broken/index.tsx failed to load: Error: bad chunk")]]);
 });
 
-it("draws every native panel the built-in plugins name, each name once", () => {
+it("draws every native panel the built-in plugins name, as a window or a page, each name once", () => {
   const panels = nativePanels();
   expect([...panels.keys()].sort()).toEqual(expect.arrayContaining(["database", "feedback"]));
   for (const [name, folders] of panels) {
     expect(folders, `"${name}" is named by more than one plugin`).toHaveLength(1);
-    expect(WINDOWS.get(name), `"${name}" (${folders[0]}) has no window in its index.tsx`).toBeTypeOf("function");
+    expect(WINDOWS.get(name) ?? PAGES.get(name), `"${name}" (${folders[0]}) has no window or page in its index.tsx`).toBeTypeOf("function");
+    expect(WINDOWS.has(name) && PAGES.has(name), `"${name}" is both a window and a page`).toBe(false);
   }
 });
 
-it("takes each window from one plugin's UI only", () => {
-  const found = import.meta.glob<{ views?: Record<string, unknown> }>("./*/index.tsx", { eager: true });
-  const names = Object.values(found).flatMap((ui) => Object.keys(ui.views ?? {}));
+it("takes each window and page from one plugin's UI only", () => {
+  const found = import.meta.glob<{ views?: Record<string, unknown>; pages?: Record<string, unknown> }>("./*/index.tsx", { eager: true });
+  const names = Object.values(found).flatMap((ui) => [...Object.keys(ui.views ?? {}), ...Object.keys(ui.pages ?? {})]);
   expect(new Set(names).size).toBe(names.length);
 });

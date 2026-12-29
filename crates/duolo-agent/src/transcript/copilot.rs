@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use duolo_core::tokens::Tokens;
 use serde_json::Value;
 
-use super::{modified, tool_target, user_text, Context, Entry, Format, Usage, UsageState};
+use super::{modified, said, tool_target, user_text, Context, Entry, Format, InUse, Usage, UsageState};
 
 const FILE: &str = "events.jsonl";
 
@@ -88,6 +88,17 @@ impl Format for Copilot {
 
     fn usage_roots(&self, data: &Path) -> Vec<PathBuf> {
         vec![data.join("session-state")]
+    }
+
+    /// Each request's record. Not `session.model_change`: it says `auto` where Copilot picks the model itself.
+    fn in_use(&self, v: &Value) -> Option<InUse> {
+        let data = &v["data"];
+        let subagent = v.get("agentId").is_some() || data.get("parentToolCallId").is_some();
+        if v["type"] != "session.usage_record" || subagent {
+            return None;
+        }
+        let usage = &data["usage"];
+        Some(InUse { model: said(&usage["model"])?, effort: said(&usage["reasoningEffort"]) })
     }
 
     fn usage_file(&self, path: &Path) -> bool {
@@ -287,5 +298,16 @@ mod tests {
         let u2 = Copilot.usage_many(&resumed, &mut state);
         assert_eq!(u2.len(), 1);
         assert_eq!(u2[0].tokens, Tokens { input: 1000, cache_read: 1000, cache_write: 0, output: 100 });
+    }
+
+    #[test]
+    fn a_request_names_its_model_and_level() {
+        let usage = json!({"usage": {"model": "gpt-x", "reasoningEffort": "medium"}});
+        let record = json!({"type": "session.usage_record", "data": usage});
+        assert_eq!(Copilot.in_use(&record), Some(InUse { model: "gpt-x".into(), effort: Some("medium".into()) }));
+        let subagent = json!({"type": "session.usage_record", "agentId": "a1", "data": usage});
+        assert_eq!(Copilot.in_use(&subagent), None);
+        let auto = json!({"type": "session.model_change", "data": {"newModel": "auto"}});
+        assert_eq!(Copilot.in_use(&auto), None);
     }
 }

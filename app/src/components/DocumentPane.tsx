@@ -9,6 +9,7 @@ import { highlightLines } from "../lib/highlight";
 import { kbd } from "../lib/platform";
 import type { Mode, OpenDocument } from "../lib/useDocument";
 import type { ViewerPrefs } from "../lib/viewerPrefs";
+import { loadsFromElsewhere, PageFrame } from "./PageFrame";
 
 const DocumentMarkdown = lazy(() => import("./DocumentMarkdown"));
 const CodeEditor = lazy(() => import("./CodeEditor"));
@@ -135,10 +136,15 @@ export function DocumentPane({
       </div>
     ) : file.preview === "html" && doc.freshUrl ? (
       <div className="files-page-col">
-        {/<script\b/i.test(doc.previewText) && <p className="files-note">{t("files.scriptsOff")}</p>}
+        {!doc.pageUrl && /<script\b/i.test(doc.previewText) && <p className="files-note">{t("files.scriptsOff")}</p>}
+        {doc.pageUrl && loadsFromElsewhere(doc.previewText) && <p className="files-note">{t("files.pageOffline")}</p>}
         {doc.unsaved && <p className="files-note">{t("editor.pageAsSaved")}</p>}
-        {/* Never add allow-scripts or allow-same-origin: the page can come from anyone (see documents.rs). */}
-        <iframe className="files-page" sandbox="" referrerPolicy="no-referrer" src={doc.freshUrl} title={name} />
+        {doc.pageUrl ? (
+          <PageFrame src={doc.pageUrl} title={name} />
+        ) : (
+          // Never let this one run scripts: its address is the app's own (see documents.rs).
+          <iframe className="files-page" sandbox="" referrerPolicy="no-referrer" src={doc.freshUrl} title={name} />
+        )}
       </div>
     ) : file.preview === "markdown" ? (
       <div className="files-doc selectable">
@@ -197,13 +203,15 @@ export function DocumentPane({
       ) : !file.text ? (
         <div className="files-empty">
           <div className="files-empty-hint">{t("files.noViewer")}</div>
-          <button type="button" className="btn" onClick={() => onOpenOutside(file.path)}>
-            {t("files.openDefault")}
-          </button>
+          {!__WEB__ && (
+            <button type="button" className="btn" onClick={() => onOpenOutside(file.path)}>
+              {t("files.openDefault")}
+            </button>
+          )}
         </div>
       ) : (
         <>
-          <p className="files-note">{t("editor.readOnly")}</p>
+          <p className="files-note">{t(__WEB__ ? "web.readOnly" : "editor.readOnly")}</p>
           <div
             className={["files-code", "selectable", !prefs.wordWrap && "is-nowrap", prefs.scrollPastEnd && "is-scroll-past-end"]
               .filter(Boolean)

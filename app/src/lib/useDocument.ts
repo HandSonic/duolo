@@ -14,6 +14,8 @@ const AUTOSAVE_AFTER = 800;
 /** The preview beside the source follows the typing after this (ms). */
 const PREVIEW_AFTER = 200;
 
+/** How often the file shown is looked at for what something else wrote (ms): its time and size, not its text. */
+const WATCH_EVERY = 2000;
 /** Markdown is drawn whole at once, so only this much of a long file. */
 const PREVIEW_LINES = 2000;
 const PREVIEW_CHARS = 512 * 1024;
@@ -64,11 +66,11 @@ export function saveDocument(place: Place, path: string, over?: Over): Promise<b
     const file = unsavedOf(place, path);
     if (!file) return false;
     const known = over === "any" ? null : over === "gone" ? "" : (file.version ?? "");
-    const version = await api.saveDocument(path, place, file.content, known);
-    savers.get(key)?.forEach((watcher) => watcher({ content: file.content, version }));
+    const version = await api.saveDocument(path, place, file.content, known, file.format);
+    savers.get(key)?.forEach((watcher) => watcher({ content: file.content, version, format: file.format }));
     const now = unsavedOf(place, path);
     // Typed on while it was written: still unsaved, but made to this version now.
-    if (now && now.content !== file.content) setUnsaved(place, path, { content: now.content, version });
+    if (now && now.content !== file.content) setUnsaved(place, path, { content: now.content, version, format: now.format });
     else dropUnsaved(place, path);
     return true;
   };
@@ -212,7 +214,7 @@ export function useDocument(options: DocumentOptions) {
         setDisk(null);
         setGone(true);
         // Removed, with changes that aren't saved: they are still here to save.
-        if (unsavedOf(place, path)) setFile({ path, text: null, preview: null, token: null, file: null, version: "" });
+        if (unsavedOf(place, path)) setFile({ path, text: null, preview: null, token: null, file: null, page: null, version: "" });
         else {
           setFile(null);
           if (told.current !== shown) latestOptions.current.onError(err);
@@ -229,6 +231,31 @@ export function useDocument(options: DocumentOptions) {
     window.addEventListener("focus", reload);
     return () => window.removeEventListener("focus", reload);
   }, [reload]);
+
+  // `stamp` misses some writes: an agent changing a line it had changed before leaves the counts as they were, and
+  // files outside a task have none.
+  const fileVersion = useRef<string | null>(null);
+  fileVersion.current = loaded === shown ? file?.version || null : null;
+  useEffect(() => {
+    if (!path || loaded !== shown) return;
+    let asked: string | null | undefined;
+    let asking = false;
+    const timer = window.setInterval(() => {
+      if (asking || document.hidden) return;
+      asking = true;
+      void api
+        .documentVersion(path, place)
+        .then((now) => {
+          if (shownRef.current !== shown || now === asked) return;
+          asked = now;
+          if (now !== fileVersion.current) reload();
+        })
+        // A host that can't tell: `stamp` and the focus do.
+        .catch(() => window.clearInterval(timer))
+        .finally(() => (asking = false));
+    }, WATCH_EVERY);
+    return () => window.clearInterval(timer);
+  }, [shown, loaded, reload]);
 
   const current = path && loaded === shown ? file : null;
   const unsaved = path ? unsavedOf(place, path) : undefined;
@@ -272,7 +299,7 @@ export function useDocument(options: DocumentOptions) {
       if (!isSaving(place, path) && disk && content === disk.content && (!before || before.version === disk.version)) {
         dropUnsaved(place, path);
       } else {
-        setUnsaved(place, path, { content, version: before ? before.version : (disk?.version ?? null) }, changedOutside);
+        setUnsaved(place, path, { content, version: before ? before.version : (disk?.version ?? null), format: before ? before.format : disk?.format }, changedOutside);
         if (!before) onEdited?.(path);
       }
       window.clearTimeout(timers.current.live);
@@ -390,6 +417,8 @@ export function useDocument(options: DocumentOptions) {
     fileUrl,
     // The same address until the file changes, so a page isn't loaded again each time the task changes something else.
     freshUrl: fileUrl && `${fileUrl}?v=${current?.version}-${refreshes}`,
+    /** The same for a page with its scripts running. */
+    pageUrl: current?.page ? `${current.page}?v=${current.version}-${refreshes}` : null,
     imageUrl,
     change,
     save,

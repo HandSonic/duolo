@@ -107,5 +107,10 @@ remove = ["PI_CODING_AGENT"]
 [models]
 args = ["--model", "{model}"]
 list = ["--mode", "rpc", "--no-session"]
-list_stdin = '{"type":"get_available_models","id":"models"}'
+settings = "settings.json"
+resume_keeps_model = true
+# The state says which of them it starts on.
+list_stdin = '''
+{"type":"get_available_models","id":"models"}
+{"type":"get_state","id":"state"}'''
 format = "pi"

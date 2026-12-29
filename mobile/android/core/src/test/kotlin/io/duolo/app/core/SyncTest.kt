@@ -1010,10 +1010,38 @@ class SyncTest {
         rig.online()
         val first = background { assertNull(rig.engine.requestAccounts()) }
         val second = background { assertNull(rig.engine.requestAccounts(force = true)) }
-        until("asked") { rig.received.count { it.text("type") == "accounts" } == 2 }
+        val picker = async { rig.engine.checkedAccounts() }
+        until("asked") { rig.received.count { it.text("type") == "accounts" } == 3 }
         rig.desktop("""{"v":1,"type":"accounts","at":1,"autoSwitch":false,"agents":[]}""")
         first.await()
         second.await()
+        assertEquals(1L, picker.await().at)
+        rig.engine.stop()
+    }
+
+    @Test
+    fun botAccountSwitchWaitsForItsOwnCheckedReply() = test {
+        val rig = Rig()
+        rig.online()
+        val pending = async { rig.engine.checkedAccounts() }
+        until("asked") { rig.received.any { it.text("type") == "accounts" } }
+        val name = rig.received.last { it.text("type") == "accounts" }.text("request")
+        rig.desktop("""{"v":1,"type":"accounts","at":1,"agents":[],"request":"$name"}""")
+        rig.desktop("""{"v":1,"type":"accounts","at":2,"agents":[],"request":"another","checked":true}""")
+        rig.desktop("""{"v":1,"type":"accounts","at":3,"agents":[],"request":"$name","checked":true}""")
+        assertEquals(3L, pending.await().at)
+        rig.engine.stop()
+    }
+
+    @Test
+    fun uncheckedAccountReplyTimesOut() = test {
+        val rig = Rig(SyncEngine.Timing(backoff = { 5L }, answer = 500))
+        rig.online()
+        val pending = async { errorOf { rig.engine.checkedAccounts() } }
+        until("asked") { rig.received.any { it.text("type") == "accounts" } }
+        val name = rig.received.last { it.text("type") == "accounts" }.text("request")
+        rig.desktop("""{"v":1,"type":"accounts","at":1,"agents":[],"request":"$name"}""")
+        assertEquals(AppError.noAnswer, pending.await())
         rig.engine.stop()
     }
 
@@ -1547,6 +1575,41 @@ class TerminalSyncTest {
         until("live") { TerminalEvent.State(TerminalSession.State.Live) in seen }
         session.close()
         reader.cancel()
+    }
+
+    /** The news that the computer came online can be behind a terminal opened since, and its going away behind its
+     *  coming back: neither touches a stream that is newer. */
+    @Test
+    fun lateNewsOfTheLinkLeavesANewerStreamAlone() = test {
+        val rig = Rig()
+        rig.online()
+        val session = rig.engine.openTerminal(7)
+        val seen = CopyOnWriteArrayList<TerminalEvent>()
+        val reader = launch { session.events.collect { seen += it } }
+        rig.engine.terminals.linkChanged(false, 0)
+        rig.engine.terminals.linkChanged(true, 1)
+        assertEquals(1, rig.sent("terminal_open").size)
+        rig.engine.terminals.linkChanged(false, 1)
+        until("offline") { TerminalEvent.State(TerminalSession.State.Offline) in seen }
+        assertEquals(1, seen.size)
+        rig.engine.terminals.linkChanged(true, 2)
+        assertEquals(2, rig.sent("terminal_open").size)
+        session.close()
+        reader.cancel()
+    }
+
+    /** Away and back before anybody looked: the computer dropped the stream all the same. */
+    @Test
+    fun aShortAbsenceOpensANewStreamToo() = test {
+        val rig = Rig()
+        rig.online()
+        val session = rig.engine.openTerminal(7)
+        repeat(20) { round ->
+            rig.relay.push("""{"type":"presence","device":"mac","online":false}""")
+            rig.relay.push("""{"type":"presence","device":"mac","online":true}""")
+            until("opened again") { rig.sent("terminal_open").size == round + 2 }
+        }
+        session.close()
     }
 
     @Test

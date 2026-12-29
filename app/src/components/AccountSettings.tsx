@@ -38,7 +38,7 @@ export function AccountSettings({ env = null, onRefreshEnv, onError }: {
   const switching = agents.filter((p) => p.switchesAccounts !== false);
   const others = allPlugins()
     .filter((p) => !p.accounts && p.hasAccount && installed.has(p.id))
-    .map((p) => ({ id: p.id, name: p.name, signIn: !!p.loginCommand || !!installed.get(p.id)?.canSignIn, keys: p.usageKeys }));
+    .map((p) => ({ id: p.id, name: p.name, signIn: !__WEB__ && (!!p.loginCommand || !!installed.get(p.id)?.canSignIn), keys: __WEB__ ? undefined : p.usageKeys }));
   const [auto, setAuto] = useState<boolean | null>(null);
   const [fresh, setFresh] = useState<boolean | null>(null);
 
@@ -110,11 +110,11 @@ export function AccountSettings({ env = null, onRefreshEnv, onError }: {
           key={p.id}
           agent={p.id}
           name={p.name}
-          // An installed version may be too old to sign in with a command.
-          signIn={!!p.loginCommand || installed.get(p.id)?.canSignIn !== false}
+          // An installed version may be too old to sign in with a command. In a browser there is no terminal for it.
+          signIn={!__WEB__ && (!!p.loginCommand || installed.get(p.id)?.canSignIn !== false)}
           switches={p.switchesAccounts !== false}
           resetsInside={!!p.resetCommand}
-          keys={p.usageKeys}
+          keys={__WEB__ ? undefined : p.usageKeys}
           onDefault={onRefreshEnv}
           onError={onError}
         />
@@ -414,7 +414,7 @@ function AgentAccounts({ agent, name, signIn, switches, resetsInside, keys = [],
     ...(a.chosen ? [] : [{ label: t("account.use"), run: () => void choose(a) }]),
     ...(signIn ? [{ label: t("usage.signIn"), run: () => requestSetup(agent, a.id) }] : []),
     { label: t("usage.refresh"), run: () => void refreshNow() },
-    ...(resetsInside ? [{ label: t("usage.resetInside"), run: () => requestLimitReset(agent, a.id) }] : []),
+    ...(resetsInside && !__WEB__ ? [{ label: t("usage.resetInside"), run: () => requestLimitReset(agent, a.id) }] : []),
     ...(keys.length > 0 ? [{ label: t("account.keys"), run: () => setEditing(a.id) }] : []),
     { sep: true as const },
     { label: t("sidebar.rename"), run: () => setRenaming(a.id) },
@@ -562,7 +562,7 @@ function AgentAccounts({ agent, name, signIn, switches, resetsInside, keys = [],
               </button>
               )}
               {resetsInside ? (
-                (u?.resetCredits || usedUp(u)) && !signedOut ? (
+                !__WEB__ && (u?.resetCredits || usedUp(u)) && !signedOut ? (
                   <button className="btn small account-reset" title={t("usage.resetInsideTip", { agent: name })} onClick={() => requestLimitReset(agent, a.id)}>
                     {t("usage.resetInside")}
                   </button>

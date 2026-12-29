@@ -23,6 +23,7 @@ macro_rules! host_commands {
     )*) => {
         $(
             $(#[$meta])*
+            #[allow(clippy::too_many_arguments)]
             pub fn $name($host: &HostState $(, $arg: $ty)*) -> Result<$ret> $body
         )*
 
@@ -45,6 +46,7 @@ macro_rules! host_commands {
         }
     };
 }
+pub(crate) use host_commands;
 
 /// Before a command that may start an agent or a terminal: the login shell's first read, for the user's variables (API
 /// keys, proxies); never while holding the engine's lock (see `duolo_core::process::await_shell_env`).
@@ -288,6 +290,21 @@ host_commands! {
     /// local branch of the same name.
     fn branches(_host, repo: String) -> Vec<BranchView> {
         Ok(duolo_git::base_branches(&PathBuf::from(repo))?.into_iter().map(BranchView::from).collect())
+    }
+
+    /// What a new task working right on `base` (none: the branch checked out) would work on, and where.
+    fn direct_branch(_host, repo: String, base: Option<String>) -> DirectBranchView {
+        Ok(match duolo_git::direct_branch(Path::new(&repo), base.as_deref())? {
+            None => DirectBranchView::default(),
+            Some(branch) => DirectBranchView {
+                name: Some(branch.name),
+                here: branch.place == duolo_git::BranchPlace::Here,
+                folder: match branch.place {
+                    duolo_git::BranchPlace::Elsewhere(at) => Some(at.display().to_string()),
+                    _ => None,
+                },
+            },
+        })
     }
 
     /// [`branches`] after fetching the remotes' branches, which takes seconds and the network; when that fails, the
@@ -650,6 +667,8 @@ host_commands! {
             || ops::start_agent(&host.engine, key(task, agent)),
             [&still_read, &crate::agent_path::refresh_path],
         )
+        // For the log: the window shows it, but it isn't there any more when someone looks into it later.
+        .inspect_err(|err| eprintln!("task {task} agent {agent}: cannot start: {err:#}"))
     }
 
     /// Runs the writing agent another way, `terminal` or `chat`, continuing the same session.
@@ -791,6 +810,7 @@ host_commands! {
         dir: Option<String>,
         repos: Option<Vec<String>>,
         bases: Option<std::collections::BTreeMap<String, String>>,
+        on_base: Option<bool>,
     ) -> u64 {
         check_project_access(&project_root(host, &project)?)?;
         launches();
@@ -811,6 +831,7 @@ host_commands! {
             dir: dir.map(PathBuf::from),
             repos: repos.unwrap_or_default().into_iter().map(PathBuf::from).collect(),
             bases: bases.unwrap_or_default().into_iter().map(|(repo, base)| (PathBuf::from(repo), base)).collect(),
+            on_base: on_base.unwrap_or_default(),
         };
         Ok(ops::create_task(&host.engine, &ProjectId(project), &prompt, &opts)?.0)
     }
@@ -1118,7 +1139,14 @@ host_commands! {
     /// Each of the task's repositories with its branch's pull request and how its checks went. Called
     /// when the user looks, not polled.
     fn task_pull_requests(host, task: u64) -> Vec<view::RepoPrView> {
-        Ok(duolo_engine::changes::task_pull_requests(&host.engine, TaskId(task))?
+        let repos = duolo_engine::changes::task_pull_requests(&host.engine, TaskId(task))?;
+        for (repo, pr) in repos.iter().filter_map(|r| Some((r, r.pr.as_ref()?))) {
+            if pr.state == duolo_git::ReviewState::Merged {
+                let review = duolo_engine::hosted::Target::of(&repo.name, pr);
+                duolo_engine::changes::merged(&host.engine, TaskId(task), &review);
+            }
+        }
+        Ok(repos
             .into_iter()
             .map(|r| view::RepoPrView {
                 name: r.name,
@@ -1151,7 +1179,11 @@ host_commands! {
     }
 
     fn hosted_review(host, task: u64, target: duolo_engine::hosted::Target, action: duolo_engine::hosted::Action) -> view::HostedResult {
-        duolo_engine::hosted::run(&host.engine, TaskId(task), &target, action).map(view::HostedResult::from)
+        let outcome = duolo_engine::hosted::run(&host.engine, TaskId(task), &target, action)?;
+        if outcome.merged == Some(true) {
+            duolo_engine::changes::merged(&host.engine, TaskId(task), &target);
+        }
+        Ok(view::HostedResult::from(outcome))
     }
 
     /// Which remote branches a pull request can go to, and the default.
@@ -1198,6 +1230,17 @@ impl From<duolo_git::BaseBranch> for BranchView {
     fn from(branch: duolo_git::BaseBranch) -> Self {
         Self { name: branch.name, remote: branch.remote }
     }
+}
+
+/// What working right on a branch picked for a new task means, see `duolo_git::direct_branch`.
+#[derive(Debug, Default, Serialize)]
+pub struct DirectBranchView {
+    /// The local branch; none when what was picked can't be worked on directly.
+    name: Option<String>,
+    /// Checked out in the repository's own folder: the task runs there.
+    here: bool,
+    /// The other folder that has it checked out: a task can't work on it meanwhile.
+    folder: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

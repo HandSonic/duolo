@@ -741,6 +741,7 @@ impl Engine {
     /// waited for is kept: the button, and going on by itself. Its account not known to have run out, the user switched
     /// with enough usage left.
     pub(crate) fn restart_now(&mut self, key: AgentKey) -> Result<()> {
+        self.ready_folder(key)?;
         let to = self.account_to_use(key).ok_or(UserError::AgentNotRunning)?;
         let phase = self.accounts.limits.phases.get(&key);
         let ran_out = phase.is_some_and(Phase::ran_out);

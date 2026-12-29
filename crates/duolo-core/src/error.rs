@@ -63,6 +63,9 @@ pub enum UserError {
     BotTask,
     #[error("the agent is not running")]
     AgentNotRunning,
+    /// It may run on where an earlier Duolo left it, and that doesn't answer (yet).
+    #[error("an agent left running earlier does not answer")]
+    AgentOutOfReach,
     #[error("an image sent with the message could not be received")]
     ImageUnavailable,
     #[error("the chat cannot go back to before this message")]
@@ -111,6 +114,8 @@ pub enum UserError {
     SessionUnavailable,
     #[error("cannot write {path}, which the agent needs to run safely: {detail}")]
     AgentFilesFailed { path: String, detail: String },
+    #[error("could not verify that all MCP servers are disabled")]
+    McpVerificationFailed { servers: String },
     #[error("the account is gone")]
     AccountNotFound,
     #[error("cannot move the account's folder {path}, so the account stays, maybe signed out: {detail}")]
@@ -205,6 +210,9 @@ pub enum UserError {
     InvalidCloneUrl { url: String },
     #[error("{path} is not a folder")]
     NotAFolder { path: String },
+    /// What was to run in this folder can't: it was moved or deleted, or its drive isn't connected.
+    #[error("the folder {path} is gone")]
+    FolderGone { path: String },
     /// The folder new tasks and projects go to (see [`crate::storage`]) can't be made or written to.
     #[error("cannot create files in {path}, where new tasks and projects are stored")]
     StorageUnavailable { path: String },
@@ -218,6 +226,8 @@ pub enum UserError {
     InvalidFileName { name: String },
     #[error("cannot save {path}: {detail}")]
     CannotSaveFile { path: String, detail: String },
+    #[error("cannot serve browsers on {address}: {detail}")]
+    CannotListen { address: String, detail: String },
     #[error("cannot move {path} to the trash")]
     CannotTrashFile { path: String },
     #[error("access denied to project folder {path}")]
@@ -233,6 +243,12 @@ pub enum UserError {
     InvalidBranch { name: String },
     #[error("branch \"{name}\" already exists")]
     BranchExists { name: String },
+    /// The task works right on a branch with no other to go into, see `Task::base_is_commit`.
+    #[error("the task works right on \"{name}\": there is no branch to merge it into")]
+    NoMergeTarget { name: String },
+    /// A task can't work right on a branch another folder has checked out: git allows one at a time.
+    #[error("branch \"{name}\" is already checked out in {path}")]
+    BranchInUse { name: String, path: String },
     #[error("\"{name}\" can't be this task's base branch")]
     BaseNotUsable { name: String },
     /// The task's branch can't be made next to the local branch that tracks its remote base (`topic/fix` next to
@@ -487,6 +503,7 @@ impl UserError {
             Self::PlanItemIncomplete { .. } => "planItemIncomplete",
             Self::BotTask => "botTask",
             Self::AgentNotRunning => "agentNotRunning",
+            Self::AgentOutOfReach => "agentOutOfReach",
             Self::ImageUnavailable => "imageUnavailable",
             Self::CannotRewind => "cannotRewind",
             Self::RewindFailed { .. } => "rewindFailed",
@@ -511,6 +528,8 @@ impl UserError {
             Self::SessionUnavailable => "sessionUnavailable",
             Self::SessionUnknown => "sessionUnknown",
             Self::AgentFilesFailed { .. } => "agentFilesFailed",
+            Self::McpVerificationFailed { servers } if servers.is_empty() => "mcpVerificationFailed",
+            Self::McpVerificationFailed { .. } => "mcpServerVerificationFailed",
             Self::AccountNotFound => "accountNotFound",
             Self::AccountNotMoved { .. } => "accountNotMoved",
             Self::ChooseAccount { .. } => "chooseAccount",
@@ -560,15 +579,19 @@ impl UserError {
             Self::FileExists { .. } => "fileExists",
             Self::InvalidFileName { .. } => "invalidFileName",
             Self::CannotSaveFile { .. } => "cannotSaveFile",
+            Self::CannotListen { .. } => "cannotListen",
             Self::CannotTrashFile { .. } => "cannotTrashFile",
             Self::ProjectAccessDenied { .. } => "projectAccessDenied",
             Self::ProjectTooBroad { .. } => "projectTooBroad",
             Self::NotAFolder { .. } => "notAFolder",
+            Self::FolderGone { .. } => "folderGone",
             Self::StorageUnavailable { .. } => "storageUnavailable",
             Self::NoRepository => "noRepository",
             Self::NeedsGit => "needsGit",
             Self::InvalidBranch { .. } => "invalidBranch",
             Self::BranchExists { .. } => "branchExists",
+            Self::NoMergeTarget { .. } => "noMergeTarget",
+            Self::BranchInUse { .. } => "branchInUse",
             Self::BaseNotUsable { .. } => "baseNotUsable",
             Self::BranchBesideBase { .. } => "branchBesideBase",
             Self::NestedRepo { .. } => "nestedRepo",
@@ -717,6 +740,9 @@ impl UserError {
                 params.insert("path", path.clone());
                 params.insert("detail", detail.clone());
             }
+            Self::McpVerificationFailed { servers } if !servers.is_empty() => {
+                params.insert("servers", servers.clone());
+            }
             Self::ActionInvalid { kind, detail } => {
                 params.insert("kind", kind.clone());
                 params.insert("detail", detail.clone());
@@ -780,6 +806,10 @@ impl UserError {
                 params.insert("path", path.clone());
                 params.insert("detail", detail.clone());
             }
+            Self::CannotListen { address, detail } => {
+                params.insert("address", address.clone());
+                params.insert("detail", detail.clone());
+            }
             Self::InvalidSchedule { expr } => {
                 params.insert("expr", expr.clone());
             }
@@ -787,6 +817,7 @@ impl UserError {
                 params.insert("url", url.clone());
             }
             Self::NotAFolder { path }
+            | Self::FolderGone { path }
             | Self::StorageUnavailable { path }
             | Self::CannotOpenFile { path }
             | Self::FileChanged { path }
@@ -800,10 +831,15 @@ impl UserError {
                 params.insert("name", name.clone());
                 params.insert("base", base.clone());
             }
+            Self::BranchInUse { name, path } => {
+                params.insert("name", name.clone());
+                params.insert("path", path.clone());
+            }
             Self::InvalidFileName { name }
             | Self::InvalidBranch { name }
             | Self::BranchExists { name }
-            | Self::BaseNotUsable { name } => {
+            | Self::BaseNotUsable { name }
+            | Self::NoMergeTarget { name } => {
                 params.insert("name", name.clone());
             }
             Self::NothingToMerge { base }
@@ -989,6 +1025,7 @@ mod tests {
             UserError::PlanItemIncomplete { item: 1 },
             UserError::BotTask,
             UserError::AgentNotRunning,
+            UserError::AgentOutOfReach,
             UserError::ImageUnavailable,
             UserError::CannotRewind,
             UserError::RewindFailed { reason: "x".into() },
@@ -1013,6 +1050,8 @@ mod tests {
             UserError::HistoryUnavailable,
             UserError::SessionUnavailable,
             UserError::AgentFilesFailed { path: "p".into(), detail: "d".into() },
+            UserError::McpVerificationFailed { servers: String::new() },
+            UserError::McpVerificationFailed { servers: "example".into() },
             UserError::AccountNotFound,
             UserError::AccountNotMoved { path: "/x".into(), detail: "busy".into() },
             UserError::ChooseAccount { agent: "a".into() },
@@ -1052,12 +1091,14 @@ mod tests {
             UserError::PathExists { path: "/x".into() },
             UserError::InvalidCloneUrl { url: "u".into() },
             UserError::NotAFolder { path: "/x".into() },
+            UserError::FolderGone { path: "/x".into() },
             UserError::StorageUnavailable { path: "/x".into() },
             UserError::CannotOpenFile { path: "/x".into() },
             UserError::FileChanged { path: "/x".into() },
             UserError::FileExists { path: "/x".into() },
             UserError::InvalidFileName { name: "n".into() },
             UserError::CannotSaveFile { path: "/x".into(), detail: "d".into() },
+            UserError::CannotListen { address: "127.0.0.1:1".into(), detail: "d".into() },
             UserError::CannotTrashFile { path: "/x".into() },
             UserError::ProjectAccessDenied { path: "/x".into() },
             UserError::ProjectTooBroad { path: "/x".into() },
@@ -1065,6 +1106,8 @@ mod tests {
             UserError::NeedsGit,
             UserError::InvalidBranch { name: "n".into() },
             UserError::BranchExists { name: "n".into() },
+            UserError::NoMergeTarget { name: "n".into() },
+            UserError::BranchInUse { name: "n".into(), path: "p".into() },
             UserError::BaseNotUsable { name: "n".into() },
             UserError::BranchBesideBase { name: "n".into(), base: "b".into() },
             UserError::NestedRepo { path: "/x".into() },

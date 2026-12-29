@@ -27,6 +27,8 @@ pub struct HostState {
     pub hosts: OnceLock<Arc<crate::hosts::Hosts>>,
     /// What this one keeps of its remote hosts for reminders, phones and plugins.
     pub remote: crate::remote::Remote,
+    /// The built-in plugins, whose themes browsers get (`duolo serve --web`); set by the program that has them.
+    pub builtins: OnceLock<&'static duolo_plugin_host::Builtins>,
     changes: Arc<duolo_core::wake::Signal>,
     paths: duolo_core::Paths,
 }
@@ -58,6 +60,7 @@ impl HostState {
             tokens,
             hosts: OnceLock::new(),
             remote,
+            builtins: OnceLock::new(),
         }
     }
 

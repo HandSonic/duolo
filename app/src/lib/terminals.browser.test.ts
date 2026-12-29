@@ -79,7 +79,7 @@ it("shows files in the side panel, other apps for the rest, and a menu on right 
   const task = { worktree: "/work" };
   const open = vi.spyOn(api, "openDocument").mockResolvedValue(undefined);
   const shown = { path: "src/a.rs", text: { content: "", firstLine: 1, shownLines: 1, totalLines: 1, truncated: false },
-    preview: null, token: null, file: null, version: "1" };
+    preview: null, token: null, file: null, page: null, version: "1" };
   const read = vi.spyOn(api, "viewDocument").mockImplementation((path) =>
     Promise.resolve(path.endsWith(".pdf") ? { ...shown, path, text: null } : shown));
   const view = vi.fn();

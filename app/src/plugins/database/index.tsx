@@ -1,12 +1,7 @@
 import { DatabaseTask } from "./DatabaseTask";
-import type { PluginWindowProps } from "../../ui";
-import { DatabaseDialog } from "./DatabaseDialog";
+import { Workspace } from "./Workspace";
 
-/** The windows this plugin draws, by the names its manifest gives them (`plugins/views.tsx`). */
-export const views = {
-  // For a project, from its menu or one of its tasks; for every connection, from the top of the sidebar.
-  database: ({ ctx, project, projects, task, onDone }: PluginWindowProps) => (
-    <DatabaseDialog ctx={ctx} project={project ?? null} projects={projects} initialTask={task ?? null} onDone={onDone} />
-  ),
-};
+/** What this plugin draws, by the name its manifest gives it (`plugins/views.tsx`): a page for every connection, a
+ *  project's or beside a task, and what a task can refer to. */
+export const pages = { database: Workspace };
 export const taskViews = { database: DatabaseTask };
