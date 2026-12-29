@@ -274,6 +274,10 @@ export function FilesPanel({
 
   /** A file just made here: its editor takes the keyboard. */
   const fresh = useRef<string | null>(null);
+  useEffect(() => {
+    // Returning to it later should respect the user's chosen preview mode.
+    if (selected !== fresh.current) fresh.current = null;
+  }, [selected]);
   const doc = useDocument({
     place: task,
     path: selected,
