@@ -39,7 +39,7 @@ pub struct UsageReport {
     pub plan: Option<String>,
     /// Account email or login discovered from the response when not already known from credentials.
     pub email: Option<String>,
-    /// Available usage-limit reset credits (Codex).
+    /// Available usage-limit reset credits. None when it isn't known, not when there are none.
     pub reset_credits: Option<u32>,
 }
 

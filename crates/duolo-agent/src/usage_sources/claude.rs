@@ -114,18 +114,20 @@ impl UsageStepper for ClaudeSteps {
     }
 }
 
-/// How many usage-limit resets the account holds, without paused and expired ones. None when it has none, or the
-/// provider doesn't say.
+/// How many usage-limit resets the account holds, without paused and expired ones. None when the provider doesn't say:
+/// not the same as none left.
 fn claude_resets(body: &Value, now: u64) -> Option<u32> {
-    let held = body.get("cedar_ember").filter(|held| held.get("eligible").and_then(Value::as_bool) == Some(true))?;
+    let held = body.get("cedar_ember")?;
+    if held.get("eligible").and_then(Value::as_bool) != Some(true) {
+        return Some(0);
+    }
     let left = |grant: &Value| -> Option<u32> {
         let paused = grant.get("paused").and_then(Value::as_bool) == Some(true);
         let ends = grant.get("ends_at").and_then(Value::as_str).and_then(parse_time);
         let left = u32::try_from(grant.get("resets_left")?.as_u64()?).ok()?;
         (!paused && ends.is_none_or(|at| at > now)).then_some(left)
     };
-    let all = held.get("grants")?.as_array()?.iter().filter_map(left).fold(0, u32::saturating_add);
-    (all > 0).then_some(all)
+    Some(held.get("grants")?.as_array()?.iter().filter_map(left).fold(0, u32::saturating_add))
 }
 
 /// Claude's profile: who is signed in (`oauthAccount`), next to the default folder rather than in it.
@@ -319,9 +321,11 @@ mod tests {
             json!({"cedar_ember": {"eligible": false, "ineligible_reason": "surface", "grants": [{"resets_left": 1}]}}),
             json!({"cedar_ember": {"eligible": true, "grants": [{"resets_left": 0}]}}),
             json!({"cedar_ember": null}),
-            json!({"five_hour": {"utilization": 1.0}}),
         ] {
-            assert_eq!(claude_resets(&none, NOW), None, "{none}");
+            assert_eq!(claude_resets(&none, NOW), Some(0), "{none}");
+        }
+        for unsaid in [json!({"five_hour": {"utilization": 1.0}}), json!({"cedar_ember": {"eligible": true}})] {
+            assert_eq!(claude_resets(&unsaid, NOW), None, "{unsaid}");
         }
     }
 

@@ -81,9 +81,9 @@ fn used_up(usage: &AccountUsage) -> bool {
     usage.windows.iter().any(|w| w.percent >= 100.0)
 }
 
-/// Whether a reset was used between two readings: with none left, the provider's count is gone rather than 0.
+/// Whether a reset was used between two readings. A count that couldn't be read says nothing.
 fn spent(before: Option<u32>, after: Option<u32>) -> bool {
-    before.is_some_and(|before| after.unwrap_or(0) < before)
+    before.zip(after).is_some_and(|(before, after)| after < before)
 }
 
 /// An agent's accounts and whether each is signed in (settings → AI accounts).
@@ -436,8 +436,8 @@ mod tests {
 
     #[test]
     fn using_the_last_reset_counts() {
-        assert!(spent(Some(2), Some(1)) && spent(Some(1), None) && spent(Some(1), Some(0)));
-        assert!(!spent(Some(1), Some(1)) && !spent(None, Some(1)) && !spent(None, None));
+        assert!(spent(Some(2), Some(1)) && spent(Some(1), Some(0)));
+        assert!(!spent(Some(1), Some(1)) && !spent(None, Some(1)) && !spent(Some(1), None), "not known is not used");
     }
 
     /// What was known as the agent opened is compared with, once, not what a reading in the background found since.

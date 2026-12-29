@@ -386,7 +386,7 @@ function UsagePanel({
         </div>
       )}
 
-      {(usage.extra || usage.resetCredits != null || usage.renewsAt != null) && (
+      {(usage.extra || !!usage.resetCredits || usage.renewsAt != null) && (
         <div className="usage-section usage-facts">
           {usage.extra && (
             <div className="usage-fact">
@@ -415,7 +415,7 @@ function UsagePanel({
               }}
             />
           )}
-          {usage.resetCredits != null && usage.resetCredits > 0 && (
+          {!!usage.resetCredits && (
             <div className="usage-fact meta">{t("usage.resetCredits", { n: usage.resetCredits })}</div>
           )}
           {usage.renewsAt != null && <div className="usage-fact meta">{t("usage.renews", { date: day(usage.renewsAt, locale) })}</div>}
