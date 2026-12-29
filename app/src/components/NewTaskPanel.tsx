@@ -1114,38 +1114,31 @@ interface BranchNameState {
  * or for a task from an issue (`fixed`).
  */
 function useBranchName(prompt: string, fixed: boolean, visible: boolean): BranchNameState {
-  const suggestedFor = useRef<string | null>(null);
-  const [suggested, setSuggested] = useState<string | null>(null);
+  const [suggested, setSuggested] = useState<{ text: string; name: string } | null>(null);
+  const text = prompt.trim();
   const [edited, setEdited] = useState<string | null>(null);
   const [naming, setNaming] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    const text = prompt.trim();
     setNaming(false);
-    if (text.length < 4 || fixed) {
-      suggestedFor.current = null;
-      setSuggested(null);
-    }
-    if (!visible || edited !== null || fixed || text.length < 4 || suggestedFor.current === text) return;
+    if (text.length < 4 || fixed) setSuggested(null);
+    if (!visible || edited !== null || fixed || text.length < 4 || suggested?.text === text) return;
     const timer = window.setTimeout(() => {
       setNaming(true);
       api
         .suggestBranch(text)
         .then((name) => {
-          if (active && name) {
-            suggestedFor.current = text;
-            setSuggested(name);
-          }
+          if (active && name) setSuggested({ text, name });
         })
         .catch(() => {})
         .finally(() => active && setNaming(false));
     }, NAMING_DELAY_MS);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [prompt, edited, fixed, visible]);
+  }, [text, edited, fixed, visible, suggested]);
 
   return {
-    value: edited ?? (fixed ? null : suggested),
+    value: edited ?? (!fixed && suggested?.text === text ? suggested.name : null),
     naming: naming && edited === null,
     edited: edited !== null,
     editing,

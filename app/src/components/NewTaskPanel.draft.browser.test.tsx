@@ -641,6 +641,30 @@ describe("new task panel draft", () => {
     expect(slot.scrollWidth).toBeLessThanOrEqual(slot.clientWidth);
   });
 
+  it("never submits the suggested branch of a previous request", async () => {
+    vi.spyOn(api, "plugins").mockResolvedValue({
+      ...await api.plugins(), natives: [{ point: "naming_providers", native: "branch_names", plugin: "naming" }],
+    });
+    await loadBundledPlugins();
+    vi.spyOn(api, "suggestBranch").mockResolvedValueOnce("fix/login").mockResolvedValue(null);
+    const onCreate = vi.fn(async () => true);
+    const host = await open(onCreate);
+    vi.useFakeTimers();
+    try {
+      type(host, "Fix login");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(host.querySelector(".branch-chip")!.textContent).toBe("fix/login");
+      type(host, "Export orders");
+      expect(host.querySelector(".branch-chip")!.textContent).not.toBe("fix/login");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      enter(host);
+      await act(async () => {});
+      expect(onCreate.mock.calls[0]).toMatchObject(["a", "Export orders", { branch: null }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("works right on the branch picked, or on a new one from it", async () => {
     const onCreate = vi.fn(async () => false);
     const host = await open(onCreate);
