@@ -800,6 +800,7 @@ fn close_checkouts(task: &Task, project: Option<&Path>) -> Result<Closed> {
     for (((checkout, repo), (saved, late)), path) in live.iter().zip(saved.into_iter().zip(late)).zip(&moved) {
         if let Err(err) = duolo_git::remove_worktree(repo, checkout.worktree, true) {
             eprintln!("closing task {}: {err:#}", task.id);
+            duolo_core::errors::failed("worktree.remove", &err);
             if move_back(path, checkout.worktree).is_ok() {
                 closed.left_at.get_or_insert_with(|| checkout.worktree.to_path_buf());
                 kept.push(path.clone());
@@ -1065,6 +1066,7 @@ impl Engine {
                 // Only tidying up: a plugins.json that can't be written must not keep Duolo from starting.
                 if let Err(err) = crate::automation::forget_old_plugin(&paths) {
                     eprintln!("cannot tidy up plugins.json: {err:#}");
+                    duolo_core::errors::failed("plugins.tidy", &err);
                 }
             }
             (state, store.stamp())
@@ -2752,7 +2754,10 @@ impl Engine {
             let Some(job) = self.reviews.remove(&id) else { continue };
             match self.start_review_as(id, job.reason.clone(), job.focus.clone(), job.self_review, Some((kind, next))) {
                 Ok(()) => results.retain(|(task, _)| *task != id),
-                Err(err) => eprintln!("cannot run review {id} again on the next account: {err:#}"),
+                Err(err) => {
+                    eprintln!("cannot run review {id} again on the next account: {err:#}");
+                    duolo_core::errors::failed("review.start", &err);
+                }
             }
         }
         if results.is_empty() {
@@ -3484,6 +3489,7 @@ impl Engine {
             Ok(false) => None,
             Err(err) => {
                 eprintln!("cannot install the hooks of {}: {err:#}", plugin.id());
+                duolo_core::errors::failed("agent.hooks", &err);
                 None
             }
         }

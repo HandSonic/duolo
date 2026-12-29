@@ -464,6 +464,7 @@ impl Engine {
             Ok(()) => true,
             Err(err) => {
                 eprintln!("cannot save the switched account: {err:#}");
+                duolo_core::errors::failed("accounts.save", &err);
                 false
             }
         };
@@ -501,7 +502,10 @@ impl Engine {
                     }
                     return;
                 }
-                Err(err) => eprintln!("fresh session after switching accounts: {err:#}"),
+                Err(err) => {
+                    eprintln!("fresh session after switching accounts: {err:#}");
+                    duolo_core::errors::failed("agent.fresh_session", &err);
+                }
             }
         }
         self.preserve_unsent(key);

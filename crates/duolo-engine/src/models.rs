@@ -140,6 +140,7 @@ impl Inner {
         change(&mut lists);
         if let Err(err) = duolo_core::store::save_json(&self.file, &lists) {
             eprintln!("cannot save the model lists: {err:#}");
+            duolo_core::errors::failed("models.save", &err);
         }
         self.lists = Some(lists);
     }

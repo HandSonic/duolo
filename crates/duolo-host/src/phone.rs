@@ -1217,7 +1217,10 @@ impl duolo_link::Host for AppHost {
         let path = self.state.paths().settings_file();
         match duolo_core::Settings::update(&path, |s| s.login_offer_pending = !s.login_asked.unwrap_or(false)) {
             Ok(()) => (self.paired)(),
-            Err(err) => eprintln!("cannot save first pairing for login offer: {err:#}"),
+            Err(err) => {
+                eprintln!("cannot save first pairing for login offer: {err:#}");
+                duolo_core::errors::failed("settings.save", &err);
+            }
         }
     }
 
@@ -1434,6 +1437,7 @@ impl AppHost {
         Some(match hosts.call_within(&host, method, args, crate::remote::ASK_TIMEOUT) {
             Ok(value) => serde_json::from_value(value).map_err(|err| {
                 eprintln!("phone: {host} {method}: {err}");
+                duolo_core::errors::failed("phone.answer", &err.into());
                 "internal".to_string()
             }),
             Err(err) => Err(err.code().to_string()),
@@ -1450,6 +1454,7 @@ fn error_code(err: anyhow::Error) -> String {
 fn reshape<T: serde::de::DeserializeOwned>(view: impl serde::Serialize) -> Result<T, String> {
     serde_json::to_value(view).and_then(serde_json::from_value).map_err(|err| {
         eprintln!("phone: {err}");
+        duolo_core::errors::failed("phone.reshape", &err.into());
         "internal".to_string()
     })
 }

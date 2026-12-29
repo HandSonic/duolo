@@ -44,6 +44,7 @@ pub fn write_live(writer: &mut LiveWriter, paths: &Paths, snapshot: &Snapshot) {
     });
     if let Err(err) = writer.write(paths, tasks) {
         eprintln!("live: {err:#}");
+        duolo_core::errors::failed("live.write", &err);
     }
 }
 

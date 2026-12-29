@@ -155,6 +155,7 @@ carry over, so you get this handoff instead."
         // 已经换上了：启动不了时任务里显示重新启动，不再退回去接原会话。
         if let Err(err) = self.start_agent(next) {
             eprintln!("cannot start the fresh session: {err:#}");
+            duolo_core::errors::failed("agent.fresh_session", &err);
         }
         Ok(next)
     }

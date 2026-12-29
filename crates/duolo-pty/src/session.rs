@@ -436,6 +436,7 @@ impl Session {
                 }
                 Err(err) => {
                     eprintln!("the holder didn't start {program}: {err:#}");
+                    duolo_core::errors::failed("agent.hold", &err);
                     // At hand for `Session::start_here`, which is called under a lock.
                     duolo_core::process::find_before_start(&program);
                     link.give_up();

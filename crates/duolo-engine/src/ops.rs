@@ -60,6 +60,7 @@ fn decide_finding(
             // Not handed back: the finding is as the user saw it, to try again.
             if let Err(undo) = engine.put_finding(task, before) {
                 eprintln!("cannot undo the decision on finding {item} of task {task}: {undo:#}");
+                duolo_core::errors::failed("review.undo", &undo);
             }
             return Err(err);
         }
@@ -326,6 +327,7 @@ pub(crate) fn take_back(repo: &std::path::Path, worktree: &std::path::Path, bran
     });
     if let Err(err) = removed {
         eprintln!("kept {} (branch {branch}) of a task that wasn't added: {err:#}", worktree.display());
+        duolo_core::errors::failed("worktree.remove", &err);
     }
 }
 
@@ -927,7 +929,16 @@ pub fn clone_name(url: &str, name: Option<&str>) -> Result<String> {
     }
 }
 
+/// The command's name on the wire (`create_task`), for the records of errors.
+fn type_of(command: &Command) -> String {
+    // `{"type":"create_task",…`: writing stops where the space ends, however long the prompt after it is.
+    let mut head = [0; 64];
+    let _ = serde_json::to_writer(&mut head[..], command);
+    String::from_utf8_lossy(&head).split('"').nth(3).unwrap_or("unknown").to_string()
+}
+
 pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Command) -> CommandResult {
+    let name = format!("execute.{}", type_of(&command));
     // A pull request's address, for the result.
     let mut url = None;
     let result = match command {
@@ -1157,6 +1168,11 @@ pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Comma
         Ok(task) => CommandResult { ok: true, task, error: None, url, ..Default::default() },
         Err(err) => {
             let user = err.chain().find_map(|e| e.downcast_ref::<UserError>());
+            if user.is_none() {
+                // The answer says only `internal`: what it was is known here alone.
+                eprintln!("{name}: {err:#}");
+            }
+            duolo_core::errors::failed(&name, &err);
             let code = user.map_or("internal", UserError::code);
             let params =
                 user.map(|e| e.params().into_iter().map(|(k, v)| (k.to_string(), v)).collect()).unwrap_or_default();
@@ -1316,6 +1332,16 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         git(dir, &["init", "-q", "-b", "main"]);
         git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+    }
+
+    #[test]
+    fn a_command_is_named_as_on_the_wire_however_long_it_is() {
+        let long = format!("\"quoted\" {}", "x".repeat(10_000));
+        let send = serde_json::json!({ "type": "send_message", "task": 1, "text": long });
+        assert_eq!(type_of(&serde_json::from_value(send).unwrap()), "send_message");
+        assert_eq!(type_of(&Command::OpenBot), "open_bot");
+        let longest = serde_json::json!({ "type": "set_auto_switch_account", "on": true });
+        assert_eq!(type_of(&serde_json::from_value(longest).unwrap()), "set_auto_switch_account");
     }
 
     #[test]

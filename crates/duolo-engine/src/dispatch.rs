@@ -299,6 +299,7 @@ impl Engine {
         if running {
             if let Err(err) = self.start_agent(key) {
                 eprintln!("cannot start Duolo Bot's new agent: {err:#}");
+                duolo_core::errors::failed("bot.start", &err);
             }
         }
         Ok(())
@@ -585,6 +586,7 @@ impl Engine {
             for a in answers {
                 if let Err(err) = self.answer(id, a.option, Some(a.prompt)) {
                     eprintln!("dispatch: answer for task {id} not given: {err:#}");
+                    duolo_core::errors::failed("bot.answer", &err);
                 }
             }
         }
@@ -656,6 +658,7 @@ impl Engine {
             self.told_bot(bot, text);
             if let Err(err) = self.send_message(bot, text) {
                 eprintln!("dispatch: cannot tell the bot: {err:#}");
+                duolo_core::errors::failed("bot.tell", &err);
             }
         }
     }
@@ -669,6 +672,7 @@ impl Engine {
         let sent = self.open_bot().and_then(|bot| self.post_message(bot, text, false));
         if let Err(err) = sent {
             eprintln!("dispatch: cannot tell the bot: {err:#}");
+            duolo_core::errors::failed("bot.tell", &err);
         }
     }
 
@@ -738,7 +742,10 @@ impl Engine {
                         }
                         sent.push(id);
                     }
-                    Err(err) => eprintln!("dispatch: cannot deliver to task {id}: {err:#}"),
+                    Err(err) => {
+                        eprintln!("dispatch: cannot deliver to task {id}: {err:#}");
+                        duolo_core::errors::failed("bot.deliver", &err);
+                    }
                 }
             }
         }
@@ -925,10 +932,12 @@ pub fn start_pending(engine: &Mutex<Engine>) {
             Ok(plan) => {
                 if let Err(err) = carry_out(engine, &plan) {
                     eprintln!("dispatch: plan {}: {err:#}", plan.id);
+                    duolo_core::errors::failed("bot.plan", &err);
                 }
             }
             Err(err) => {
                 eprintln!("dispatch: cannot start a plan: {err:#}");
+                duolo_core::errors::failed("bot.plan", &err);
                 return;
             }
         }

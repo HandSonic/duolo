@@ -826,6 +826,7 @@ impl Engine {
             }
             Err(err) => {
                 eprintln!("cannot record event for task {}: {err:#}", task.0);
+                duolo_core::errors::failed("events.write", &err);
                 return None;
             }
         };
@@ -1483,6 +1484,7 @@ impl Engine {
         }
         if let Err(err) = self.mark_findings_delivered(task, round, &items) {
             eprintln!("cannot save sent review findings for task {task}: {err:#}");
+            duolo_core::errors::failed("review.save", &err);
             self.live.unsaved_findings.push((task, round, items));
         }
     }
@@ -1499,6 +1501,7 @@ impl Engine {
             }
             if let Err(err) = self.mark_findings_delivered(task, round, &items) {
                 eprintln!("still cannot save sent review findings for task {task}: {err:#}");
+                duolo_core::errors::failed("review.save", &err);
                 self.live.unsaved_findings.push((task, round, items));
             }
         }
@@ -1899,7 +1902,10 @@ impl Engine {
         };
         match result {
             Ok(()) => self.live.marked = Some(wanted),
-            Err(err) => eprintln!("cannot save which review findings wait to be sent: {err:#}"),
+            Err(err) => {
+                eprintln!("cannot save which review findings wait to be sent: {err:#}");
+                duolo_core::errors::failed("review.save", &err);
+            }
         }
     }
 
