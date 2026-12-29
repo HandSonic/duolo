@@ -56,7 +56,7 @@
   "orca.setup": "새 작업에서 먼저 실행: {command}",
   "orca.setupLeft": "설정 명령은 옮기지 않습니다(Orca가 자동으로 실행하지 않거나 Orca에서만 작동함): {command}",
   "orca.added": "이미 Duolo에 있음",
-  "orca.accounts": "Orca에서 로그인한 계정은 Orca 폴더에서 그대로 사용합니다: {list}. 옮겨 온 대화는 원래 계정을 계속 사용하고, Duolo에 아직 작업이 없는 에이전트는 Orca에서 쓰는 계정으로 시작합니다.",
+  "orca.accounts": "Orca에서 로그인한 계정은 Orca 폴더에서 그대로 사용합니다: {list}. Duolo에 아직 작업이 없는 에이전트는 Orca에서 쓰는 계정으로 시작합니다.",
   "orca.accountCount": "{name} ({count}개)",
   "orca.memory": "에이전트의 메모리, 지침 파일, 스킬은 이미 공유되므로 옮길 필요가 없습니다.",
   "orca.older": "각 작업 공간의 최근 대화만 작업이 됩니다. 나머지는 ‘{menu}’에서 찾을 수 있습니다.",

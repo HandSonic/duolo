@@ -56,7 +56,7 @@
   "orca.setup": "S’exécute d’abord dans les nouvelles tâches : {command}",
   "orca.setupLeft": "Commande de configuration non transférée, car Orca ne l’exécute pas d’elle-même ou elle ne fonctionne que là : {command}",
   "orca.added": "Déjà dans Duolo",
-  "orca.accounts": "Les comptes connectés dans Orca sont utilisés depuis les dossiers d’Orca : {list}. Les conversations transférées gardent le compte avec lequel elles ont eu lieu, et un agent sans tâche dans Duolo commence avec celui qu’utilise Orca.",
+  "orca.accounts": "Les comptes connectés dans Orca sont utilisés depuis les dossiers d’Orca : {list}. Un agent sans tâche dans Duolo commence avec celui qu’utilise Orca.",
   "orca.accountCount": "{name} ({count})",
   "orca.memory": "La mémoire, les instructions et les compétences des agents sont déjà partagées : il n’y a rien à migrer.",
   "orca.older": "Seule la dernière conversation de chaque espace de travail devient une tâche. Retrouvez les autres dans « {menu} ».",

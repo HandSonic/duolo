@@ -56,7 +56,7 @@
   "orca.setup": "Executado primeiro nas novas tarefas: {command}",
   "orca.setupLeft": "Comando de configuração não trazido, porque o Orca não o executa sozinho ou ele só funciona lá: {command}",
   "orca.added": "Já está no Duolo",
-  "orca.accounts": "As contas conectadas no Orca são usadas a partir das pastas do Orca: {list}. As conversas trazidas mantêm a conta com que foram feitas, e um agente sem tarefas no Duolo começa com a que o Orca usa.",
+  "orca.accounts": "As contas conectadas no Orca são usadas a partir das pastas do Orca: {list}. Um agente sem tarefas no Duolo começa com a que o Orca usa.",
   "orca.accountCount": "{name} ({count})",
   "orca.memory": "A memória, as instruções e as habilidades dos agentes já são compartilhadas: não há nada para migrar.",
   "orca.older": "Só a última conversa de cada espaço de trabalho vira uma tarefa. Encontre as outras em “{menu}”.",

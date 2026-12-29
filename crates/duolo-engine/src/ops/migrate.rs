@@ -39,6 +39,9 @@ pub struct OrcaScan {
 pub struct OrcaScanProject {
     /// As Orca has it, which [`orca_import`] takes.
     pub path: PathBuf,
+    /// The folder it is, or would be, a project of: its repository's own checkout, when it isn't a plain folder. As
+    /// `path` when it can't be added.
+    pub root: PathBuf,
     pub name: String,
     /// The Duolo project it already is.
     pub project: Option<ProjectId>,
@@ -67,6 +70,8 @@ pub struct OrcaScanSession {
 pub struct OrcaProjectPick {
     /// [`OrcaScanProject::path`].
     pub path: PathBuf,
+    /// The project's folder the user was shown ([`OrcaScanProject::root`]), where the setup command runs.
+    pub root: PathBuf,
     /// The setup command the user was shown: only that one is taken over, as it runs in every new task.
     pub setup: Option<String>,
 }
@@ -74,7 +79,7 @@ pub struct OrcaProjectPick {
 /// A session chosen to be moved over.
 #[derive(Debug, Clone)]
 pub struct OrcaPick {
-    /// The project it was listed in ([`OrcaScanProject::path`]), whose task it becomes.
+    /// The folder of the project it was listed in ([`OrcaScanProject::root`]), whose task it becomes.
     pub project: PathBuf,
     pub folder: PathBuf,
     pub kind: AgentKind,
@@ -187,6 +192,7 @@ pub fn orca_scan(engine: &Mutex<Engine>) -> Result<OrcaScan> {
         let folder_name = || folder.file_name().map(|n| n.to_string_lossy().into_owned());
         scan.projects.push(OrcaScanProject {
             path: found.path.clone(),
+            root: folder.to_path_buf(),
             name: found.name.clone().or_else(folder_name).unwrap_or_else(|| found.path.display().to_string()),
             project: root.as_ref().ok().and_then(|root| known.at(root)).cloned(),
             problem: root.err().map(|err| match err.downcast::<UserError>() {
@@ -350,20 +356,16 @@ pub fn orca_import(
     let data = orca::read(&data_dir(engine))?.unwrap_or_default();
     let known = user_projects(engine);
     let mut done = OrcaImported::default();
-    // Those listed, by their path in Orca.
-    let mut listed: HashMap<&Path, ProjectId> = HashMap::new();
+    // Those added, by their folder.
+    let mut added: HashMap<&Path, ProjectId> = HashMap::new();
     let mut asked: Vec<&OrcaProjectPick> = projects.iter().collect();
     // A project added goes to the top of the list: from the last to the first, they end up in Orca's order.
     for (found, root) in distinct(&data.projects).into_iter().rev() {
-        let had = root.as_ref().ok().and_then(|root| known.at(root)).cloned();
-        let Some(at) = asked.iter().position(|pick| pick.path == found.path) else {
-            listed.extend(had.map(|id| (found.path.as_path(), id)));
-            continue;
-        };
+        let Some(at) = asked.iter().position(|pick| pick.path == found.path) else { continue };
         let pick = asked.remove(at);
-        match root.and_then(|root| add_project(engine, found, &root, had, pick)) {
+        match root.and_then(|root| add_project(engine, found, &root, known.at(&root).cloned(), pick)) {
             Ok(id) => {
-                listed.insert(&found.path, id.clone());
+                added.insert(&pick.root, id.clone());
                 done.projects.insert(0, id);
             }
             Err(err) => done.failed.push((found.path.clone(), err)),
@@ -375,7 +377,8 @@ pub fn orca_import(
     choose_accounts(engine, &accounts_used(engine, &data));
     // The newest last, so that it is on top.
     for pick in sessions.iter().rev() {
-        let project = listed.get(pick.project.as_path()).ok_or_else(|| UserError::ProjectNotFound.into());
+        let project = added.get(pick.project.as_path()).or_else(|| known.at(&pick.project));
+        let project = project.ok_or_else(|| UserError::ProjectNotFound.into());
         match project.and_then(|id| import_session(engine, Some(id), &pick.folder, &pick.kind, &pick.session)) {
             Ok(task) => done.tasks.push(task),
             Err(err) => done.failed.push((pick.folder.clone(), err)),
@@ -397,6 +400,9 @@ fn add_project(
     known: Option<ProjectId>,
     pick: &OrcaProjectPick,
 ) -> Result<ProjectId> {
+    if root != pick.root {
+        return Err(changed(&found.path));
+    }
     // Only a branch that is there, as in the project settings.
     let there = |base: &&str| duolo_git::branch_exists(root, base) || duolo_git::tracking_name(root, base).is_some();
     let base = found.base.as_deref().filter(there).map(String::from);
@@ -496,12 +502,16 @@ mod tests {
     fn picks(scan: &OrcaScan) -> (Vec<OrcaProjectPick>, Vec<OrcaPick>) {
         let projects = scan.projects.iter().filter(|p| p.problem.is_none());
         let sessions = projects.clone().flat_map(|p| p.sessions.iter().map(move |s| (p, s))).map(|(p, s)| OrcaPick {
-            project: p.path.clone(),
+            project: p.root.clone(),
             folder: s.folder.clone(),
             kind: s.kind.clone(),
             session: s.session.id.clone(),
         });
-        let pick = |p: &OrcaScanProject| OrcaProjectPick { path: p.path.clone(), setup: p.setup.clone() };
+        let pick = |p: &OrcaScanProject| OrcaProjectPick {
+            path: p.path.clone(),
+            root: p.root.clone(),
+            setup: p.setup.clone(),
+        };
         (projects.clone().map(pick).collect(), sessions.collect())
     }
 
@@ -654,7 +664,7 @@ mod tests {
         };
         // A path Orca doesn't have is not added on anyone's word, nor a conversation in a project that wasn't.
         let asked = [desk.at("deleted"), shop.clone(), desk.at("unknown")];
-        let asked = asked.map(|path| OrcaProjectPick { path, setup: None });
+        let asked = asked.map(|path| OrcaProjectPick { root: path.clone(), path, setup: None });
         let sessions = [pick(&desk.at("deleted"), "last"), pick(&shop, "gone"), pick(&shop, "last")];
         let done = orca_import(&desk.engine, &asked, &sessions).unwrap();
         assert_eq!((done.projects.len(), done.tasks.len()), (1, 1));
@@ -684,6 +694,42 @@ mod tests {
         desk.orca(json!([entry("echo seen"), entry("echo unseen")]));
         assert_eq!(orca_import(&desk.engine, &projects, &[]).unwrap().projects.len(), 1);
         assert_eq!(lock(&desk.engine).state().projects[0].setup.as_deref(), Some("echo seen"));
+    }
+
+    /// The same command in another folder may be another script.
+    #[test]
+    fn a_setup_command_is_not_taken_over_into_another_folder() {
+        let desk = Desk::new();
+        let docs = desk.repo("shop").join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        let entry =
+            |kind: &str| json!([{"path": docs, "kind": kind, "hookSettings": {"scripts": {"setup": "./setup.sh"}}}]);
+        desk.session("s-1", &docs, 1000, Some("Tidy up"));
+        desk.orca(entry("folder"));
+        let (projects, sessions) = picks(&desk.scan());
+        assert_eq!((&projects[0].root, sessions.len()), (&docs, 1));
+        desk.orca(entry("git"));
+        assert_eq!(desk.scan().projects[0].root, desk.at("shop"), "shown before it is added");
+        let done = orca_import(&desk.engine, &projects, &sessions).unwrap();
+        assert!(matches!(done.failed[0].1.downcast_ref(), Some(UserError::OrcaChanged { .. })), "{:?}", done.failed);
+        assert_eq!((done.failed.len(), done.tasks.len()), (2, 0));
+        assert!(lock(&desk.engine).state().projects.is_empty());
+    }
+
+    /// Listed by the worktree's folder, a conversation in a repository cloned inside it is resumed there too.
+    #[test]
+    fn a_conversation_in_a_repository_inside_a_worktree_is_moved() {
+        let desk = Desk::new();
+        let shop = desk.repo("shop");
+        desk.tree(&shop, "tax");
+        let inner = desk.repo("orca/workspaces/tax/vendor/lib");
+        desk.session("inner", &inner, 1000, Some("Fix the library"));
+        desk.orca(json!([{"path": shop}]));
+        let (projects, sessions) = picks(&desk.scan());
+        assert_eq!(sessions.len(), 1);
+        let done = orca_import(&desk.engine, &projects, &sessions).unwrap();
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        assert_eq!((done.projects.len(), done.tasks.len()), (1, 1));
     }
 
     #[test]
@@ -760,8 +806,8 @@ mod tests {
         assert_eq!(named.len(), 2, "{named:?}");
     }
 
-    /// Orca's Codex accounts each have conversations of their own: the last one of a checkout may be in any of them, or
-    /// in the default account's.
+    /// Orca's Codex accounts told not to share have conversations of their own: the last one of a checkout may be in any
+    /// of them, or in the default account's. One Orca linked to the default folder, as it does otherwise, shares them.
     #[test]
     fn a_conversation_goes_on_with_the_account_it_is_in() {
         let desk = Desk::new();
@@ -796,8 +842,14 @@ mod tests {
         *lock(&desk.engine) = engine;
         let codex = AgentKind("codex".into());
         let account = |name: &str| desk.at("orca/codex-accounts").join(name).join("home").display().to_string();
+        let linked = desk.at("orca/codex-accounts/c/home");
+        fs::create_dir_all(&linked).unwrap();
+        for name in ["sessions", "archived_sessions"] {
+            fs::create_dir_all(desk.at(".codex").join(name)).unwrap();
+            std::os::unix::fs::symlink(desk.at(".codex").join(name), linked.join(name)).unwrap();
+        }
         let known: Vec<_> = readers(&desk.engine, &codex).unwrap();
-        assert_eq!(known.len(), 3, "the default one and Orca's two");
+        assert_eq!(known.len(), 3, "the default one, for the linked one too, and Orca's two others");
 
         let (found, _) = everywhere(&known, &Vec::new, &|_| true, HISTORY_LIMIT).unwrap();
         let ids: Vec<_> = found.iter().map(|(_, session)| session.id.as_str()).collect();
@@ -827,8 +879,19 @@ mod tests {
         assert!(engine.leaves_for(key, &b) && !engine.leaves_for(key, &default));
         let change = engine.session_change(key, false, &b);
         assert!(change.leave && change.handoff.is_some() && change.account == Some(account("b")));
+        // The linked one goes on with it, and back.
+        let c = engine.account_at(&codex, &account("c")).unwrap();
+        for (from, to) in [(&default, &c), (&c, &default)] {
+            engine.use_account(key, from.clone());
+            assert!(!engine.leaves_for(key, to));
+            let change = engine.session_change(key, false, to);
+            assert!(!change.leave && change.account.is_none() && change.handoff.is_none());
+        }
+        // Run by one that keeps its own, with nothing noted (from before Duolo did): told what was done there.
         engine.use_account(key, b.clone());
         assert!(engine.leaves_for(key, &default) && !engine.leaves_for(key, &b));
+        let change = engine.session_change(key, false, &default);
+        assert!(change.leave && change.handoff.is_some() && change.account == Some(String::new()));
         drop(engine);
         // The earlier ones are where the dialog says: in the history.
         let listed = crate::ops::session_history(&desk.engine, None, &codex, false).unwrap();

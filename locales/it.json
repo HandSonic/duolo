@@ -56,7 +56,7 @@
   "orca.setup": "Eseguito per primo nelle nuove attività: {command}",
   "orca.setupLeft": "Comando di configurazione non trasferito, perché Orca non lo esegue da sola o funziona solo lì: {command}",
   "orca.added": "Già in Duolo",
-  "orca.accounts": "Gli account con accesso effettuato in Orca vengono usati dalle cartelle di Orca: {list}. Le conversazioni trasferite mantengono l’account con cui sono avvenute e un agente senza attività in Duolo inizia con quello usato da Orca.",
+  "orca.accounts": "Gli account con accesso effettuato in Orca vengono usati dalle cartelle di Orca: {list}. Un agente senza attività in Duolo inizia con quello usato da Orca.",
   "orca.accountCount": "{name} ({count})",
   "orca.memory": "Memoria, istruzioni e skill degli agenti sono già condivise: non c’è nulla da trasferire.",
   "orca.older": "Solo l’ultima conversazione di ogni area di lavoro diventa un’attività. Trovi le altre in “{menu}”.",

@@ -564,6 +564,8 @@ export interface OrcaScan {
 
 export interface OrcaProject {
   path: string;
+  /** The folder it is, or would be, a project of. */
+  root: string;
   name: string;
   /** The Duolo project it already is. */
   project: string | null;
@@ -1920,11 +1922,11 @@ export const api = {
   orcaFound: () => invoke<boolean>("orca_found"),
   orcaScan: () => invoke<OrcaScan>("orca_scan"),
   /**
-   * Moves over projects, as they were shown, and sessions with the path of the project each was listed in; what fails is
+   * Moves over projects, as they were shown, and sessions with the folder (`root`) of the project each was listed in; what fails is
    * in the answer, the rest goes on.
    */
   orcaImport: (
-    projects: { path: string; setup: string | null }[],
+    projects: { path: string; root: string; setup: string | null }[],
     sessions: { project: string; folder: string; kind: string; session: string }[],
   ) =>
     invoke<OrcaImported>("orca_import", { projects, sessions }),

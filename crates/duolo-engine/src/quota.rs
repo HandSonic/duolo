@@ -189,8 +189,13 @@ impl WaitCheck {
             return Next::Back(vec![pinned]);
         }
         let switches = |a: &&Account| self.rules.auto_switch && !self.accounts.paused(a);
-        let free: Vec<Account> = list.accounts.iter().filter(switches).cloned().collect();
+        let mut free: Vec<Account> = list.accounts.iter().filter(switches).cloned().collect();
         if !free.is_empty() {
+            // The folder it runs in stands for its login: another one has the same usage, but maybe not its session.
+            let used = &self.wait.used;
+            if free.iter().any(|a| a.id() == *used) {
+                free.retain(|a| a.id() == *used || !self.accounts.same_login(&a.id(), used));
+            }
             return Next::Back(free);
         }
         if let Some(used) = find(&self.wait.used) {
@@ -213,9 +218,11 @@ impl WaitCheck {
         }
     }
 
-    /// Which of `back` ([`Next::Back`]) goes on when nobody can tell whose usage is back: the one new tasks use.
+    /// Which of `back` ([`Next::Back`]) goes on when nobody can tell whose usage is back: the one new tasks use, or else
+    /// the one it ran with.
     pub fn untold(&self, back: &[Account]) -> Option<Account> {
-        back.iter().find(|a| a.id() == self.rules.chosen).or(back.first()).cloned()
+        let find = |id: &str| back.iter().find(|a| a.id() == id);
+        find(&self.rules.chosen).or_else(|| find(&self.wait.used)).or(back.first()).cloned()
     }
 }
 
@@ -648,7 +655,8 @@ impl Engine {
     }
 
     fn check_of(&self, wait: &QuotaWait) -> Option<WaitCheck> {
-        let accounts = self.account_reader(&wait.kind).ok()?;
+        let mut accounts = self.account_reader(&wait.kind).ok()?;
+        accounts.in_use.push(wait.used.clone());
         Some(WaitCheck { wait: wait.clone(), accounts, rules: self.rules_for(wait) })
     }
 

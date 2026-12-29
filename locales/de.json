@@ -56,7 +56,7 @@
   "orca.setup": "Läuft in neuen Aufgaben zuerst: {command}",
   "orca.setupLeft": "Einrichtungsbefehl nicht übernommen, weil Orca ihn nicht von selbst ausführt oder er nur dort funktioniert: {command}",
   "orca.added": "Bereits in Duolo",
-  "orca.accounts": "In Orca angemeldete Konten werden direkt aus Orcas Ordnern verwendet: {list}. Übernommene Unterhaltungen behalten das Konto, mit dem sie geführt wurden, und ein Agent ohne Aufgaben in Duolo beginnt mit dem, das Orca verwendet.",
+  "orca.accounts": "In Orca angemeldete Konten werden direkt aus Orcas Ordnern verwendet: {list}. Ein Agent ohne Aufgaben in Duolo beginnt mit dem, das Orca verwendet.",
   "orca.accountCount": "{name} ({count})",
   "orca.memory": "Gedächtnis, Anweisungen und Skills der Agenten werden bereits gemeinsam genutzt: Hier gibt es nichts umzuziehen.",
   "orca.older": "Nur die letzte Unterhaltung jedes Arbeitsbereichs wird zu einer Aufgabe. Die anderen findest du unter „{menu}“.",

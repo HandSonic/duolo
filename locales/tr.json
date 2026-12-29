@@ -56,7 +56,7 @@
   "orca.setup": "Yeni görevlerde önce çalışır: {command}",
   "orca.setupLeft": "Kurulum komutu taşınmadı, çünkü Orca onu kendiliğinden çalıştırmıyor ya da yalnızca orada çalışıyor: {command}",
   "orca.added": "Zaten Duolo'da",
-  "orca.accounts": "Orca'da oturum açılmış hesaplar Orca'nın klasörlerinden kullanılır: {list}. Taşınan konuşmalar yapıldıkları hesapla devam eder; Duolo'da henüz görevi olmayan bir ajan Orca'nın kullandığı hesapla başlar.",
+  "orca.accounts": "Orca'da oturum açılmış hesaplar Orca'nın klasörlerinden kullanılır: {list}. Duolo'da henüz görevi olmayan bir ajan Orca'nın kullandığı hesapla başlar.",
   "orca.accountCount": "{name} ({count})",
   "orca.memory": "Ajanların belleği, yönergeleri ve becerileri zaten ortak: taşınacak bir şey yok.",
   "orca.older": "Her çalışma alanındaki yalnızca son konuşma göreve dönüşür. Diğerlerini “{menu}” altında bulabilirsin.",

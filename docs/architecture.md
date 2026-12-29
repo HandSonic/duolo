@@ -182,7 +182,8 @@ xterm.js 画面 ◀─ Channel（原始字节）◀─ Session::attach ◀─┤
   裸仓库的 worktree 各算各的；Duolo 自己的 worktree 不算。
 - **账号分两件事**：额度跟着登录走，会话跟着文件夹走。列给用户选的（`AccountReader::read`）一个登录列一次，同一登录的另一个文件夹
   正在用时才列，编号排在最后，别的编号不变；已经知道编号的用 `Engine::account_at` 按文件夹找，不管列没列出来；额度用完时把这个登录的
-  所有文件夹一起标上（`same_login`），恢复时一起取消。别的软件的账号文件夹里会话单独存放，历史列表和迁移把它们都读一遍
+  所有文件夹一起标上（`same_login`），恢复时一起取消，等额度的留在它原来的文件夹里继续。别的软件的账号和默认账号共用不共用会话，
+  看文件夹实际链接到哪里（`Plugin::keeps_apart`；Orca 默认都链接到 `~/.codex`、`~/.claude`，可以关掉），单独存放的，历史列表和迁移都读一遍
   （`ops/history.rs` 的 `readers`），会话在哪个账号里就用哪个继续（`AgentSpec.session_account`、`Task.account`）。
 - 从 Orca 迁移：`duolo-engine/src/orca.rs` 只读它的数据（`profile-state.db`，旧版是 `orca-data.json`；字段缺了、类型不对都当没设置），
   `ops/migrate.rs` 扫描和导入。不复制、不移动文件：对话走 `import_session`，账号走插件的 `[account].import`；重复做只添加新的。

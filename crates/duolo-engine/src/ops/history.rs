@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{ensure, Result};
-use duolo_agent::{Account, AccountSource, Entry, HistoricalSession, Home, Plugin};
+use duolo_agent::{Account, Entry, HistoricalSession, Home, Plugin};
 use duolo_core::{
     paths::{is_within, same_folder},
     AgentKey, AgentKind, EventKind, ProjectId, Speaker, State, Surface, Task, TaskId, UserError,
@@ -42,7 +42,7 @@ pub(super) struct Reader {
 }
 
 /// The agent `kind` with each of its accounts that may have conversations the others don't: the one chosen for new
-/// tasks first, which stands for all that share theirs, then those that keep them apart (another app's always do).
+/// tasks first, which stands for all that share theirs, then those that keep them apart ([`Plugin::keeps_apart`]).
 /// Never empty.
 pub(super) fn readers(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<Vec<Reader>> {
     let (plugin, accounts, chosen, home, remove) = {
@@ -60,8 +60,7 @@ pub(super) fn readers(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<Vec<Re
     // Which conversations the account can open depends on its version.
     plugin.probe_account_version();
     let (account, set) = accounts.selected(chosen);
-    let apart = plugin.sessions_apart();
-    let shares = |a: &Account| !apart && !matches!(a.source, AccountSource::App(_));
+    let shares = |a: &Account| !plugin.keeps_apart(a, &set);
     let (first, mut shared) = (account.id(), shares(&account));
     let others = accounts.folders().into_iter().filter(|a| {
         // Of those that share theirs, one is enough.
@@ -319,7 +318,8 @@ pub fn import_session(
 ) -> Result<TaskId> {
     let mut readers = usable_readers(engine, folder, kind)?;
     let (at, row) = find_session(&readers, folder, id)?;
-    let Reader { plugin, account, .. } = readers.swap_remove(at);
+    let Reader { plugin, account, set, .. } = readers.swap_remove(at);
+    let apart = plugin.keeps_apart(&account, &set);
     // Folders are resolved and git asked before taking the engine: either can take a while.
     let projects = user_projects(engine);
     let chosen = match project {
@@ -360,7 +360,6 @@ pub fn import_session(
     writer.launched = true;
     writer.imported = true;
     writer.session = Some(row.id);
-    let apart = plugin.sessions_apart() || matches!(account.source, AccountSource::App(_));
     writer.session_account = apart.then(|| account.id());
     writer.surface = Surface::Terminal;
     let task_id = task.id;

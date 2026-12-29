@@ -18,7 +18,7 @@ const session = (id: string, extra: Record<string, unknown> = {}) => ({
   id, title: `Chat ${id}`, updated: 1700000000, kind: "writer", folder: `/trees/${id}`, task: null, ...extra,
 });
 const project = (name: string, extra: Record<string, unknown> = {}) => ({
-  path: `/work/${name}`, name, project: null, problem: null, base: null, setup: null, setup_left: null, sessions: [], ...extra,
+  path: `/work/${name}`, root: `/work/${name}`, name, project: null, problem: null, base: null, setup: null, setup_left: null, sessions: [], ...extra,
 });
 const scan = (extra: Record<string, unknown> = {}) => ({ projects: [], remote: 0, accounts: [], switches: false, failed: [], ...extra });
 
@@ -53,7 +53,7 @@ const click = (el: HTMLElement) => act(async () => {
 it("moves what is new, less what the user takes off", async () => {
   const { moved, onClose } = await render(scan({
     projects: [
-      project("shop", { setup: "pnpm install", sessions: [session("tax"), session("export")] }),
+      project("shop", { path: "/work/shop/web", setup: "pnpm install", sessions: [session("tax"), session("export")] }),
       project("docs", { project: "docs", sessions: [session("old", { task: 7 }), session("new")] }),
       project("api", { sessions: [session("api")] }),
       project("home", { problem: { code: "projectTooBroad", params: { path: "/work/home" } } }),
@@ -62,7 +62,9 @@ it("moves what is new, less what the user takes off", async () => {
     accounts: [["Writer", 2]],
     remote: 1,
   }));
-  // The command it brings along is shown before it is taken over.
+  // The folder that becomes the project and the command it brings along are shown before they are taken over.
+  expect(row("shop").textContent).toContain("/work/shop");
+  expect(row("shop").textContent).not.toContain("/work/shop/web");
   expect(row("shop").textContent).toContain("pnpm install");
   // There already: shown, nothing to choose.
   expect([box("docs").checked, box("docs").disabled]).toEqual([true, true]);
@@ -81,7 +83,7 @@ it("moves what is new, less what the user takes off", async () => {
   expect([box("Chat api").checked, box("Chat api").disabled]).toEqual([false, true]);
   await click(button("Move over"));
   expect(moved).toHaveBeenCalledWith({
-    projects: [{ path: "/work/shop", setup: "pnpm install" }],
+    projects: [{ path: "/work/shop/web", root: "/work/shop", setup: "pnpm install" }],
     sessions: [
       { project: "/work/shop", folder: "/trees/tax", kind: "writer", session: "tax" },
       { project: "/work/docs", folder: "/trees/new", kind: "writer", session: "new" },

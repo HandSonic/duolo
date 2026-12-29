@@ -202,6 +202,13 @@ impl<T: Clone + Default + Send + 'static> Walks<T> {
     }
 }
 
+/// The checkouts the worktrees `folder` is in were made from, the innermost first: a repository cloned inside a worktree
+/// doesn't take what is in it out of the worktree, as a listing goes by the worktree's folder. Doesn't run git.
+fn made_from(folder: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let checkouts = folder.ancestors().filter(|dir| dir.join(".git").exists());
+    checkouts.filter_map(duolo_git::main_checkout)
+}
+
 /// A project's folder and the repositories added to it, each as [`both`].
 #[derive(Clone, Default)]
 struct Resolved {
@@ -316,10 +323,11 @@ impl<Id: PartialEq> Projects<Id> {
 
     /// The project `folder` belongs to. Looks at the folder, and at the project's for the repository of a worktree.
     pub fn of(&self, folder: &Path) -> Option<&Id> {
-        self.containing(&both(folder)).or_else(|| {
-            let main = both(&duolo_git::main_checkout(folder)?);
+        let of_worktree = |main: PathBuf| {
+            let main = both(&main);
             self.containing(&main).filter(|id| self.has_repo(id, &main))
-        })
+        };
+        self.containing(&both(folder)).or_else(|| made_from(folder).find_map(of_worktree))
     }
 
     /// Whether `folder` belongs to the project `id`, whichever other projects there are.
@@ -330,7 +338,7 @@ impl<Id: PartialEq> Projects<Id> {
             root || project.has_extra(places, true)
         };
         within(&both(folder))
-            || duolo_git::main_checkout(folder).is_some_and(|main| {
+            || made_from(folder).any(|main| {
                 let main = both(&main);
                 within(&main) && self.has_repo(id, &main)
             })
@@ -403,6 +411,17 @@ mod tests {
         assert_eq!(projects.at(&at("work/api")), Some(&"api"));
         assert_eq!(projects.at(&at("work/shop")), None);
         assert_eq!(project_root(&at("trees/alone")), at("alone"));
+
+        // A repository inside a worktree: in the worktree's project, unless it is one's own.
+        repo("trees/shop/vendor/lib");
+        let tool = at("trees/shop/vendor/lib/src");
+        fs::create_dir_all(&tool).unwrap();
+        assert_eq!(projects.of(&tool), Some(&"work"));
+        assert!(projects.holds(&"work", &tool) && !projects.holds(&"api", &tool));
+        tree("work/api", "trees/shop/vendor/api");
+        assert_eq!(projects.of(&at("trees/shop/vendor/api")), Some(&"api"), "the innermost worktree counts first");
+        repo("trees/deep/vendor/lib");
+        assert_eq!(projects.of(&at("trees/deep/vendor/lib")), None);
     }
 
     #[test]

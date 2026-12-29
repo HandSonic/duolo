@@ -54,7 +54,7 @@ export function OrcaMigration({ onClose }: { onClose(): void }) {
   const kept = (p: OrcaProject) => !p.problem && (p.project !== null || !left.has(p.path));
   const added = projects.filter((p) => p.project === null && kept(p));
   const resumed = projects.filter(kept).flatMap((p) =>
-    p.sessions.filter((s) => s.task === null && !left.has(sessionKey(s))).map((s) => ({ project: p.path, ...s })));
+    p.sessions.filter((s) => s.task === null && !left.has(sessionKey(s))).map((s) => ({ project: p.root, ...s })));
   const accounts = scan?.accounts ?? [];
   const ready = !!scan && !busy && (added.length + resumed.length > 0 || scan.switches);
 
@@ -66,7 +66,7 @@ export function OrcaMigration({ onClose }: { onClose(): void }) {
     setError(null);
     try {
       const picks = resumed.map((s) => ({ project: s.project, folder: s.folder, kind: s.kind, session: s.id }));
-      setDone(await api.orcaImport(added.map((p) => ({ path: p.path, setup: p.setup })), picks));
+      setDone(await api.orcaImport(added.map((p) => ({ path: p.path, root: p.root, setup: p.setup })), picks));
     } catch (err) {
       setError(err);
     }
@@ -124,13 +124,13 @@ export function OrcaMigration({ onClose }: { onClose(): void }) {
                 {projects.length === 0 && <p>{t("orca.empty")}</p>}
                 {projects.map((p) => (
                   <div key={p.path} className="orca-project">
-                    <label className="orca-row" title={p.path}>
+                    <label className="orca-row" title={p.root}>
                       <input type="checkbox" checked={kept(p)} disabled={busy || p.project !== null || !!p.problem}
                         onChange={() => toggle(p.path)} />
                       <Folder size={14} strokeWidth={1.75} />
                       <span className="grow">
                         <span className="ellipsis">{p.name}</span>
-                        <small className="ellipsis">{tildify(p.path)}</small>
+                        <small className="ellipsis">{tildify(p.root)}</small>
                         {p.problem && <small className="orca-problem">{problem(p)}</small>}
                         {/* It runs in every new task: seen before it is taken over. */}
                         {p.project === null && !p.problem && p.setup && (

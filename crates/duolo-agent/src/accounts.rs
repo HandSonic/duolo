@@ -125,6 +125,17 @@ pub(crate) fn share_path(dir: &Path, home: &Path, name: &str) -> std::io::Result
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Whether the folders `share` declares (conversations and so on) are the same ones in `dir` as in the default folder
+/// `home`, whoever linked them.
+pub(crate) fn is_shared(dir: &Path, home: &Path, share: &[String]) -> bool {
+    let same = |name: &String| match (dir.join(name).canonicalize(), home.join(name).canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let mut folders = share.iter().filter(|name| name.ends_with('/')).peekable();
+    folders.peek().is_some() && folders.all(same)
+}
+
 /// Deletes `name` in an account's `folder`, unless it is reached through a link: that is another folder's.
 pub(crate) fn delete_in(folder: &Path, name: &str) -> std::io::Result<()> {
     let path = folder.join(name);

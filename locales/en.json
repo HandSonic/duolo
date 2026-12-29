@@ -56,7 +56,7 @@
   "orca.setup": "Runs first in new tasks: {command}",
   "orca.setupLeft": "Setup command not moved over, because Orca doesn’t run it on its own or it only works there: {command}",
   "orca.added": "Already in Duolo",
-  "orca.accounts": "Accounts signed in to in Orca are used from Orca’s folders: {list}. Conversations you move over keep the account they were held with, and an agent you have no tasks of in Duolo yet starts with the one Orca uses.",
+  "orca.accounts": "Accounts signed in to in Orca are used from Orca’s folders: {list}. An agent you have no tasks of in Duolo yet starts with the one Orca uses.",
   "orca.accountCount": "{name} ({count})",
   "orca.memory": "Agents’ memory, instructions and skills are shared already: there is nothing to move.",
   "orca.older": "Only the last conversation in each workspace becomes a task. Find the others under “{menu}”.",

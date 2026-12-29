@@ -602,6 +602,18 @@ impl Plugin {
         self.own_sessions() || (cfg!(windows) && self.manifest.account.as_ref().is_some_and(linked))
     }
 
+    /// Whether `account` has conversations the default one can't open, nor it the default one's. Another app's account
+    /// shares them only when that app linked its folders there, as Orca does unless told not to; Duolo changes nothing
+    /// in them. Looks at the folders.
+    pub fn keeps_apart(&self, account: &Account, set: &UserEnv) -> bool {
+        let shared = |dir: &PathBuf| {
+            let spec = self.manifest.account.as_ref();
+            spec.is_some_and(|spec| accounts::is_shared(dir, &self.default_folder(set), &spec.share))
+        };
+        self.sessions_apart()
+            || (matches!(account.source, accounts::AccountSource::App(_)) && !account.dir.as_ref().is_some_and(shared))
+    }
+
     /// The arguments every run as this account has right after the command (`[account].home_args`).
     fn account_args(&self, account: &Account) -> Vec<String> {
         let (Some(spec), Some(dir)) = (&self.manifest.account, &account.dir) else { return Vec::new() };

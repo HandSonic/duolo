@@ -56,7 +56,7 @@
   "orca.setup": "Se ejecuta primero en las tareas nuevas: {command}",
   "orca.setupLeft": "No se trae el comando de configuración, porque Orca no lo ejecuta por su cuenta o solo funciona allí: {command}",
   "orca.added": "Ya está en Duolo",
-  "orca.accounts": "Las cuentas con sesión iniciada en Orca se usan desde las carpetas de Orca: {list}. Las conversaciones que traes conservan la cuenta con la que se mantuvieron, y un agente sin tareas en Duolo empieza con la que usa Orca.",
+  "orca.accounts": "Las cuentas con sesión iniciada en Orca se usan desde las carpetas de Orca: {list}. Un agente sin tareas en Duolo empieza con la que usa Orca.",
   "orca.accountCount": "{name} ({count})",
   "orca.memory": "La memoria, las instrucciones y las habilidades de los agentes ya se comparten: no hay nada que migrar.",
   "orca.older": "Solo la última conversación de cada espacio de trabajo se convierte en tarea. Encontrarás las demás en «{menu}».",

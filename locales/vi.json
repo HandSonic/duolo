@@ -56,7 +56,7 @@
   "orca.setup": "Chạy trước trong tác vụ mới: {command}",
   "orca.setupLeft": "Không chuyển lệnh thiết lập vì Orca không tự chạy lệnh này hoặc lệnh chỉ dùng được trong Orca: {command}",
   "orca.added": "Đã có trong Duolo",
-  "orca.accounts": "Các tài khoản đã đăng nhập trong Orca được dùng ngay từ thư mục của Orca: {list}. Các cuộc trò chuyện chuyển sang vẫn dùng tài khoản ban đầu, còn agent chưa có tác vụ nào trong Duolo bắt đầu với tài khoản mà Orca đang dùng.",
+  "orca.accounts": "Các tài khoản đã đăng nhập trong Orca được dùng ngay từ thư mục của Orca: {list}. Agent chưa có tác vụ nào trong Duolo bắt đầu với tài khoản mà Orca đang dùng.",
   "orca.accountCount": "{name} ({count})",
   "orca.memory": "Bộ nhớ, tệp hướng dẫn và kỹ năng của agent vốn đã dùng chung: không cần chuyển gì.",
   "orca.older": "Chỉ cuộc trò chuyện gần nhất trong mỗi không gian làm việc trở thành tác vụ. Tìm các cuộc khác trong “{menu}”.",

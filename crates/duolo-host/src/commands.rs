@@ -902,6 +902,7 @@ host_commands! {
         };
         let project = |p: ops::OrcaScanProject| view::OrcaProjectView {
             path: p.path.display().to_string(),
+            root: p.root.display().to_string(),
             name: p.name,
             project: p.project.map(|id| id.0),
             problem: p.problem.map(Into::into),
@@ -919,10 +920,14 @@ host_commands! {
         })
     }
 
-    /// Moves `projects` (by their paths in Orca) and `sessions` over; what fails is in the answer.
+    /// Moves `projects`, as `orca_scan` showed them, and `sessions` over; what fails is in the answer.
     fn orca_import(host, projects: Vec<view::OrcaProjectArg>, sessions: Vec<view::OrcaPickArg>) -> view::OrcaImportedView {
         launches();
-        let project = |p: view::OrcaProjectArg| ops::OrcaProjectPick { path: PathBuf::from(p.path), setup: p.setup };
+        let project = |p: view::OrcaProjectArg| ops::OrcaProjectPick {
+            path: PathBuf::from(p.path),
+            root: PathBuf::from(p.root),
+            setup: p.setup,
+        };
         let projects: Vec<ops::OrcaProjectPick> = projects.into_iter().map(project).collect();
         let pick = |s: view::OrcaPickArg| ops::OrcaPick {
             project: PathBuf::from(s.project),
