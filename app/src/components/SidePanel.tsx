@@ -248,7 +248,7 @@ export function SidePanel({
                   aria-selected={isActive}
                   className={`sp-tab ${isActive ? "is-on" : ""}`}
                   onClick={() => onSelectTab(id)}
-                  onKeyDown={(e) => e.key === "Enter" && onSelectTab(id)}
+                  onKeyDown={(e) => e.currentTarget === e.target && e.key === "Enter" && onSelectTab(id)}
                 >
                   <span className="sp-tab-ico">{meta.icon}</span>
                   <span className="sp-tab-label">{meta.label}</span>

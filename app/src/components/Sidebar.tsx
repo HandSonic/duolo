@@ -837,7 +837,7 @@ function TaskRow({
         if (!renaming && !(e.target as Element).closest("button, input")) beginPaneDrag(e, task.id, title);
       }}
       onDoubleClick={() => setRenaming(true)}
-      onKeyDown={(e) => e.key === "Enter" && !renaming && onOpenTask(task.id)}
+      onKeyDown={(e) => e.currentTarget === e.target && e.key === "Enter" && !renaming && onOpenTask(task.id)}
       onContextMenu={(e) => {
         e.preventDefault();
         setMenu({ x: e.clientX, y: e.clientY });
@@ -924,7 +924,7 @@ function TaskRow({
         tabIndex={0}
         title={shell.setup ? t("shell.setupTab") : t("shell.tab", { n: i + 1 })}
         onClick={() => onOpenShellTab(task.id, shell.id)}
-        onKeyDown={(e) => e.key === "Enter" && onOpenShellTab(task.id, shell.id)}
+        onKeyDown={(e) => e.currentTarget === e.target && e.key === "Enter" && onOpenShellTab(task.id, shell.id)}
       >
         <div className="task-line">
           <SquareTerminal {...ICON} className="dim" />

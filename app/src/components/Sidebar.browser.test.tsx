@@ -272,3 +272,46 @@ it("opens this computer's latest task when the server of the last one can't be r
   expect(await start({ state: "failed", error }, [])).toMatchObject({ opened: 2, shown: true });
   expect(await start(connected, [makeTask(8, "Another")])).toMatchObject({ shown: true });
 });
+
+async function pressEnter(element: Element) {
+  await act(async () => {
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+}
+
+it("keeps the current task when Enter targets another row's menu or shell close button", async () => {
+  const other = makeTask(31, "Other task");
+  other.agents.push({ ...other.agents[0], id: 1, role: "shell" });
+  mockApp([other, makeTask(32, "Current task")]);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<App />));
+  await vi.waitFor(() => expect(loadLayout().task).toBe(32));
+
+  const row = document.querySelector('.sidebar [data-part="task-row"]:not(.is-current)')!;
+  await pressEnter(row.querySelector(".row-actions button")!);
+  expect(loadLayout().task).toBe(32);
+  await pressEnter(document.querySelector(".sidebar .shell-row button")!);
+  expect(loadLayout().task).toBe(32);
+  await pressEnter(row);
+  expect(loadLayout().task).toBe(31);
+});
+
+it("only selects a shell on Enter when the tab itself is the target, docked or undocked", async () => {
+  const task = makeTask(33, "Shells");
+  for (const id of [1, 2]) task.agents.push({ ...task.agents[0], id, role: "shell", status: "running" });
+  mockApp([task]);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<App />));
+  await vi.waitFor(() => expect(document.querySelectorAll(".shell-tab")).toHaveLength(2));
+
+  for (const selector of [".shell-tab", ".sp-tab"]) {
+    const background = document.querySelector(selector + '[aria-selected="false"]')!;
+    await pressEnter(background.querySelector("button")!);
+    expect(background.getAttribute("aria-selected")).toBe("false");
+    await pressEnter(background);
+    expect(background.getAttribute("aria-selected")).toBe("true");
+    if (selector === ".shell-tab") {
+      await act(async () => document.querySelector<HTMLButtonElement>(".shell-tabs .grow + button")!.click());
+    }
+  }
+});
