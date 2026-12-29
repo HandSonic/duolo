@@ -93,6 +93,33 @@ it("reads each agent on its own, searches past the first page and resumes in the
   expect(onImported).toHaveBeenCalledWith(23);
 });
 
+it("does not resume a hidden selection when a slower agent pushes it past the page", async () => {
+  let finish!: (result: unknown) => void;
+  mockIPC((cmd, args) => {
+    if (cmd === "history_agents") return [["writer", "Writer"], ["reader", "Reader"]];
+    if (cmd === "session_history") {
+      if ((args as { kind: string }).kind === "reader") return new Promise((resolve) => { finish = resolve; });
+      return { sessions: [row("picked", { task: 7 })], more: false };
+    }
+    if (cmd === "resume_command") return "writer --resume picked";
+  });
+  const onImported = await render();
+  pick(rows()[0]);
+  const sessions = Array.from({ length: 55 }, (_, i) => row("other-" + i, { kind: "reader", updated: 1700000001 + i }));
+  await act(async () => finish({ sessions, more: false }));
+  expect(rows()).toHaveLength(50);
+  expect(rows().some((r) => r.textContent?.includes("picked"))).toBe(false);
+  await act(async () => press("Enter"));
+  expect(onImported).not.toHaveBeenCalled();
+  const resume = document.querySelector<HTMLButtonElement>(".primary")!;
+  expect(resume.disabled).toBe(true);
+  await act(async () => button("More").click());
+  expect(resume.disabled).toBe(true);
+  pick(rows().find((r) => r.textContent?.includes("picked"))!);
+  await act(async () => press("Enter"));
+  expect(onImported).toHaveBeenCalledWith(7);
+});
+
 it("lists every folder, adds a project for a session outside them and opens the task already resuming one", async () => {
   const imported = vi.fn();
   mockIPC((cmd, args) => {
