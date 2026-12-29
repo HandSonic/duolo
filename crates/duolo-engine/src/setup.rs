@@ -287,14 +287,22 @@ mod tests {
         let mut session =
             start_fix(&agents, &AgentKind("helper".into()), "install toy", &help, Size::new(10, 200), sink).unwrap();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while session.poll_exit().is_none() {
-            assert!(std::time::Instant::now() < end, "still running");
+        // The helper can exit before the PTY reader has delivered all of pwd's output.
+        loop {
+            if let Some(exit) = session.poll_exit() {
+                let output = String::from_utf8_lossy(&printed.lock().unwrap()).into_owned();
+                assert!(exit.success, "helper exited with {}: {output}", exit.code);
+                if output.contains("duolo/setup-help") {
+                    break;
+                }
+                assert!(std::time::Instant::now() < end, "runs there: {output}");
+            } else {
+                assert!(std::time::Instant::now() < end, "still running");
+            }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let trusted = std::fs::read_to_string(config.join("toy.json")).unwrap();
         let real = help.canonicalize().unwrap();
         assert!(trusted.contains(&*real.to_string_lossy()), "{trusted}");
-        let printed = String::from_utf8_lossy(&printed.lock().unwrap()).to_string();
-        assert!(printed.contains("duolo/setup-help"), "runs there: {printed}");
     }
 }
