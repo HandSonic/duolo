@@ -45,6 +45,16 @@ it("filters with what was typed as a value, wildcards included", () => {
   expect(where(mysql, [{ column: "name", operator: "contains", value: "C:\\Users" }])).toBe("`name` LIKE '%C:\\\\Users%' ESCAPE '!'");
 });
 
+it("treats an opening bracket in a SQL Server text filter as a literal", () => {
+  const where = (d: typeof pg, value: string, operator: "contains" | "startsWith" = "contains") => {
+    const filters = [{ column: "name", operator, value }];
+    return pageSql(d, { table, columns, filters }, null, 0);
+  };
+  expect(where(mssql, "[xy]")).toContain("[name] LIKE N'%![xy]%' ESCAPE '!'");
+  expect(where(mssql, "![a_b]%", "startsWith")).toContain("[name] LIKE N'!!![a!_b]!%%' ESCAPE '!'");
+  expect(where(pg, "[xy]")).toContain("ILIKE '%[xy]%' ORDER BY");
+});
+
 it("writes one statement for each changed row, by the key as it was read", () => {
   const edits: Edits = {
     changed: { '["7"]': { id: "8", name: null }, '["9"]': { name: "x" } },
