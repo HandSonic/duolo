@@ -318,6 +318,23 @@ it("shows the same text in two panes with one file, whichever is typed in", asyn
   expect(one.state.doc.toString()).toBe("one\nabc");
 });
 
+it("doesn't replace another pane's edit with a pending preview", async () => {
+  localStorage.setItem("duolo.filesPanel.prefs", JSON.stringify({ asBoth: ["markdown"] }));
+  state = keepFile(pickFile(state, "README.md"), "README.md");
+  await act(async () => root.render(<><Panel stamp="1" /><Panel stamp="1" /></>));
+  await until(() => host.querySelectorAll(".cm-editor").length === 2 && host.querySelectorAll(".files-doc h1").length === 2);
+  const [one, two] = [...host.querySelectorAll<HTMLElement>(".cm-editor")].map((el) => EditorView.findFromDOM(el)!);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => one.dispatch({ changes: { from: one.state.doc.line(1).to, insert: " a" } }));
+    await act(async () => two.dispatch({ changes: { from: two.state.doc.line(1).to, insert: " b" } }));
+    await act(async () => void vi.advanceTimersByTime(250));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect([...host.querySelectorAll(".files-doc h1")].map((heading) => heading.textContent)).toEqual(["Hello a b", "Hello a b"]);
+});
+
 it("saves with ⌘S from the preview and the find box too, but not from elsewhere", async () => {
   await render();
   await open("notes.txt");

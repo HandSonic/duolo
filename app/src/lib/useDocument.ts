@@ -152,6 +152,7 @@ export function useDocument(options: DocumentOptions) {
 
   const reload = useCallback(() => setReloads((n) => n + 1), []);
   const changedOutside = useCallback(() => {
+    window.clearTimeout(timers.current.live);
     setOutside((n) => n + 1);
     setLive(null);
   }, []);
