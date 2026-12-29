@@ -611,6 +611,19 @@ describe("new task panel draft", () => {
     expect(host.querySelector(".new-task-head .project-chip")?.textContent).toBe("b");
   });
 
+  it("restores a small project's default repositories after visiting Quick task", async () => {
+    reposA = ["/work/a/api", "/work/a/web"];
+    const onCreate = vi.fn(async () => true);
+    const host = await open(onCreate);
+    expect(host.querySelectorAll(".repo-pill")).toHaveLength(2);
+    await pick(host, "Quick task");
+    act(() => host.querySelector<HTMLButtonElement>(".project-chip")!.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>(".menu-item")].find((m) => m.textContent?.trim() === "a")!.click());
+    enter(host);
+    await act(async () => {});
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/api", repos: ["/work/a/web"] }]);
+  });
+
   it("changes only the first of a folder of many repositories until more are chosen", async () => {
     reposA = ["/work/a/r1", "/work/a/r2", "/work/a/r3", "/work/a/r4", "/work/a/r5"];
     const onCreate = vi.fn(async () => true);
