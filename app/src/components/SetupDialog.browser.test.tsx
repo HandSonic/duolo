@@ -357,10 +357,11 @@ it("adds an account to an agent that signs in from its own interface, and sees b
   ]);
   await loadPlugins();
   const checks = [agent("inside", "Inside", true)];
-  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: "/accounts/2" });
+  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: "/accounts/2", signsIn: "/accounts/2" });
   vi.spyOn(api, "setupStop").mockResolvedValue(undefined);
   const removed = vi.spyOn(api, "removeAccount").mockResolvedValue(undefined);
   const signedIn = vi.spyOn(api, "setupSignedIn").mockResolvedValue(true);
+  const told = vi.spyOn(api, "accountSignedIn").mockResolvedValue(undefined);
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () =>
     root!.render(<SetupDialog agent={agentOptions(checks)[0]} account="new" checkEnv={async () => checks} onClose={() => {}} />),
@@ -369,6 +370,7 @@ it("adds an account to an agent that signs in from its own interface, and sees b
   expect(document.body.textContent).toContain("Type /login in it");
   await vi.waitFor(() => expect(document.querySelector(".setup-result")).not.toBeNull(), { timeout: 5000 });
   expect(signedIn).toHaveBeenCalledWith("inside", "/accounts/2");
+  expect(told.mock.calls, "switching may use it again").toEqual([["inside", "/accounts/2"]]);
   expect(document.querySelector(".setup-result")?.textContent).toContain("Click it in the list");
   expect(removed).not.toHaveBeenCalled();
   await act(async () => root!.unmount());
@@ -511,4 +513,52 @@ it("says so when an agent that signs in from its own interface can't start", asy
   await act(async () => root!.unmount());
   root = null;
   await settle();
+});
+
+// Switching by itself may choose another account while the browser is open.
+it("says which account was signed in when none was given", async () => {
+  mockIPC(() => undefined, { shouldMockEvents: true });
+  const signedOut = { ...agent("toy", "Toy", true), canSignIn: true, signedIn: false };
+  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: null, signsIn: "/accounts/1" });
+  vi.spyOn(api, "setupStop").mockResolvedValue(undefined);
+  const asked = vi.spyOn(api, "setupSignedIn").mockResolvedValue(false);
+  const told = vi.spyOn(api, "accountSignedIn").mockResolvedValue(undefined);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () =>
+    root!.render(<SetupDialog agent={agentOptions([signedOut])[0]} checkEnv={async () => [{ ...signedOut, signedIn: true }]} onClose={() => {}} />),
+  );
+  await settle();
+  asked.mockResolvedValue(true);
+  await act(async () => { await emit("setup-exit", { run: 1, success: true }); });
+  await vi.waitFor(() => expect(told.mock.calls).toEqual([["toy", "/accounts/1"]]));
+  await act(async () => root!.unmount());
+  root = null;
+});
+
+it("follows the account it signs in to when another is chosen meanwhile", async () => {
+  mockIPC(() => undefined, { shouldMockEvents: true });
+  const signedOut = { ...agent("toy", "Toy", true), canSignIn: true, signedIn: false };
+  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: null, signsIn: "/accounts/1" });
+  const stop = vi.spyOn(api, "setupStop").mockResolvedValue(undefined);
+  // The one new tasks use by now is signed in; this one isn't yet.
+  let another = false;
+  const asked = vi.spyOn(api, "setupSignedIn").mockImplementation(async (_, id) => (id === "/accounts/1" ? false : another));
+  const told = vi.spyOn(api, "accountSignedIn").mockResolvedValue(undefined);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () =>
+    root!.render(<SetupDialog agent={agentOptions([signedOut])[0]} checkEnv={async () => [{ ...signedOut, signedIn: true }]} onClose={() => {}} />),
+  );
+  await settle();
+  another = true;
+  asked.mockClear();
+  await vi.waitFor(() => expect(asked).toHaveBeenCalled(), 10_000);
+  await settle();
+  expect(stop).not.toHaveBeenCalled();
+  // Ended without signing in: the other account being signed in doesn't make it look done.
+  await act(async () => { await emit("setup-exit", { run: 1, success: true }); });
+  await settle();
+  expect(asked.mock.calls.every(([, id]) => id === "/accounts/1")).toBe(true);
+  expect(told).not.toHaveBeenCalled();
+  await act(async () => root!.unmount());
+  root = null;
 });

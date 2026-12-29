@@ -50,11 +50,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// 开始的这一次：第几次，登录到新账号时还有新账号的文件夹（登录没成功时界面用它删掉）。
+/// The run just started: its number, and signing in to a new account, that one's folder (the UI removes it when signing
+/// in fails). `signs_in`: the account being signed in to ([`Account::id`]); the one new tasks use may change meanwhile.
 #[derive(Debug, serde::Serialize)]
 pub struct SetupRun {
     run: u64,
     account: Option<String>,
+    #[serde(rename = "signsIn", skip_serializing_if = "Option::is_none")]
+    signs_in: Option<String>,
 }
 
 /// How a run ended, for the UI.
@@ -191,6 +194,7 @@ pub fn setup_start(
         let id = account.as_ref().map(Account::id).unwrap_or_default();
         duolo_host::accounts::limit_reset_opened(&state.host, &kind, &id);
     }
+    let signs_in = account.as_ref().filter(|_| step == SetupStep::Login).map(Account::id);
     let setup = &state.setup;
     let id = setup.next.fetch_add(1, Ordering::Relaxed);
     if let Some((_, Some(mut old))) = lock(&setup.running).replace((id, None)) {
@@ -259,7 +263,7 @@ pub fn setup_start(
         event["run"] = id.into();
         let _ = app.emit(EXIT_EVENT, event);
     });
-    Ok(SetupRun { run: id, account: added })
+    Ok(SetupRun { run: id, account: added, signs_in })
 }
 
 /// Turns "stopped" (None) into an empty error, which ends the run without telling the UI.

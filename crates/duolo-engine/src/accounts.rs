@@ -1434,6 +1434,96 @@ mod tests {
         assert_eq!(engine.ran_out(&claude, &second, None).map(|a| a.id()), Some(first));
     }
 
+    /// A review whose account's sign-in expired runs again as the next account, within a snapshot, which holds the lock.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_moves_on_from_an_expired_sign_in_without_anything_slow_under_the_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+        drop(engine);
+        let (home, reviewer) = (dir.path().join("home"), dir.path().join("reviewer"));
+        let second = home.join("accounts/claude/1");
+        std::fs::create_dir_all(&second).unwrap();
+        // Says whether it was told the commit to compare with, in the copy where it runs.
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$CLAUDE_CONFIG_DIR" != {second:?} ]; then
+  echo '{{"type":"assistant","error":"authentication_failed","message":{{"content":[{{"type":"text","text":"Login expired"}}]}}}}'
+  exit 1
+fi
+case "$*" in *"$(git rev-parse HEAD~1)"*"explain {{commit}} in"*) told=yes ;; *) told=no ;; esac
+echo '{{"type":"result","is_error":false,"result":"[PASS] fork told: '$told'"}}'
+"#
+        );
+        std::fs::write(&reviewer, script).unwrap();
+        std::fs::set_permissions(&reviewer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = reviewer.display().to_string();
+        std::fs::write(home.join("config.toml"), format!("[agents.claude]\ncommand = {command:?}\n")).unwrap();
+        duolo_core::process::remember(&command, &["--version".to_string()], "2.1.300 (Claude Code)");
+        let mut engine = Engine::open(duolo_core::Paths::at(&home)).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        engine.set_auto_switch_account(true).unwrap();
+        let claude = AgentKind("claude".into());
+        let engine = std::sync::Mutex::new(engine);
+        let lock = crate::held::lock;
+        let review = || {
+            let task = {
+                let mut engine = lock(&engine);
+                engine.choose_account(&claude, "").unwrap();
+                engine.signed_in(&claude, "");
+                let task = engine.create_task(&project, "Export orders").unwrap();
+                engine.set_reviewer(task, claude.clone()).unwrap();
+                task
+            };
+            duolo_core::process::find(&command);
+            let before = crate::held::slow_calls();
+            // The user's own words stay as they are.
+            lock(&engine).start_review_with(task, None, Some("explain {commit} in the docs".into())).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while lock(&engine).poll_reviews().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "review timed out");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let slow = crate::held::slow_calls() - before;
+            let engine = lock(&engine);
+            assert_eq!(engine.chosen_account_id(&claude), second.display().to_string());
+            let review = engine.state().task(task).unwrap().review.clone().unwrap();
+            assert!(review.ok && review.output.contains("fork told: yes"), "{}", review.output);
+            slow
+        };
+        // Other tests change the places programs are looked for in, which forgets what was found.
+        assert!((0..5).any(|_| review() == 0));
+    }
+
+    /// An account whose sign-in expired is skipped until it is signed in again, and isn't said to be out of usage.
+    #[test]
+    fn a_signed_out_account_is_skipped_until_it_is_signed_in() {
+        let (_dir, mut engine, _) = crate::engine::tests::engine_with_repo();
+        let claude = AgentKind("claude".into());
+        engine.set_auto_switch_account(true).unwrap();
+        let says = |kind: &str, error| engine.agents().get(&AgentKind(kind.into())).unwrap().is_sign_in_error(error);
+        assert!(says("claude", "authentication_failed") && says("codex", "unauthorized"));
+        assert!(!says("claude", "rate_limit") && !says("codex", "usageLimitExceeded"));
+        let first = Account::default_account().id();
+        let second = engine.new_account_dir(&claude).unwrap().display().to_string();
+        let next = |engine: &mut Engine, used: &str, signed_out| {
+            let next = if signed_out { engine.signed_out(&claude, used) } else { engine.ran_out(&claude, used, None) };
+            next.map(|a| a.id())
+        };
+        assert_eq!(next(&mut engine, &first, true), Some(second.clone()));
+        assert_eq!(engine.chosen_account_id(&claude), second);
+        assert!(engine.take_quota_limits().is_empty());
+        assert_eq!(engine.account_states(&claude).get(&first), None, "phones don't say when its usage is back");
+        // The other one runs out: there is nothing to go back to until the first is signed in.
+        assert_eq!(next(&mut engine, &second, false), None);
+        engine.signed_in(&claude, &first);
+        assert_eq!(next(&mut engine, &second, false), Some(first.clone()));
+        // Choosing it counts too.
+        assert_eq!(next(&mut engine, &first, true), None, "the second one ran out");
+        engine.choose_account(&claude, &second).unwrap();
+        assert_eq!(next(&mut engine, &first, true), Some(second.clone()));
+    }
+
     /// A switch that can't be saved isn't used either, and says so: a phone isn't told it worked only for it to be
     /// gone after a restart.
     #[test]

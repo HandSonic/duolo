@@ -120,6 +120,8 @@ limit_errors = ["rate_limit"]  # 额度用完时它报的错误类型（钩子�
 # checks_usage = true      # Its failures don't say why: after one, the account's usage (`usage`) is read, and a window at its limit counts as run out
 # reset_command = "/limits"   # Its usage-limit resets are used in the agent itself: Duolo opens it as the account with this as the first message, and the user picks and confirms there
 # reset_page = "https://toy.example/usage"   # The provider's own page for them, offered beside it
+# sign_in_errors = ["authentication_failed"]   # The kinds of error it reports when the account's sign-in expired: switched the same way, but it never waits for this account to come back
+# own_key = { vars = ["TOY_API_KEY"], settings = "settings.json", setting = "keyCommand", folder_settings = [".toy/settings.json"], declined = { var = "TOY_API_KEY", file = ".toy.json", list = "/keys/declined" } }   # With one of `vars` set (in its environment, or in `env` of `settings` in the account's folder), or `setting` in that file, or either in a `folder_settings` file of the folder it runs in, it runs on the user's own key, unless `list` (a JSON pointer) in `file` has the end of the one in `var`, which the user declined when it asked in the terminal: a `sign_in_errors` error is then about that key, and nothing is switched
 usage = "claude"           # Quota source in duolo-agent/src/usage_sources/ (part of Duolo, not a plugin).
 # usage_keys = [{ env = "TOY_API_KEY", kind = "api_key" }]   # Values the user can save in Settings → AI accounts when the sign-in doesn't let the source read the quota (api_key, cookie, group, workspace, region), see "Values for reading usage"
 own_provider = { file = "config.toml", key = "model_provider", builtin = ["openai"] }
@@ -160,10 +162,12 @@ flags = ["--yolo"]         # 上面没出现、也管权限的参数（别名）
 [permissions.env]          # 权限靠环境变量选的（例如 goose 的 GOOSE_MODE）：每一种设置的环境变量，和上面的参数一样算"能选"
 full = { TOY_MODE = "auto" }
 
-[review]                   # 后台审阅：在临时副本里只读运行，结论打印到 stdout。没有这一段也能审阅，见「审阅」
-                           # 改动由 Duolo 写进副本里的 DUOLO_REVIEW.md，审阅者不用自己运行 git
-                           # 用选中的账号运行（和它的会话一样，见 [account]）；报告额度用完（limit_errors）时换下一个账号重审
-                           # 审阅中界面上显示它在做什么：默认是它写到 stderr 的内容
+[review]                   # Background review: runs read-only in a temporary copy and prints its conclusion to stdout. An agent
+                           # without this section can review too, see 「审阅」.
+                           # Duolo writes the changes into DUOLO_REVIEW.md in the copy, so the reviewer needn't run git.
+                           # It runs as the chosen account (as its sessions do, see [account]). When it says that usage ran
+                           # out (limit_errors) or the sign-in expired (sign_in_errors), it runs again as the next account.
+                           # While it reviews, the UI shows what it is doing: by default, what it writes to stderr.
 args = ["-p"]
 args_since = { "--restricted" = "2.1.248" }  # args 里从某个版本起才有的参数：装的版本更旧时不加（加了它会拒绝运行），读不出版本时照加
 self_review_args = []      # Optional native review subcommand appended to args for the writer's first pass.
@@ -255,7 +259,7 @@ args = ["--settings", "{settings}"]   # Pass settings at launch, or use file bel
 # private_server = { flag = "--standalone", since = "2.0.0", server_flag = "--server" }
 # Use a per-task server for terminal hooks from this version on, unless the user chose a server.
 # Minimum versions per event. Skip events on older or unknown versions.
-# StopFailure carries the error type for account switching (see [account].limit_errors).
+# StopFailure carries the error type for account switching (see [account].limit_errors and sign_in_errors).
 # UsageBack: after that it tried again by itself and goes on, so Duolo stops waiting for the usage (OpenCode 1.x).
 events = { SessionStart = "1.0.62", PreToolUse = "1.0.23", PostToolUse = "1.0.23" }
 # Restrict tool events to avoid starting a process on every call.
@@ -552,6 +556,34 @@ task an account of its own needs no code of its own for what is waiting: don't a
 
 **The user's variables.** Whatever runs an agent as an account, or looks for that account's data, takes `UserEnv`: the variables
 the user gave the agent in Settings, which may point it at another folder. Only `Settings::env_for` fills one.
+
+**The sign-in expired** (`[account].sign_in_errors`; `Cause::SignedOut` in `quota.rs`): Claude's "Login expired · Please run
+/login" is `authentication_failed` in its `StopFailure` hook, Codex's is `unauthorized` in chat mode. It switches the same way, with
+`signed_out: true` in the event. What differs:
+
+- Switching skips the account for an hour, or until it is signed in with Duolo (what waits since then goes on with it), chosen, or
+  seen working: an agent that uses it finished a turn or, in chat mode, called a tool or said that its turn got through (Codex).
+  The agent's own sign-in check can't tell: `codex login status` still says signed in with an expired sign-in, so the setup dialog
+  says so once its step is through (`account_signed_in`).
+- It isn't reported as a usage limit, and nothing waits for it, as time doesn't bring it back: a wait only counts accounts that are
+  signed in (`WaitCheck::next`), however long ago one expired, and asks the user to choose when none is. An account can be out of
+  usage as well: signing it in again leaves that as it was.
+- An agent on a key or a provider of the user's own (`own_key`, `own_provider`) stays as it is: every account would run on the same.
+- With no account to go on with (none signed in, switching off, or the task keeps to this one), or when it couldn't take its
+  conversation along (`Engine::would_start_over`, below), the agent stays as it is and its own error is shown
+  (`Phase::SignedOut`).
+
+**Taking running conversations along after choosing another account.** The account chosen counts from an agent's next start. On
+the desktop, choosing one while tasks still run with another lists those (`MoveTasks.tsx`, as Orca does): the ones picked go on
+with it (`Engine::follow_chosen_account`), told to go on only when they were in the middle of something, or, with only commands
+left in the background, that those ended with it; the others stay where they are. Where the new account can't open their
+conversations (`Plugin::sessions_apart`) the dialog says that each starts a new session with a handoff, and finished ones aren't
+picked. Nor are those with something typed in their terminal and not sent, which starting again loses; something typed there after
+the dialog opened keeps the agent where it is. One whose session isn't known yet, and which can't take the latest one up either,
+is refused before it is stopped (`WouldStartOver`): it would get its first request again. The same when other tasks work in its
+folder, as the latest one may be theirs. When the account turns out not to have the conversation, the agent stops there
+(`keep_session`), also when switching by itself. A remote host too old to know this isn't asked for it. Tasks with an account of
+their own and those waiting for usage (which go on by themselves) aren't listed.
 
 **任务指定账号**（`Task.account`，带着 Agent 种类，因为默认账号的 id 对每种 Agent 都是空字符串）：新建任务、定时任务、
 `duolo new --account`、手机新建任务（`CreateTask.account`，用匿名编号）时选，已有任务用 `Engine::set_task_account`

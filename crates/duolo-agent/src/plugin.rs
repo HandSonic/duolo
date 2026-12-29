@@ -11,8 +11,8 @@ use duolo_core::text::{is_older, version_in};
 use crate::accounts::{self, Account, RunAs};
 use crate::hooks::{self, HookEvent};
 use crate::manifest::{
-    AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, PromptVia, Screen, TrustScope, TrustSpec, EFFORT, INSTRUCTIONS,
-    INSTRUCTIONS_JSON, SESSION, SETTINGS,
+    AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, OwnKeySpec, PromptVia, Screen, TrustScope, TrustSpec, EFFORT,
+    INSTRUCTIONS, INSTRUCTIONS_JSON, SESSION, SETTINGS,
 };
 use crate::transcript::{self, Home, Sessions, Watch};
 use crate::trust;
@@ -355,6 +355,59 @@ impl Plugin {
         config.get(&spec.key).and_then(toml::Value::as_str).is_some_and(|v| !spec.builtin.iter().any(|b| b == v))
     }
 
+    /// A session of it runs on a provider or a key of the user's own, not on the account's sign-in
+    /// (`[account].own_provider`, `own_key`). `home`: with the variables it was started with; `cwd`: where it runs;
+    /// `chat`: in chat mode, where it can't ask whether to use a key it finds.
+    pub fn uses_own_key(&self, home: &Home, account: &Account, set: &UserEnv, cwd: &Path, chat: bool) -> bool {
+        if self.uses_own_provider(account, set) {
+            return true;
+        }
+        let Some(spec) = self.manifest.account.as_ref().and_then(|a| a.own_key.as_ref()) else { return false };
+        let declined = spec.declined.as_ref().filter(|_| !chat).map(|declined| {
+            let env = self.manifest.account.as_ref().and_then(|a| a.home_env.as_deref());
+            let kept = settings_json(&home.config_file(&declined.file, env, None, cwd));
+            let ends = kept.as_ref().and_then(|kept| kept.pointer(&declined.list)?.as_array().cloned());
+            (declined.var.as_str(), ends.unwrap_or_default())
+        });
+        let gives = |name: &str, value: &str| {
+            let no = declined.as_ref().filter(|(var, _)| *var == name).is_some_and(|(_, ends)| {
+                ends.iter().filter_map(|end| end.as_str()).any(|end| !end.is_empty() && value.trim().ends_with(end))
+            });
+            is_on(value) && !no
+        };
+        let own = self.own_settings(spec, home, account, set, cwd);
+        let files = own.into_iter().chain(spec.folder_settings.iter().map(|file| cwd.join(file)));
+        own_key_in_env(spec, home, &gives) || files.into_iter().any(|file| has_own_key(spec, &file, true, &gives))
+    }
+
+    /// The same for a review of it, in a copy of the task's folder. One given only the `env` of the user's settings
+    /// (`[review].settings_env`) reads no others, so it doesn't run the command there that prints a key.
+    pub fn review_uses_own_key(&self, home: &Home, account: &Account, set: &UserEnv, cwd: &Path) -> bool {
+        if self.uses_own_provider(account, set) {
+            return true;
+        }
+        let Some(spec) = self.manifest.account.as_ref().and_then(|a| a.own_key.as_ref()) else { return false };
+        let env_only = self.review_command.is_none()
+            && self.manifest.review.as_ref().is_some_and(|review| review.settings_env.is_some());
+        let gives = |_: &str, value: &str| is_on(value);
+        own_key_in_env(spec, home, &gives)
+            || self
+                .own_settings(spec, home, account, set, cwd)
+                .is_some_and(|file| has_own_key(spec, &file, !env_only, &gives))
+    }
+
+    /// The settings file in the account's folder that may give a key of the user's own.
+    fn own_settings(
+        &self,
+        spec: &OwnKeySpec,
+        home: &Home,
+        account: &Account,
+        set: &UserEnv,
+        cwd: &Path,
+    ) -> Option<PathBuf> {
+        Some(self.config_dir(home, account, set, cwd)?.join(spec.settings.as_deref()?))
+    }
+
     /// The account's folder: its own, or for the default one where `home_env` points, in what the user set for the agent
     /// or else in the environment, or `home`.
     fn account_folder(&self, account: &Account, set: &UserEnv) -> Option<PathBuf> {
@@ -625,6 +678,13 @@ impl Plugin {
             || self.checks_usage()
     }
 
+    /// Another of its accounts can take over by itself: it can have several, and Duolo learns when one ran out or its
+    /// sign-in expired (`[account].sign_in_errors`).
+    pub fn switches_accounts(&self) -> bool {
+        let expires = self.manifest.account.as_ref().is_some_and(|a| !a.sign_in_errors.is_empty());
+        self.account_env().is_some() && (expires || self.reports_limits())
+    }
+
     /// See [`crate::manifest::AccountSpec::checks_usage`].
     pub fn checks_usage(&self) -> bool {
         self.manifest.account.as_ref().is_some_and(|a| a.checks_usage)
@@ -640,6 +700,11 @@ impl Plugin {
     pub fn is_limit_error(&self, error: &str) -> bool {
         let kinds = self.manifest.account.as_ref().map_or(&[][..], |a| &a.limit_errors);
         kinds.iter().chain(self.chat_limit_messages()).any(|e| e == error)
+    }
+
+    /// Whether the error it reported means its account is signed out, see `[account].sign_in_errors`.
+    pub fn is_sign_in_error(&self, error: &str) -> bool {
+        self.manifest.account.as_ref().is_some_and(|a| a.sign_in_errors.iter().any(|e| e == error))
     }
 
     /// Identifier of the native provider selected by this agent's account declaration.
@@ -1758,9 +1823,33 @@ fn trust_file(spec: &TrustSpec, home: &Home, worktree: &Path) -> std::path::Path
 
 /// The `env` object of the JSON settings file `path`, its strings, numbers and booleans as text.
 fn settings_env(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
-    let Some(env) = value.get("env").and_then(serde_json::Value::as_object) else { return Vec::new() };
+    settings_json(path).map(|settings| env_in(&settings)).unwrap_or_default()
+}
+
+/// A variable that switches a key or a provider on.
+fn is_on(value: &str) -> bool {
+    !matches!(value.trim(), "" | "0" | "false")
+}
+
+/// A variable the agent starts with gives a key of the user's own: `gives` tells by its name and value.
+fn own_key_in_env(spec: &OwnKeySpec, home: &Home, gives: &dyn Fn(&str, &str) -> bool) -> bool {
+    spec.vars.iter().any(|name| home.env_dir(name).is_some_and(|v| gives(name, &v.to_string_lossy())))
+}
+
+/// The JSON settings in `file` do: in their `env`, or with a command that prints one when it runs that (`setting`).
+fn has_own_key(spec: &OwnKeySpec, file: &Path, setting: bool, gives: &dyn Fn(&str, &str) -> bool) -> bool {
+    let Some(settings) = settings_json(file) else { return false };
+    let command = spec.setting.as_deref().filter(|_| setting);
+    command.is_some_and(|key| settings.get(key).is_some_and(|v| !v.is_null()))
+        || env_in(&settings).iter().any(|(name, value)| spec.vars.contains(name) && gives(name, value))
+}
+
+fn settings_json(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn env_in(settings: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(env) = settings.get("env").and_then(serde_json::Value::as_object) else { return Vec::new() };
     env.iter()
         .filter(|(name, _)| !name.is_empty())
         .filter_map(|(name, value)| {
@@ -1834,6 +1923,76 @@ mod tests {
         assert!(argv("").iter().any(|a| a == "--gemini_dir"));
         let own = argv("[agents.antigravity]\nreview_command = [\"sh\", \"-c\", \"agy -p\"]\n");
         assert_eq!(own, ["sh", "-c", "agy -p"]);
+    }
+
+    /// An error about the user's own key isn't the account's: no other account would help.
+    #[test]
+    fn knows_when_it_runs_on_a_key_of_the_users_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = crate::Registry::builtin().get(&AgentKind("claude".into())).unwrap().clone();
+        let account = Account { dir: Some(dir.path().to_path_buf()), source: accounts::AccountSource::Duolo };
+        let own = |settings: &str, vars: &[(&str, &str)]| {
+            std::fs::write(dir.path().join("settings.json"), settings).unwrap();
+            // Set to nothing unless given, whatever the environment the tests run in has.
+            let none = claude.manifest.account.as_ref().unwrap().own_key.as_ref().unwrap().vars.iter();
+            let none = none.map(|name| (name.clone(), String::new()));
+            let given = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            let home = Home::User.with_vars(none.chain(given));
+            let session = |chat| claude.uses_own_key(&home, &account, &UserEnv::default(), dir.path(), chat);
+            assert_eq!(session(false), session(true));
+            (session(false), claude.review_uses_own_key(&home, &account, &UserEnv::default(), dir.path()))
+        };
+        let (none, both) = ((false, false), (true, true));
+        assert_eq!(own(r#"{"theme": "dark", "env": {"DISABLE_TELEMETRY": "1"}}"#, &[]), none);
+        assert_eq!(own("{}", &[("CLAUDE_CODE_USE_BEDROCK", "0")]), none);
+        assert_eq!(own("{}", &[("ANTHROPIC_API_KEY", "k")]), both);
+        assert_eq!(own(r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "k"}}"#, &[]), both);
+        // A review is given only the `env` of these settings.
+        assert_eq!(own(r#"{"apiKeyHelper": "print-key"}"#, &[]), (true, false));
+
+        // Only in the project it works in, shared or the user's own there.
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join(".claude")).unwrap();
+        std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
+        let vars = claude.manifest.account.as_ref().unwrap().own_key.as_ref().unwrap().vars.clone();
+        let home = |key: &str| {
+            let vars = vars.iter().map(|name| (name.clone(), String::new()));
+            let given =
+                [("ANTHROPIC_API_KEY", key.to_string()), ("CLAUDE_CONFIG_DIR", dir.path().display().to_string())];
+            Home::User.with_vars(vars.chain(given.map(|(k, v)| (k.to_string(), v))))
+        };
+        let own =
+            |key: &str, chat| claude.uses_own_key(&home(key), &account, &UserEnv::default(), project.path(), chat);
+        assert!(!own("", false));
+        for file in ["settings.json", "settings.local.json"] {
+            let file = project.path().join(".claude").join(file);
+            std::fs::write(&file, r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "k"}}"#).unwrap();
+            assert!(own("", false) && own("", true), "{}", file.display());
+            assert!(!claude.review_uses_own_key(&home(""), &account, &UserEnv::default(), project.path()));
+            std::fs::write(&file, r#"{"env": {"ANTHROPIC_AUTH_TOKEN": ""}, "model": "opus"}"#).unwrap();
+            assert!(!own("", false), "{}", file.display());
+        }
+
+        // Declined when it asked in the terminal: it uses the account's sign-in there. Chat mode and reviews can't ask.
+        let declined = r#"{"customApiKeyResponses": {"approved": [], "rejected": ["", "the-end-of-one-key"]}}"#;
+        std::fs::write(dir.path().join(".claude.json"), declined).unwrap();
+        assert!(!own("sk-the-end-of-one-key", false) && own("sk-the-end-of-one-key", true));
+        assert!(own("sk-another-key", false));
+        let review = home("sk-the-end-of-one-key");
+        assert!(claude.review_uses_own_key(&review, &account, &UserEnv::default(), project.path()));
+    }
+
+    #[test]
+    fn switches_accounts_when_it_says_that_usage_or_the_sign_in_is_over() {
+        let plugin = |more: &str| {
+            let toy = "schema = 1\nid = \"toy\"\nname = \"Toy\"\ncommand = \"toy\"\n[account]\n";
+            Plugin::new(crate::manifest::Manifest::parse(&format!("{toy}{more}")).unwrap(), None)
+        };
+        let home = "home_env = \"TOY_HOME\"\nhome = \"~/.toy\"\n";
+        assert!(!plugin(home).switches_accounts());
+        assert!(plugin(&format!("{home}limit_errors = [\"limit\"]")).switches_accounts());
+        assert!(plugin(&format!("{home}sign_in_errors = [\"expired\"]")).switches_accounts());
+        assert!(!plugin("sign_in_errors = [\"expired\"]").switches_accounts(), "only one account");
     }
 
     #[test]

@@ -1289,6 +1289,19 @@ pub fn change_accounts(
     }
 }
 
+/// The running writer `key` goes on with `account`, just chosen for its kind ([`Engine::follow_chosen_account`]).
+pub fn follow_chosen_account(engine: &Mutex<Engine>, key: AgentKey, account: &str, drop_draft: bool) -> Result<()> {
+    find_writer(engine, key.task);
+    let kind = {
+        let engine = lock(engine);
+        if engine.writer_key(key.task)? != key {
+            return Err(UserError::TaskChanged.into());
+        }
+        engine.plugin_of(key)?.kind()
+    };
+    change_accounts(engine, &kind, |engine, accounts| engine.follow_chosen_account(key, account, accounts, drop_draft))
+}
+
 /// Lists the accounts of `kind` taken off the list again.
 pub fn restore_accounts(engine: &Mutex<Engine>, kind: &AgentKind) -> Result<()> {
     lock(engine).restore_accounts(kind)
@@ -1424,7 +1437,11 @@ mod tests {
         let agent = home.join("agents/idle");
         std::fs::create_dir_all(&agent).unwrap();
         // Found through the PATH, by its name.
-        let manifest = "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = \"cat\"\n[start]\nprompt = \"paste\"\n";
+        let manifest = format!(
+            "schema = 1\nid = \"idle\"\nname = \"Idle\"\ncommand = \"cat\"\n[start]\nprompt = \"paste\"\nresume_args = [\"-u\"]\n\
+             [account]\nhome_env = \"IDLE_HOME\"\nhome = {:?}\n",
+            dir.path().join("idle-home").display().to_string()
+        );
         std::fs::write(agent.join("agent.toml"), manifest).unwrap();
         let folder = dir.path().join("project");
         repo_at(&folder.join("api"));
@@ -1493,6 +1510,18 @@ mod tests {
             assert!(lock(&engine).is_running(key));
         };
         assert_eq!(slow_calls_held(restart), 0, "restarting");
+        let kind = lock(&engine).writer_kind(task).unwrap();
+        let other = lock(&engine).new_account_dir(&kind).unwrap().display().to_string();
+        // Another account each time: with the one it uses there is nothing to do.
+        let mut next = [other.as_str(), ""].into_iter().cycle();
+        let follow = || {
+            let account = next.next().unwrap();
+            lock(&engine).choose_account(&kind, account).unwrap();
+            follow_chosen_account(&engine, key, account, false).unwrap();
+            assert_eq!(lock(&engine).started_account(key).as_deref(), Some(account));
+        };
+        assert_eq!(slow_calls_held(follow), 0, "going on with the account just chosen");
+        lock(&engine).choose_account(&kind, "").unwrap();
         // As a phone or an automation makes one: its agent and the project's setup command start with it.
         let setup = |state: &mut duolo_core::State| {
             state.project_mut(&project).unwrap().setup = Some("true".into());

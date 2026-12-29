@@ -96,6 +96,8 @@ export function SetupDialog({
   const [aiPrompt, setAiPrompt] = useState<string | null>(null);
   /** Helpers asked already: each is offered once, so two can't take turns. */
   const asked = useRef(new Set<string>());
+  /** The account being signed in to: with none given, the one new tasks used when it started. */
+  const signsIn = useRef<string | undefined>(undefined);
   const host = useRef<HTMLDivElement>(null);
   const done = useRef<HTMLButtonElement>(null);
 
@@ -124,6 +126,7 @@ export function SetupDialog({
       void api.setupResize(term.rows, term.cols).catch(() => {});
     });
     resize.observe(host.current);
+    signsIn.current = undefined;
     let current = true;
     let finished = false;
     let startedSignedOut = account === "new";
@@ -162,6 +165,7 @@ export function SetupDialog({
           run.helper,
         );
         runId = started.run;
+        signsIn.current = started.signsIn;
         if (started.account) target.current = added.current = started.account;
         const ended = early.find((exit) => exit.run === started.run);
         if (ended) finish(ended);
@@ -176,8 +180,9 @@ export function SetupDialog({
     const watch = () => {
       if (!current) return;
       poll = window.setInterval(() => {
-        if (finished || target.current === "new") return;
-        void api.setupSignedIn(agent.id, target.current).then((ok) => {
+        // Not before it is known which account that is: with none given, another may be chosen while this one signs in.
+        if (finished || signsIn.current === undefined) return;
+        void api.setupSignedIn(agent.id, signsIn.current).then((ok) => {
           if (ok !== true || !current || finished) return;
           void api.setupStop().catch(() => {});
           finish({ success: true });
@@ -202,6 +207,12 @@ export function SetupDialog({
       term.dispose();
     };
   }, [run]);
+
+  /** Switching accounts may use this one again. The agent's own check doesn't tell: it says signed in once expired too. */
+  const signedIn = async () => {
+    if (signsIn.current === undefined) return;
+    await api.accountSignedIn(agent.id, signsIn.current).catch((err) => console.error(err));
+  };
 
   /** A step ended: checks the environment again and picks the next step. */
   const next = async (finished: SetupStep, exit: Omit<SetupExit, "run">, startedSignedOut = false) => {
@@ -229,11 +240,12 @@ export function SetupDialog({
     setEnv(env);
     const fresh = env && agentOptions(env).find((a) => a.id === agent.id);
     if (finished === "login" && (account !== undefined || loginCommand)) {
-      const ok = await api.setupSignedIn(agent.id, target.current).catch(() => null);
+      const ok = await api.setupSignedIn(agent.id, signsIn.current ?? target.current).catch(() => null);
       if (ok === false || (!success && !(startedSignedOut && ok === true))) {
         return setPhase({ kind: "failed", why: t("setup.failed") });
       }
       added.current = null;
+      await signedIn();
       setPhase({ kind: "done" });
       notifySetupReady(agent.id);
       return;
@@ -250,7 +262,14 @@ export function SetupDialog({
     }
     const needsSignIn = initialStep === "install" && installing && fresh.canSignIn && fresh.signedIn !== true;
     if (needsSignIn) return setRun((r) => ({ step: "login", n: r.n + 1 }));
-    if (finished === "login" && fresh.signedIn === false) return setPhase({ kind: "failed", why: t("setup.failed") });
+    if (finished === "login") {
+      // `fresh` is about the account chosen by now.
+      const ok = signsIn.current === undefined
+        ? fresh.signedIn
+        : await api.setupSignedIn(agent.id, signsIn.current).catch(() => null);
+      if (ok === false) return setPhase({ kind: "failed", why: t("setup.failed") });
+      await signedIn();
+    }
     setPhase({ kind: "done" });
     notifySetupReady(agent.id, env?.find((c) => c.kind === "agent" && c.agent === agent.id));
   };

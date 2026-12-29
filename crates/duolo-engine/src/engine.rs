@@ -189,7 +189,7 @@ read those files in full:"
         .to_string();
     for c in task.checkouts() {
         let name = c.name.unwrap_or(".");
-        let fork = duolo_git::fork_point(c.worktree, c.base).unwrap_or_else(|_| c.base.to_string());
+        let fork = crate::review::fork_of(c.worktree, c.base);
         text.push_str(&format!(
             "\n- `{name}`: `git -C {name} diff {fork}` and `git -C {name} status --short --untracked-files=all`"
         ));
@@ -198,18 +198,14 @@ read those files in full:"
 }
 
 /// A multi-repo task's review copy: each companion checked out next to the main repository (see
-/// [`crate::review::Layout`]). Asks git where each forked: quick, as the main one's fork is asked.
+/// [`crate::review::Layout`]).
 fn review_layout(task: &Task) -> Option<crate::review::Layout> {
     let root = task.root.clone().filter(|_| task.spans_repos())?;
     let main = task.worktree.file_name()?.to_string_lossy().into_owned();
     let companions = task
         .companions
         .iter()
-        .map(|c| crate::review::Companion {
-            name: c.name.clone(),
-            worktree: c.worktree.clone(),
-            fork: duolo_git::fork_point(&c.worktree, &c.base).unwrap_or_else(|_| c.base.clone()),
-        })
+        .map(|c| crate::review::Companion { name: c.name.clone(), worktree: c.worktree.clone(), base: c.base.clone() })
         .collect();
     Some(crate::review::Layout { main, root, companions })
 }
@@ -2393,14 +2389,16 @@ impl Engine {
         };
         self.available_agent(&reviewer)?;
         let task = self.state.task(id).ok_or(UserError::TaskNotFound)?;
-        let fork = self.fork_of(task);
-        let mut prompt = self.config.review_prompt_for(&task.base, &fork, &self.reply_language, CHANGES_IN_FILE);
+        // Where it forked is asked of git in the background, which then puts it in.
+        let prompt = self.config.review_prompt_for(&task.base, "{commit}", &self.reply_language, CHANGES_IN_FILE);
+        // What follows it is left as it is.
+        let mut more = String::new();
         if let Some(others) = companions_note(task) {
-            prompt = format!("{prompt}\n\n{others}");
+            more = format!("{more}\n\n{others}");
         }
         let queued = self.queued_findings(task.id);
         if let Some(follow_up) = follow_up(task, &queued) {
-            prompt = format!("{prompt}\n\n{follow_up}");
+            more = format!("{more}\n\n{follow_up}");
         }
         // What the previous round reviewed, to tell this one what changed since.
         let since = task
@@ -2410,7 +2408,7 @@ impl Engine {
             .and_then(|r| r.commit.clone());
         let focus = focus.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
         if let Some(focus) = &focus {
-            prompt = format!("{prompt}\n\n{}", REVIEW_FOCUS.replace("{focus}", focus));
+            more = format!("{more}\n\n{}", REVIEW_FOCUS.replace("{focus}", focus));
         }
         // `review_command` in config.toml, else the reviewer's own command, else the agent as it is.
         let (runs, stream, account) = match &self.config.review_command {
@@ -2457,14 +2455,15 @@ impl Engine {
             } else {
                 REVIEW_PROGRESS
             };
-            prompt = format!("{prompt}\n\n{instructions}");
+            more = format!("{more}\n\n{instructions}");
         }
         if runs.may_write() {
-            prompt = format!("{prompt}\n\n{}", crate::reviewer::RULES);
+            more = format!("{more}\n\n{}", crate::reviewer::RULES);
         }
+        let told = crate::review::Instructions { prompt, more };
         let copy = crate::review::copy_dir(&self.paths.reviews(), id.0);
         let layout = review_layout(task);
-        let mut job = ReviewJob::spawn(runs, &prompt, task.worktree.clone(), copy, fork, since, layout)?;
+        let mut job = ReviewJob::spawn(runs, told, task.worktree.clone(), copy, task.base.clone(), since, layout)?;
         job.account = account.map(|a| a.id());
         job.reviewer = Some(reviewer.clone());
         job.self_review = self_review;
@@ -2722,8 +2721,8 @@ impl Engine {
     /// 收集已经结束的审阅，保存结论。界面定期调用，返回有新结论的任务。
     pub fn poll_reviews(&mut self) -> Vec<TaskId> {
         let mut results = Vec::new();
-        // Reviews whose account ran out, to run again on the next one.
-        let mut ran_out = Vec::new();
+        // Reviews whose account ran out or was signed out, to run again on the next one.
+        let mut stopped = Vec::new();
         for (&id, job) in &self.reviews {
             if let Some(result) = job.take_result() {
                 let (ok, output) = match result {
@@ -2732,8 +2731,13 @@ impl Engine {
                         let limit = (job.reviewer.as_ref(), job.account.as_ref(), failed.error.as_deref());
                         if let (Some(kind), Some(account), Some(error)) = limit {
                             let reviewer = self.agents.get(kind).ok();
-                            if reviewer.is_some_and(|p| p.is_limit_error(error)) {
-                                ran_out.push((id, kind.clone(), account.clone(), failed.text.clone()));
+                            let cause = reviewer.and_then(|p| match error {
+                                _ if p.is_limit_error(error) => Some(crate::Cause::RanOut),
+                                _ if p.is_sign_in_error(error) => Some(crate::Cause::SignedOut),
+                                _ => None,
+                            });
+                            if let Some(cause) = cause {
+                                stopped.push((id, kind.clone(), account.clone(), cause));
                             }
                         }
                         (false, failed.text)
@@ -2757,11 +2761,16 @@ impl Engine {
                 results.push((id, review));
             }
         }
-        // Run again as the next account, the way a session moves on: what ran out isn't a conclusion. With every
-        // account spent (or switching off), the failure stands and says why.
+        // Run again as the next account, the way a session moves on: what ran out isn't a conclusion. With no account
+        // left (or switching off), the failure stands and says why.
         // Not run again (it can't start), the failure stands.
-        for (id, kind, used, _) in ran_out {
-            let Some(next) = self.ran_out(&kind, &used, None) else { continue };
+        for (id, kind, used, cause) in stopped {
+            let next = match cause {
+                crate::Cause::RanOut => self.ran_out(&kind, &used, None),
+                crate::Cause::SignedOut if self.reviews_on_own_key(id, &kind, &used) => None,
+                crate::Cause::SignedOut => self.signed_out(&kind, &used),
+            };
+            let Some(next) = next else { continue };
             let Some(job) = self.reviews.remove(&id) else { continue };
             match self.start_review_as(id, job.reason.clone(), job.focus.clone(), job.self_review, Some((kind, next))) {
                 Ok(()) => results.retain(|(task, _)| *task != id),
@@ -2929,11 +2938,6 @@ impl Engine {
             true => Err(UserError::Quitting.into()),
             false => Ok(()),
         }
-    }
-
-    /// 任务从基准分支分出来的提交（算不出来时用基准分支的名字）。
-    pub(crate) fn fork_of(&self, task: &Task) -> String {
-        duolo_git::fork_point(&task.worktree, &task.base).unwrap_or_else(|_| task.base.clone())
     }
 
     /// Starts the process with the account it uses now. `fresh`: not in the session it had, given the request again.
@@ -3572,7 +3576,7 @@ impl Engine {
             AgentRole::Shell => None,
             AgentRole::Reviewer => Some(self.config.review_prompt_for(
                 &task.base,
-                &self.fork_of(task),
+                &crate::review::fork_of(&task.worktree, &task.base),
                 &self.reply_language,
                 &changes_in_git(task),
             )),

@@ -453,6 +453,12 @@ host_commands! {
         ops::restore_accounts(&host.engine, &AgentKind(agent))
     }
 
+    /// The user signed account `id` in: switching may use it again.
+    fn account_signed_in(host, agent: String, id: String) -> () {
+        host.engine().signed_in(&AgentKind(agent), &id);
+        Ok(())
+    }
+
     /// A usage-limit reset may have been used in the agent itself: what waits for the account goes on if so.
     fn limit_reset_used(host, agent: String, id: String) -> bool {
         crate::accounts::limit_reset_used(host, &AgentKind(agent), &id)
@@ -754,6 +760,13 @@ host_commands! {
             ops::find_writer(&host.engine, TaskId(task));
         }
         host.engine().set_task_account(TaskId(task), account.as_deref(), restart)
+    }
+
+    /// The task's running writer `agent` goes on with `account`, just chosen for its kind. `drop_draft`: the user knows that what is
+    /// typed in its terminal and not sent is lost.
+    fn follow_chosen_account(host, task: u64, agent: u32, account: String, drop_draft: bool) -> () {
+        launches();
+        ops::follow_chosen_account(&host.engine, key(task, agent), &account, drop_draft)
     }
 
     /// The models `agent` offers with `account` (an account's folder; none: the one chosen for the agent). `refresh`:

@@ -37,6 +37,7 @@ pub const REFUSED: &[&str] = &[
     "set_usage_keys",
     // Follows the agent opened in the setup dialog, which a browser doesn't have.
     "limit_reset_used",
+    "account_signed_in",
     // Answered by the browser's own watch of the terminal (`serve::Server::handle_viewer`).
     "write",
     "resize",
@@ -110,6 +111,7 @@ pub const ALLOWED: &[&str] = &[
     "chat_sign_in",
     "chat_new_session",
     "set_task_account",
+    "follow_chosen_account",
     "agent_models",
     "create_task",
     "history_agents",

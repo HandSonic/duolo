@@ -773,6 +773,12 @@ impl Session {
         }
     }
 
+    /// Its turn is over ([`Session::reported`] says done) with commands left running in the background, which end with it.
+    pub fn commands_left(&self) -> bool {
+        let reported = self.reported.lock().unwrap_or_else(|p| p.into_inner());
+        *reported == Some(Reported::Working) && self.turn_over.load(Ordering::Relaxed)
+    }
+
     /// Its hooks say the turn ended with only commands left running in the background (`true`), or that a turn
     /// started (`false`). Claude Code keeps reporting working until those commands end, though it has answered and
     /// waits for the next message. Counts only while it reports working, and until it reports anything else.
@@ -1348,9 +1354,10 @@ mod tests {
                       printf '\\033]7501;state=working\\007'; sleep 10";
         let mut session = Session::spawn(spec("sh", &["-c", script])).unwrap();
         wait_until(|| session.working_reports() == 1);
+        assert!(!session.commands_left());
         session.set_turn_over(true);
         assert_eq!(session.state(), AgentState::Idle);
-        assert!(session.is_ready_for_input());
+        assert!(session.is_ready_for_input() && session.commands_left());
         session.write(b"x").unwrap();
         wait_until(|| session.working_reports() == 2);
         assert_eq!(session.state(), AgentState::Idle, "still only the command: it says working again");
@@ -1361,6 +1368,7 @@ mod tests {
         session.write(b"x").unwrap();
         wait_until(|| *session.reported.lock().unwrap() == Some(Reported::Done));
         session.set_turn_over(true);
+        assert!(!session.commands_left(), "they ended");
         session.write(b"x").unwrap();
         wait_until(|| session.working_reports() == 3);
         assert_eq!(session.state(), AgentState::Running, "said late, it doesn't hide the next turn");

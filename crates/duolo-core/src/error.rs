@@ -157,6 +157,13 @@ pub enum UserError {
     /// A phone's handoff was confirmed for a writer or status that changed since (`HandoffSeen`).
     #[error("the task changed since it was looked at")]
     TaskChanged,
+    /// The account to go on with isn't the one chosen for the agent any more.
+    #[error("another account was chosen meanwhile")]
+    AccountChanged,
+    /// Which session the task's conversation is in isn't known, or it can't be resumed: started again, its agent couldn't
+    /// go on with it.
+    #[error("the session of task {task:?} is not known, so it was not started again")]
+    WouldStartOver { task: String },
     #[error("task not found")]
     TaskNotFound,
     #[error("the task is being closed")]
@@ -549,6 +556,8 @@ impl UserError {
             Self::CommandUnconfirmed => "commandUnconfirmed",
             Self::ReviewChanged => "reviewChanged",
             Self::TaskChanged => "taskChanged",
+            Self::AccountChanged => "accountChanged",
+            Self::WouldStartOver { .. } => "wouldStartOver",
             Self::TaskNotFound => "taskNotFound",
             Self::TaskClosing => "taskClosing",
             Self::Quitting => "quitting",
@@ -750,6 +759,9 @@ impl UserError {
             Self::PluginSourceInvalid { location, detail } | Self::PluginFetchFailed { location, detail } => {
                 params.insert("location", location.clone());
                 params.insert("detail", detail.clone());
+            }
+            Self::WouldStartOver { task } => {
+                params.insert("task", task.clone());
             }
             Self::AcpNoBuild { agent } | Self::AcpNotListed { agent } | Self::ChooseAccount { agent } => {
                 params.insert("agent", agent.clone());
@@ -1169,6 +1181,8 @@ mod tests {
             UserError::HostTooOld { host: "h".into() },
             UserError::ReviewChanged,
             UserError::TaskChanged,
+            UserError::AccountChanged,
+            UserError::WouldStartOver { task: "a".into() },
             UserError::HostDisconnected { host: "h".into() },
             UserError::HostNotResponding { host: "h".into() },
             UserError::HostOtherBuild { host: "h".into(), theirs: "1".into(), ours: "2".into() },

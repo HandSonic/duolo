@@ -1464,6 +1464,18 @@ pub fn localhost_enabled(settings: &duolo_core::Settings) -> bool {
 mod tests {
     use super::*;
 
+    /// `work` looks for no program while it holds the engine. Where programs are is known to the whole process, which
+    /// forgets it when another test opens an engine meanwhile: tried again then. One that looks does so every time.
+    fn looks_for_nothing(state: &HostState, work: impl Fn()) {
+        let quiet = (0..20).any(|_| {
+            look_up_agents(state);
+            let calls = duolo_engine::held::slow_calls();
+            work();
+            duolo_engine::held::slow_calls() == calls
+        });
+        assert!(quiet, "looked for a program under the engine's lock");
+    }
+
     #[test]
     fn bot_overview_separates_the_running_account_from_the_saved_pin_and_preserves_waits() {
         use crate::view::AccountNoteView;
@@ -1476,23 +1488,37 @@ mod tests {
         let opts = duolo_engine::TaskOptions { writer: Some(kind), ..Default::default() };
         let id = engine.create_task_with(&project, "", &opts).unwrap();
         let state = HostState::new(engine);
-        look_up_agents(&state);
-        let calls = duolo_engine::held::slow_calls();
-        {
+        looks_for_nothing(&state, || {
             let mut engine = state.engine();
+            engine.set_agent_packages(|_| true);
             let mut snapshot = state.snapshot(&mut engine);
             snapshot.bot = Some(id.0);
             let row = &mut snapshot.projects[0].tasks[0];
             row.started_account = Some("running".into());
             row.account = Some(String::new());
-            row.account_note =
-                Some(AccountNoteView::Waiting { seq: 18, agent: "Test".into(), until: None, choose: false });
+            row.account_note = Some(AccountNoteView::Waiting {
+                seq: 18,
+                agent: "Test".into(),
+                until: None,
+                choose: false,
+                signed_out: false,
+            });
             let overview = state.phone.overview(&mut engine, &snapshot);
             let task = &overview.tasks[0];
             assert_eq!(task.account, Some(duolo_engine::account_token("running")));
             assert!(task.account_pinned);
             assert_eq!(task.pinned_account.as_deref(), Some(""));
             assert_eq!(task.waiting, ["quota-18"]);
+            let said = |note: AccountNoteView| {
+                let row = crate::view::TaskView { account_note: Some(note), ..snapshot.projects[0].tasks[0].clone() };
+                crate::reminders::word(&snapshot, &row, &["quota-18".into()]).unwrap().text
+            };
+            let waits = |choose, signed_out| {
+                said(AccountNoteView::Waiting { seq: 18, agent: "Test".into(), until: None, choose, signed_out })
+            };
+            assert!(waits(false, false).contains("on every account"));
+            assert!(waits(false, true).contains("sign in again"), "{}", waits(false, true));
+            assert!(waits(true, true).contains("choose an account"), "{}", waits(true, true));
             let row = &mut snapshot.projects[0].tasks[0];
             row.account = Some("next".into());
             row.account_note = Some(AccountNoteView::Failed { seq: 19, agent: "Test".into(), to: "next".into() });
@@ -1501,8 +1527,7 @@ mod tests {
             assert_eq!(overview.tasks[0].waiting, ["restart-19"]);
             engine.set_agent_packages(|_| false);
             assert_eq!(state.phone.overview(&mut engine, &snapshot).tasks[0].account, None);
-        }
-        assert_eq!(duolo_engine::held::slow_calls(), calls);
+        });
     }
 
     #[test]

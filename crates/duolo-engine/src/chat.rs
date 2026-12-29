@@ -336,7 +336,7 @@ impl Engine {
         Ok(())
     }
 
-    fn chat_never_started(&self, task: TaskId) -> bool {
+    pub(crate) fn chat_never_started(&self, task: TaskId) -> bool {
         let Ok(events) = self.live.log.since(task, 0) else { return false };
         matches!(
             events.iter().rev().map(|e| &e.kind).find(|kind| !matches!(kind, EventKind::Status { .. })),
@@ -432,6 +432,11 @@ impl Engine {
         let found: Vec<(AgentKey, Vec<Update>)> =
             self.chats.iter().map(|(key, chat)| (*key, chat.take_updates())).filter(|(_, u)| !u.is_empty()).collect();
         for (key, updates) in found {
+            // It called a tool: the model answered. Its words don't tell, they may be the error. Before the rest, which
+            // may say that the sign-in expired since.
+            if updates.iter().any(|u| matches!(u, Update::Entry(Entry::Tool { .. }))) {
+                self.sign_in_works(key);
+            }
             self.chat_updates(key, updates);
         }
     }
@@ -500,6 +505,7 @@ impl Engine {
                 }
                 Update::Detail(detail) => crate::chat_files::save_call(&self.paths, key.task, &detail),
                 Update::Failed(error) => limited |= self.agent_failed(key, &error, ""),
+                Update::Answered => self.sign_in_works(key),
                 // Running out of usage is said by switching accounts or waiting (`agent_failed`), not again as an error:
                 // switched at once (above), or reported while it already waits.
                 Update::TurnFailed(text) if !limited && !self.accounts.limits.busy(key) => {
@@ -924,6 +930,26 @@ mod tests {
         engine.record(task, EventKind::ConversationStarted);
         assert!(engine.chat_never_started(task));
         engine.shutdown();
+    }
+
+    /// Signed in again outside Duolo, an account is known to work once a turn got through, also one of words only.
+    #[test]
+    fn a_turn_that_got_through_says_that_its_account_is_signed_in() {
+        let (_dir, mut engine, project) = crate::engine::tests::engine_with_repo();
+        let codex = AgentKind("codex".into());
+        engine.set_auto_switch_account(true).unwrap();
+        let opts = crate::TaskOptions { writer: Some(codex.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        let first = duolo_agent::Account::default_account().id();
+        engine.new_account_dir(&codex).unwrap();
+        assert!(engine.signed_out(&codex, &first).is_some());
+        assert!(engine.accounts.limits.is_out(&codex, &first));
+        engine.chat_updates(key, vec![Update::Entry(Entry::Agent("Please sign in".into()))]);
+        assert!(engine.accounts.limits.is_out(&codex, &first), "its words don't tell");
+        engine.use_account(key, duolo_agent::Account::default_account());
+        engine.chat_updates(key, vec![Update::Answered]);
+        assert!(!engine.accounts.limits.is_out(&codex, &first));
     }
 
     #[test]
@@ -2634,7 +2660,9 @@ submit_delay_ms = 400
 
     #[test]
     fn restarting_after_a_limit_keeps_chat_findings_tracked() {
-        check_finding_handoff(|engine, key| engine.restart_after_limit(key, "", crate::Account::default_account()));
+        check_finding_handoff(|engine, key| {
+            engine.restart_after_limit(key, "", crate::Cause::RanOut, crate::Account::default_account());
+        });
     }
 
     fn check_finding_handoff(restart: impl FnOnce(&mut Engine, AgentKey)) {

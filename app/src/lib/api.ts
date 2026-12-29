@@ -267,10 +267,14 @@ export interface ModelNote {
  * accounts by folder (empty for the default one).
  */
 export type AccountNote =
-  | { kind: "waiting"; seq: number; agent: string; until: number | null; choose?: boolean }
+  /** `signedOut`: the sign-in of its account expired, and the others ran out. Not said by an older host. */
+  | { kind: "waiting"; seq: number; agent: string; until: number | null; choose?: boolean; signedOut?: boolean }
   | { kind: "failed"; seq: number; agent: string; to: string }
-  /** `apart`: in a new session, as the new account can't open the old one's conversations. Missing from an older host. */
-  | { kind: "switched"; seq: number; agent: string; from: string; to: string; apart?: boolean };
+  /**
+   * `apart`: in a new session, as the new account can't open the old one's conversations. `signedOut`: `from` didn't run
+   * out, its sign-in expired. An older host says neither.
+   */
+  | { kind: "switched"; seq: number; agent: string; from: string; to: string; apart?: boolean; signedOut?: boolean };
 
 /** 换账号时开的新会话：事件编号（关掉提示时按它记住）、原来会话的上下文和模型窗口（token）。 */
 export interface FreshSession {
@@ -1237,6 +1241,8 @@ export interface AgentPlugin {
   accounts: boolean;
   /** When one of them runs out the next takes over by itself. Not said by a remote host of an older version, where all did. */
   switchesAccounts?: boolean;
+  /** One account can't open another's conversations: going on with another starts a new session. Not said by an older host. */
+  sessionsApart?: boolean;
   /** Settings → AI accounts has something to show or do about its account. A remote host of an older version says neither. */
   hasAccount?: boolean;
   /** What to type in it to sign in, when it has no command for that (`/login`). */
@@ -2028,6 +2034,12 @@ export const api = {
   /** The account the task's writer uses (null: the one chosen for the agent), from its next start, or now (`restart`). */
   setTaskAccount: (task: number, account: string | null, restart: boolean) =>
     invoke<void>("set_task_account", { task, account, restart }),
+  /**
+   * The task's running writer goes on with `account`, just chosen for its kind; an error when either is another one by now.
+   * `dropDraft`: the user knows that what is typed in its terminal and not sent is lost. Without it, such text is an error.
+   */
+  followChosenAccount: (writer: AgentRef, account: string, dropDraft: boolean) =>
+    invoke<void>("follow_chosen_account", { ...writer, account, dropDraft }),
   /** 在任务里开一个终端（用户自己的 shell，在任务的工作目录里）。返回它的编号。 */
   openShell: (task: number) => invoke<number>("open_shell", { task }),
   /** A shell in the task with the agent's start command typed, not run; returns the shell. */
@@ -2308,7 +2320,7 @@ export const api = {
   /**
    * Installs or updates an agent, or signs in to an account, in a terminal of its own; returns which run this is
    * (it ends with a `setup-exit` event carrying that number). Signing in, `account` is the account to sign in to, or
-   * `new` to add one, and the `account` returned is the new account's folder.
+   * `new` to add one, and the `account` returned is the new account's folder; `signsIn` is the account being signed in to.
    * `chatLogin` runs the sign-in method `chat.method` that task `chat.task`'s chat-mode writer offered; `fix` has
    * agent `helper` install it.
    */
@@ -2324,7 +2336,7 @@ export const api = {
   ) {
     const channel = new Channel<ArrayBuffer | number[]>();
     channel.onmessage = (data) => onData(data instanceof ArrayBuffer ? new Uint8Array(data) : Uint8Array.from(data));
-    return invoke<{ run: number; account: string | null }>("setup_start", {
+    return invoke<{ run: number; account: string | null; signsIn?: string }>("setup_start", {
       agent,
       step,
       account: account ?? null,
@@ -2358,6 +2370,8 @@ export const api = {
   /** How many were taken off the list and can be brought back. */
   removedAccounts: (agent: string) => invoke<number>("removed_accounts", { agent }),
   restoreAccounts: (agent: string) => invoke<void>("restore_accounts", { agent }),
+  /** The account was signed in in the setup dialog: switching may use it again. */
+  accountSignedIn: (agent: string, id: string) => invoke<void>("account_signed_in", { agent, id }),
   /** The user was in the agent to use a reset (`SetupStep` `limitReset`): what waits for the account goes on if so. */
   limitResetUsed: (agent: string, id: string) => invoke<boolean>("limit_reset_used", { agent, id }),
   /** Spends one of the account's usage-limit resets (Codex's); what it did. */

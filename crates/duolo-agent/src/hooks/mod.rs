@@ -43,8 +43,8 @@ pub enum HookEvent {
     Session(String),
     /// It asks for approval: the tool, and what for (a file path, a command).
     Approval { tool: String, target: String },
-    /// The turn of `session` (empty when not told) stopped on an error: its kind (a spent account, see the plugin's
-    /// `[account].limit_errors`).
+    /// The turn of `session` (empty when not told) stopped on an error: its kind (a spent or signed-out account,
+    /// see the plugin's `[account].limit_errors` and `sign_in_errors`).
     Failed { error: String, session: String },
     /// The turn stopped on an error it doesn't give the kind of, with the model it ran on: reading the usage tells
     /// whether that ran out (see the plugin's `[account].checks_usage`).
@@ -60,6 +60,8 @@ pub enum HookEvent {
     /// The turn ended though the agent may go on reporting working, for commands it left running in the background:
     /// it takes the next message. Claude Code says what is left: not this while an agent of its own still works.
     TurnOver,
+    /// A turn got through: the model answered, so the account it runs with is signed in. Nothing else follows from it.
+    Answered,
 }
 
 /// One event to install: its name, and the tools it is for (a matcher), if only some.

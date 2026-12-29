@@ -141,11 +141,15 @@ pub struct AccountSpec {
     pub sign_in: Vec<String>,
     /// 别的软件里登录好的账号文件夹，路径里可以有一段 `*`（每个账号一个）。`name` 是软件名。
     pub import: Vec<AppSpec>,
-    /// 额度用完时它报的错误类型（钩子、聊天协议里的），遇到时可以换个账号接着做。
+    /// The kinds of error it reports (hooks, chat protocol) when the account ran out of usage: it can go on with
+    /// another account.
     pub limit_errors: Vec<String>,
     /// Its failed turns don't say whether usage ran out ([`crate::HookEvent::TurnFailed`]): after one the account's
     /// usage is read, and only a window at its limit counts as run out.
     pub checks_usage: bool,
+    /// The kinds of error it reports when the account's sign-in expired or was refused: it can go on with another
+    /// account too, but waiting doesn't bring this one back.
+    pub sign_in_errors: Vec<String>,
     /// Usage source id resolved against enabled providers. Missing sources leave the account usable.
     pub usage: Option<String>,
     /// What the user can save in Settings for reading the usage (an API key, a browser cookie), when the sign-in itself
@@ -159,6 +163,9 @@ pub struct AccountSpec {
     /// A model provider of the user's own set in its config (an API key from an environment variable): then it
     /// needs no sign-in, and the sign-in check, which knows only its own accounts, is not asked.
     pub own_provider: Option<OwnProviderSpec>,
+    /// How the user gives it a key of their own instead of the account's sign-in: `sign_in_errors` are then about that
+    /// key, which every account shares, and nothing is switched.
+    pub own_key: Option<OwnKeySpec>,
 }
 
 /// One value the user can save for an account's usage source, which reads it as the variable `env`
@@ -219,6 +226,30 @@ pub struct OwnProviderSpec {
     pub file: String,
     pub key: String,
     pub builtin: Vec<String>,
+}
+
+/// Where a key of the user's own comes from: one of `vars`, in the agent's environment or in the `env` object of the JSON
+/// file `settings` in the account's folder, or that file's top-level `setting` (a command that prints the key). The same
+/// in `folder_settings`, files it reads in the folder it runs in. `declined`: the user may have told it not to use one.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OwnKeySpec {
+    pub vars: Vec<String>,
+    pub settings: Option<String>,
+    pub setting: Option<String>,
+    pub folder_settings: Vec<String>,
+    pub declined: Option<DeclinedKeySpec>,
+}
+
+/// In the terminal it asks once whether to use the key in `var`, and keeps the ends of those the user declined in the
+/// JSON `file`, in the list at `list` (a JSON pointer). `file` is in the account's folder (`home_env`), or in the user's
+/// home without one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclinedKeySpec {
+    pub var: String,
+    pub file: String,
+    pub list: String,
 }
 
 /// 一个桌面客户端：名字和各系统上可能装在哪里。路径里 `~` 是家目录，`{变量名}` 换成环境变量。

@@ -670,23 +670,24 @@ mod tests {
     }
 
     /// A profile that keeps printing is cut off at the timeout; one that printed the end marker is done at once.
+    ///
+    /// The system's own shell reads it: macOS checks an executable it hasn't seen before it runs, one after another, so
+    /// a script written here as the shell started seconds late while something else was being built.
     #[test]
     fn a_shell_that_keeps_printing_is_not_waited_for() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let shell = dir.path().join("shell");
-        let write = |script: &str| {
-            std::fs::write(&shell, script).unwrap();
-            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let env: HashMap<OsString, OsString> =
+            [("PATH".into(), "/usr/bin:/bin".into()), ("HOME".into(), home.path().into())].into();
+        let read = |profile: &str, timeout: Duration| {
+            std::fs::write(home.path().join(".profile"), profile).unwrap();
+            let started = std::time::Instant::now();
+            let vars = login_env_of("/bin/sh", timeout, Some(&env));
+            assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+            vars
         };
-        write("#!/bin/sh\nwhile :; do echo noise; done\n");
-        let started = std::time::Instant::now();
-        assert!(login_env_of(shell.to_str().unwrap(), Duration::from_secs(1), None).is_none());
-        assert!(started.elapsed() < Duration::from_secs(5));
-        write(&format!("#!/bin/sh\nprintf '{BEGIN}PATH=/bin\\000{END}'\nwhile :; do echo noise; done\n"));
-        let started = std::time::Instant::now();
-        assert!(login_env_of(shell.to_str().unwrap(), SLOW_TIMEOUT, None).is_some());
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(read("while :; do echo noise; done\n", Duration::from_secs(1)).is_none());
+        let printed = format!("printf '{BEGIN}PATH=/bin\\000{END}'\nwhile :; do echo noise; done\n");
+        assert!(read(&printed, SLOW_TIMEOUT).is_some());
     }
 
     /// A file already at the name it would take is left alone; the one it makes is gone once opened.

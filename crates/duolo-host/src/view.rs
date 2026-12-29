@@ -317,14 +317,22 @@ pub struct ModelNoteView {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum AccountNoteView {
     /// `until`: when usage is back (Unix milliseconds), when known. `choose`: no account is left it may go on with by
-    /// itself, so the user chooses one.
+    /// itself, so the user chooses one. `signed_out`: its account's sign-in expired, and the others ran out.
     #[serde(rename_all = "camelCase")]
-    Waiting { seq: u64, agent: String, until: Option<u64>, choose: bool },
+    Waiting { seq: u64, agent: String, until: Option<u64>, choose: bool, signed_out: bool },
     #[serde(rename_all = "camelCase")]
     Failed { seq: u64, agent: String, to: String },
     /// `apart`: in a new session, as the new account can't open the old one's conversations.
     #[serde(rename_all = "camelCase")]
-    Switched { seq: u64, agent: String, from: String, to: String, apart: bool },
+    Switched {
+        seq: u64,
+        agent: String,
+        from: String,
+        to: String,
+        apart: bool,
+        /// `from` was signed out, not out of usage.
+        signed_out: bool,
+    },
 }
 
 /// 换账号时开的新会话：事件编号（关掉提示时按它记住）、原来会话的上下文和模型窗口（token）。
@@ -1002,6 +1010,8 @@ pub struct PluginView {
     pub accounts: bool,
     /// When one of them runs out it says so, and the next takes over by itself (`Plugin::reports_limits`).
     pub switches_accounts: bool,
+    /// One can't open another's conversations: going on with another starts a new session (`Plugin::sessions_apart`).
+    pub sessions_apart: bool,
     /// Settings → AI accounts has something to show or do about its account (`Plugin::has_account`).
     pub has_account: bool,
     /// What to type in it to sign in, when it has no command for that (`Plugin::login_command`).
@@ -1053,7 +1063,8 @@ impl PluginView {
             chat: plugin.chat().is_some(),
             reviews_read_only: !custom_review && plugin.reviews_read_only(),
             accounts: plugin.account_env().is_some(),
-            switches_accounts: plugin.account_env().is_some() && plugin.reports_limits(),
+            switches_accounts: plugin.switches_accounts(),
+            sessions_apart: plugin.account_env().is_some() && plugin.sessions_apart(),
             has_account: plugin.has_account(),
             login_command: plugin.login_command().map(Into::into),
             reset_command: plugin.reset_command().map(Into::into),
@@ -1677,6 +1688,7 @@ fn account_note(
             agent: wait.kind.0.clone(),
             until,
             choose: wait.needs_choice,
+            signed_out: wait.cause == duolo_engine::Cause::SignedOut,
         });
     }
     let switched = digest.switched.as_ref()?;
@@ -1694,7 +1706,14 @@ fn account_note(
     if engine.started_account(key).is_some_and(|now| now != to) {
         return None;
     }
-    Some(AccountNoteView::Switched { seq: switched.seq, agent: kind.0, from, to, apart: switched.apart })
+    Some(AccountNoteView::Switched {
+        seq: switched.seq,
+        agent: kind.0,
+        from,
+        to,
+        apart: switched.apart,
+        signed_out: switched.signed_out,
+    })
 }
 
 /// `base` is the task's base now: a round that compared with another names it in `stale_base`.
