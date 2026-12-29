@@ -469,6 +469,31 @@ it("keeps the change and says so when its row is gone, and asks before closing i
   }
 });
 
+it("keeps the first match selectable when ArrowDown precedes a table search reply", async () => {
+  const w = await open({
+    library: [entry("a", "A")],
+    run: (op) => op.action === "schema" && !op.table
+      ? answer([], [["main", op.search ? "orders" : "items"]], { truncated: !op.search })
+      : null,
+  });
+  try {
+    await w.click(w.box.querySelector<HTMLElement>(".db-address")!);
+    const input = w.box.querySelector<HTMLInputElement>(".db-quick input")!;
+    const press = (key: string) => act(async () => void input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+    const release = w.hold("run");
+    await act(async () => type(input, "orders"));
+    await press("ArrowDown");
+    await w.settle(180);
+    expect(w.all(".db-quick [role=option]")).toHaveLength(0);
+    await release();
+    expect(w.all(".db-quick .is-on")).toHaveLength(1);
+    await press("Enter");
+    expect(w.box.querySelector('.db-tabbar [aria-selected="true"]')?.textContent).toBe("orders");
+  } finally {
+    await w.close();
+  }
+});
+
 it("goes to a table by name", async () => {
   const w = await open({ library: [entry("a", "A")] });
   try {
