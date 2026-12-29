@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "Quốc tế",
   "account.regionChina": "Trung Quốc đại lục",
   "error.accountNotFound": "Tài khoản này không còn nữa. Mở lại danh sách tài khoản rồi thử lại.",
+  "error.accountNotMoved": "Tài khoản vẫn còn trong danh sách vì không di chuyển được thư mục {path} ({detail}). Tài khoản có thể đã đăng xuất. Hãy đóng chương trình đang dùng thư mục (agent, terminal, trình soạn thảo) rồi xóa tài khoản lại.",
   "error.chooseAccount": "{agent} không khởi động được sau khi chuyển tài khoản, và các tài khoản còn lại đã được loại khỏi chuyển đổi tự động. Hãy chọn một tài khoản để tiếp tục, hoặc chọn “Thử lại” ở đầu tác vụ để dùng tài khoản hiện tại.",
   "error.unsupportedEffort": "Mô hình này không hỗ trợ mức độ suy luận đã chọn. Hãy làm mới danh sách mô hình và chọn mức khác.",
   "error.modelInvalid": "Đây không phải tên mô hình: nó bắt đầu bằng “-” hoặc chứa khoảng trắng hay ký tự điều khiển. Hãy chọn một mô hình trong danh sách.",

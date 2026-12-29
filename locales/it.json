@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "Internazionale",
   "account.regionChina": "Cina continentale",
   "error.accountNotFound": "Questo account non esiste più. Riapri l'elenco degli account e riprova.",
+  "error.accountNotMoved": "L'account è ancora nell'elenco perché non è stato possibile spostare la sua cartella {path} ({detail}). Potrebbe essere già disconnesso. Chiudi ciò che usa la cartella (un agente, un terminale, un editor), poi rimuovi di nuovo l'account.",
   "error.chooseAccount": "{agent} non è riuscito a partire dopo il cambio di account e gli account rimasti sono esclusi dal cambio automatico. Scegli un account per continuare, o «Riprova» in cima all'attività per usare quello attuale.",
   "error.unsupportedEffort": "Questo modello non supporta il livello di sforzo di ragionamento selezionato. Aggiorna l’elenco dei modelli e scegli un altro livello.",
   "error.modelInvalid": "Non è il nome di un modello: inizia con «-» o contiene spazi o caratteri di controllo. Scegli un modello dall'elenco.",

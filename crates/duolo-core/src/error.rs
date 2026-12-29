@@ -113,6 +113,8 @@ pub enum UserError {
     AgentFilesFailed { path: String, detail: String },
     #[error("the account is gone")]
     AccountNotFound,
+    #[error("cannot move the account's folder {path}, so the account stays, maybe signed out: {detail}")]
+    AccountNotMoved { path: String, detail: String },
     #[error("{agent} couldn't start after switching accounts, and no account is left that it may switch to by itself")]
     ChooseAccount { agent: String },
     #[error("the model does not support that reasoning effort")]
@@ -510,6 +512,7 @@ impl UserError {
             Self::SessionUnknown => "sessionUnknown",
             Self::AgentFilesFailed { .. } => "agentFilesFailed",
             Self::AccountNotFound => "accountNotFound",
+            Self::AccountNotMoved { .. } => "accountNotMoved",
             Self::ChooseAccount { .. } => "chooseAccount",
             Self::UnsupportedEffort => "unsupportedEffort",
             Self::ModelInvalid => "modelInvalid",
@@ -710,7 +713,7 @@ impl UserError {
             Self::VoiceNotConfigured | Self::LinkNotConfigured | Self::ReviewNotConfigured => {
                 params.insert("config", data_path(|paths| paths.config_file()));
             }
-            Self::AgentFilesFailed { path, detail } => {
+            Self::AgentFilesFailed { path, detail } | Self::AccountNotMoved { path, detail } => {
                 params.insert("path", path.clone());
                 params.insert("detail", detail.clone());
             }
@@ -1011,6 +1014,7 @@ mod tests {
             UserError::SessionUnavailable,
             UserError::AgentFilesFailed { path: "p".into(), detail: "d".into() },
             UserError::AccountNotFound,
+            UserError::AccountNotMoved { path: "/x".into(), detail: "busy".into() },
             UserError::ChooseAccount { agent: "a".into() },
             UserError::UnsupportedEffort,
             UserError::ModelInvalid,

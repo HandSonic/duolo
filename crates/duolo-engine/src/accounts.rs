@@ -200,15 +200,19 @@ impl OwnFolder {
         if !holds_files(&self.dir) {
             return Ok(std::fs::remove_dir_all(&self.dir)?);
         }
-        // Before the move: a sign-in in the credential store goes by the folder's path.
+        // Whatever can fail comes before the sign-out, except the move: a sign-in in the credential store goes by the
+        // folder's path.
+        let name = self.dir.file_name().ok_or(UserError::AccountNotFound)?.to_string_lossy();
+        let kept = self.keep_in.join(format!("{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&self.keep_in)?;
         self.sign_out();
-        let Self { plugin, dir, keep_in, .. } = self;
         // Move the whole profile in one operation: the database, WAL and other session files stay together.
         // If the move fails, leave the original untouched. Never enumerate backups as active accounts.
-        std::fs::create_dir_all(&keep_in)?;
-        let name = dir.file_name().ok_or(UserError::AccountNotFound)?.to_string_lossy();
-        let kept = keep_in.join(format!("{name}-{}", uuid::Uuid::new_v4()));
-        std::fs::rename(&dir, &kept)?;
+        std::fs::rename(&self.dir, &kept).map_err(|err| UserError::AccountNotMoved {
+            path: self.dir.display().to_string(),
+            detail: err.to_string(),
+        })?;
+        let plugin = self.plugin;
         plugin.delete_sign_in(&kept);
         if !holds_files(&kept) {
             let _ = std::fs::remove_dir_all(&kept);
@@ -1212,6 +1216,49 @@ mod tests {
             assert!(kept.path().join("history.db").is_file() && !kept.path().join("auth.json").exists());
         }
     }
+    /// Nothing is signed out when there is nowhere to move the folder to; when only the move fails, the user hears that
+    /// the account is still there and may be signed out.
+    #[cfg(unix)]
+    #[test]
+    fn an_account_that_cannot_be_moved_stays_and_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = duolo_core::Paths::at(dir.path().join("home"));
+        let (plugin, program, log) = (paths.agents().join("toy"), dir.path().join("toy"), dir.path().join("log"));
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(&program, format!("#!/bin/sh\necho out >> {:?}\n", log.display().to_string())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let manifest = format!(
+            "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\nhome = '~/.toy'\n\
+             logout_args = ['logout']\n",
+            program.display().to_string()
+        );
+        std::fs::write(plugin.join("agent.toml"), manifest).unwrap();
+        let kind = AgentKind("toy".into());
+        let engine = Engine::open(paths).unwrap();
+        let account = engine.new_account_dir(&kind).unwrap();
+        std::fs::write(account.join("history.db"), "x").unwrap();
+        let engine = std::sync::Mutex::new(engine);
+        let remove = || crate::ops::remove_account(&engine, &kind, &account.display().to_string());
+        let removed = dir.path().join("home/removed-accounts");
+
+        std::fs::write(&removed, "in the way").unwrap();
+        remove().unwrap_err();
+        assert!(!log.exists(), "signed out, though it could not be removed");
+
+        std::fs::remove_file(&removed).unwrap();
+        std::fs::create_dir_all(removed.join("toy")).unwrap();
+        std::fs::set_permissions(removed.join("toy"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = remove().unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(UserError::AccountNotMoved { .. })), "{err:#}");
+        assert!(log.exists() && account.join("history.db").exists());
+        assert_eq!(crate::held::lock(&engine).accounts_of(&kind).unwrap().len(), 2);
+
+        std::fs::set_permissions(removed.join("toy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        remove().unwrap();
+        assert!(!account.exists());
+    }
+
 
     /// The folder is put away without the engine: what the user chose meanwhile stays chosen.
     #[test]

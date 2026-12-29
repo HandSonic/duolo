@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "國際版",
   "account.regionChina": "中國大陸",
   "error.accountNotFound": "這個帳號已經不在了。重新打開帳號列表再試。",
+  "error.accountNotMoved": "帳號還在列表裡：它的資料夾 {path} 沒能移走（{detail}）。它可能已經登出。請關閉佔用這個資料夾的程式（Agent、終端機、編輯器），再移除一次。",
   "error.chooseAccount": "{agent} 換帳號後沒能啟動，剩下的帳號都被你設為不參與自動切換。請選一個帳號繼續，或點任務頂部的「重試」使用目前的帳號。",
   "error.unsupportedEffort": "這個模型不支援所選的思考強度。請重新整理模型清單，選擇其他強度。",
   "error.modelInvalid": "這不是模型名稱：它以「-」開頭，或包含空格、控制字元。請從清單中選擇模型。",

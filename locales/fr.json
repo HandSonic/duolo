@@ -1141,6 +1141,7 @@
   "account.regionGlobal": "International",
   "account.regionChina": "Chine continentale",
   "error.accountNotFound": "Ce compte n'existe plus. Rouvrez la liste des comptes et réessayez.",
+  "error.accountNotMoved": "Le compte est toujours dans la liste, car son dossier {path} n’a pas pu être déplacé ({detail}). Il est peut-être déjà déconnecté. Fermez ce qui utilise le dossier (un agent, un terminal, un éditeur), puis supprimez de nouveau le compte.",
   "error.chooseAccount": "{agent} n’a pas pu démarrer après le changement de compte, et les comptes restants sont exclus du changement automatique. Choisissez un compte pour continuer, ou « Réessayer » en haut de la tâche pour utiliser le compte actuel.",
   "error.unsupportedEffort": "Ce modèle ne prend pas en charge le niveau d’effort de raisonnement sélectionné. Actualisez la liste des modèles et choisissez un autre niveau.",
   "error.modelInvalid": "Ce n'est pas un nom de modèle : il commence par « - » ou contient des espaces ou des caractères de contrôle. Choisissez un modèle dans la liste.",
