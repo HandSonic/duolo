@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowDown, ArrowUp, ArrowUpRight, Maximize2 } from "lucide-react";
 import { useT } from "../../i18n";
@@ -58,7 +58,7 @@ export function Grid({ label, columns, rows, selected, onSelect, cursor, onCurso
   const t = useT();
   const box = useRef<HTMLDivElement>(null);
   const anchor = useRef(0);
-  const [editing, setEditing] = useState<(Cell & { start: string }) | null>(null);
+  const [editing, setEditing] = useState<(Cell & { record: GridRow; start: string }) | null>(null);
   const [context, setContext] = useState<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
   const picked = useMemo(() => new Set(selected), [selected]);
   const range = (a: number, b: number) => Array.from({ length: Math.abs(b - a) + 1 }, (_, i) => Math.min(a, b) + i);
@@ -79,16 +79,15 @@ export function Grid({ label, columns, rows, selected, onSelect, cursor, onCurso
     if (el.offsetLeft - number < view.scrollLeft) view.scrollLeft = el.offsetLeft - number;
     else if (el.offsetLeft + el.offsetWidth > view.scrollLeft + view.clientWidth) view.scrollLeft = Math.min(el.offsetLeft - number, el.offsetLeft + el.offsetWidth - view.clientWidth);
   }, [cursor]);
-  // Another page or fewer rows: the one edited may be gone.
-  useEffect(() => {
-    if (editing && !rows[editing.row]) setEditing(null);
-  }, [rows, editing]);
+  // A new page or sort can put a different record at the same index. Retire its editor before rendering it.
+  if (editing && rows[editing.row] !== editing.record) setEditing(null);
 
   const canEdit = (cell: Cell) => !!editable?.(cell);
   const edit = (cell: Cell, start?: string) => {
     if (!canEdit(cell)) return onOpen && rows[cell.row].cut?.has(cell.column) ? onOpen(cell) : undefined;
     // At once: the key that started it is typed into the box, an input method's too.
-    flushSync(() => setEditing({ ...cell, start: start ?? rows[cell.row].cells[cell.column] ?? "" }));
+    const record = rows[cell.row];
+    flushSync(() => setEditing({ ...cell, record, start: start ?? record.cells[cell.column] ?? "" }));
   };
   const finish = (value: string | null, move?: number) => {
     if (!editing) return;

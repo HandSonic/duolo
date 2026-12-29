@@ -379,6 +379,49 @@ async function table(affected: (sql: string) => number, now: (string | null)[][]
   return { w, cell, edit };
 }
 
+it("doesn't carry an editor to a different row while turning pages", async () => {
+  const w = await open({
+    library: [entry("a", "A", { target: postgres })],
+    run: (op) => {
+      if (op.action !== "query" || !op.sql!.includes("items")) return null;
+      return op.sql!.includes("OFFSET 1") || op.sql!.includes("WHERE (")
+        ? answer(["id", "body"], [["2", "two"]])
+        : answer(["id", "body"], [["1", "one"]], { truncated: true });
+    },
+  });
+  const cell = () => w.box.querySelector<HTMLElement>('tr[data-row="0"] td:nth-child(3)')!;
+  const edit = () => act(async () => void cell().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  const editor = () => w.box.querySelector<HTMLInputElement>(".db-cell-box");
+  try {
+    await w.click(w.all(".db-item.is-table button")[0]);
+    const release = w.hold("run");
+    await w.press("Next page");
+    expect(cell().textContent).toBe("one");
+    await edit();
+    expect.soft(editor()).toBeNull();
+    await release();
+    expect(editor()).toBeNull();
+    expect(cell().textContent).toBe("two");
+    expect(w.box.querySelector(".db-pending")).toBeNull();
+    await edit();
+    expect(editor()!.value).toBe("two");
+    // Navigation without a blur must also retire an editor that was open before it began.
+    await w.press("Previous page");
+    expect(editor()).toBeNull();
+    expect(cell().textContent).toBe("one");
+    await w.press("Next page");
+    await edit();
+    await act(async () => type(editor()!, "second"));
+    await act(async () => editor()!.blur());
+    await w.click(w.box.querySelector<HTMLElement>(".db-foot .primary")!);
+    expect(w.ran().filter((op) => op.action === "execute").map((op) => op.sql)).toEqual([
+      `UPDATE "public"."items" SET "body" = 'second' WHERE "id" = 2`,
+    ]);
+  } finally {
+    await w.close();
+  }
+});
+
 it("forgets a selection on a discarded row before extending it again", async () => {
   const { w, cell } = await table(() => 1);
   try {
