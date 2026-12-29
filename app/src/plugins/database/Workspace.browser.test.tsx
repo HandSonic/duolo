@@ -686,6 +686,51 @@ it("doesn't lower what a task may do when it goes on before that was loaded", as
   await w.close();
 });
 
+it.each(["page", "failure", "re-add", "unchanged"])("applies a late refresh only to the original analysis block (%s)", async (outcome) => {
+  let finish!: () => void;
+  const wait = new Promise<void>((resolve) => { finish = resolve; });
+  let first = true;
+  const w = await open({
+    library: [entry("a", "A", { projects: ["shop"] })],
+    run(op) {
+      if (op.action !== "query") return null;
+      if (op.offset) return answer(["name"], [["next page"]]);
+      if (first) {
+        first = false;
+        return answer(["name"], [["first page"]], { truncated: true });
+      }
+      return wait.then(() => {
+        if (outcome === "failure") throw new Error("late failure");
+        return answer(["name"], [["refreshed"]]);
+      });
+    },
+  });
+  try {
+    await beside(w);
+    await w.query("SELECT name FROM items ORDER BY name");
+    await run(w);
+    await w.press("Add to analysis");
+    await w.press("All rows");
+    await w.press("Run all again");
+    if (outcome === "re-add") {
+      await w.press("Take out of the analysis");
+      await w.click(w.all(".db-tabbar [role=tab]").find((x) => x.textContent!.includes("Query 1"))!);
+      await w.press("Add to analysis");
+    } else if (outcome !== "unchanged") {
+      await w.press("Next page");
+    }
+    const analysis = w.box.querySelector(".db-analysis")!;
+    const before = outcome === "re-add" || outcome === "unchanged" ? "first page" : "next page";
+    expect(analysis.textContent).toContain(before);
+    await act(async () => finish());
+    expect(analysis.textContent).toContain(outcome === "unchanged" ? "refreshed" : before);
+    expect(analysis.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    finish();
+    await w.close();
+  }
+});
+
 it("keeps a result added while the others are read again", async () => {
   const w = await open({ library: [entry("a", "A", { projects: ["shop"] })], run: (op) => (op.action === "query" ? answer(["n", "v"], [["x", "1"], ["y", "2"]]) : null) });
   await beside(w);
