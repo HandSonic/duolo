@@ -80,6 +80,7 @@ function hunkHeader(h: FileDiff["hunks"][number]) {
 export function DiffView({
   file,
   diff,
+  error,
   comments,
   onAdd,
   onRemove,
@@ -87,6 +88,7 @@ export function DiffView({
 }: {
   file: FileChange;
   diff: FileDiff | null;
+  error?: string | null;
   comments: LineComment[];
   onAdd(c: LineComment): void;
   onRemove(c: LineComment): void;
@@ -121,6 +123,7 @@ export function DiffView({
     return comments.filter((c) => c.old === at.old && c.end === at.n);
   };
 
+  if (error) return <p className="review-note changes-empty changes-error selectable" role="alert">{error}</p>;
   if (!diff) return <p className="review-note changes-empty">{t("changes.loading")}</p>;
   const lo = picked ? Math.min(picked.a, picked.b) : -1;
   const hi = picked ? Math.max(picked.a, picked.b) : -1;
