@@ -1485,7 +1485,8 @@ mod tests {
             let row = &mut snapshot.projects[0].tasks[0];
             row.started_account = Some("running".into());
             row.account = Some(String::new());
-            row.account_note = Some(AccountNoteView::Waiting { seq: 18, agent: "Test".into(), until: None });
+            row.account_note =
+                Some(AccountNoteView::Waiting { seq: 18, agent: "Test".into(), until: None, choose: false });
             let overview = state.phone.overview(&mut engine, &snapshot);
             let task = &overview.tasks[0];
             assert_eq!(task.account, Some(duolo_engine::account_token("running")));

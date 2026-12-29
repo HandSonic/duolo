@@ -136,7 +136,12 @@ impl Engine {
     /// 用现在选的账号马上启动。原来的会话换下来，之后可以接回（[`Engine::resume_earlier_session`]）。
     /// 换上以后就返回 Ok，启动失败也一样。
     /// 不记代码的样子（git 不拿着锁做），接回时让它自己看 git。
-    pub(crate) fn fresh_session(&mut self, key: AgentKey, context: Context) -> Result<AgentKey> {
+    pub(crate) fn fresh_session(
+        &mut self,
+        key: AgentKey,
+        context: Context,
+        account: &duolo_agent::Account,
+    ) -> Result<AgentKey> {
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
         let current = task.agent(key.agent).ok_or(UserError::AgentNotRunning)?;
         let intro = format!(
@@ -152,8 +157,10 @@ carry over, so you get this handoff instead."
         let window = context.window.unwrap_or_default();
         self.record(key.task, EventKind::FreshSession { from: key.agent, to: new_id, tokens: context.tokens, window });
         let next = AgentKey { task: key.task, agent: new_id };
-        // 已经换上了：启动不了时任务里显示重新启动，不再退回去接原会话。
-        if let Err(err) = self.start_agent(next) {
+        // It has taken over: when it can't start, the task shows starting it again rather than going back to the
+        // earlier session.
+        self.note_turn(next);
+        if let Err(err) = self.spawn_as(next, false, Some(account)) {
             eprintln!("cannot start the fresh session: {err:#}");
         }
         Ok(next)

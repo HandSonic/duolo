@@ -161,6 +161,9 @@ pub struct Spec {
     /// How the text begins that ends a turn cut short by a lost connection, for an agent that reports such a turn as
     /// finished (`[chat].connection_errors` of its plugin). It is then told to go on.
     pub connection_errors: Vec<String>,
+    /// Words in the error a message is refused with that mean usage ran out (`[chat].limit_messages` of its plugin):
+    /// reported as [`Update::Failed`] with those words.
+    pub limit_messages: Vec<String>,
     /// How long to wait before each time in a row it is told to go on without getting any work done in between
     /// ([`CONTINUE_AFTER`]); after the last one the turn failed.
     pub continue_after: Vec<Duration>,
@@ -1432,6 +1435,11 @@ fn drive(link: &Link, driver: &dyn Driver, spec: &Spec) {
         }
         link.changed();
         let result = driver.prompt(link, &message);
+        if let Err(said) = &result {
+            if let Some(limit) = spec.limit_messages.iter().find(|words| said.contains(words.as_str())) {
+                link.failed(limit);
+            }
+        }
         let mut inner = link.inner();
         let error = result.is_ok().then(|| inner.conversation.cut_error(&spec.connection_errors)).flatten();
         // Handed over and never read: they go as messages of their own. (A process that is gone leaves them for the

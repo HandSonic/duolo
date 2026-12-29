@@ -34,6 +34,7 @@ mod kiro;
 mod muse;
 mod script;
 mod text;
+mod zcode;
 
 /// What Duolo uses from a hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,8 +43,14 @@ pub enum HookEvent {
     Session(String),
     /// It asks for approval: the tool, and what for (a file path, a command).
     Approval { tool: String, target: String },
-    /// The turn stopped on an error: its kind (a spent account, see the plugin's `[account].limit_errors`).
-    Failed(String),
+    /// The turn of `session` (empty when not told) stopped on an error: its kind (a spent account, see the plugin's
+    /// `[account].limit_errors`).
+    Failed { error: String, session: String },
+    /// The turn stopped on an error it doesn't give the kind of, with the model it ran on: reading the usage tells
+    /// whether that ran out (see the plugin's `[account].checks_usage`).
+    TurnFailed { model: String },
+    /// After running out of usage ([`HookEvent::Failed`]) `session` tried again by itself, and goes on.
+    UsageBack { session: String },
     /// A tool call starts: its id, the tool and its input (a form's questions, see the `ask` module).
     ToolStarted { id: String, tool: String, input: Value },
     /// A tool call ended (also failed): its id and the tool.
@@ -91,6 +98,7 @@ pub(crate) fn format(name: &str) -> Option<&'static dyn Format> {
         "kimi" => Some(&kimi::Kimi),
         "kiro" => Some(&kiro::Kiro),
         "muse" => Some(&muse::Muse),
+        "zcode" => Some(&zcode::Zcode),
         // No hook commands: a script of theirs reports the same events (see the `script` module).
         "opencode" => Some(&script::OPENCODE),
         "pi" => Some(&script::PI),

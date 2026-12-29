@@ -20,6 +20,13 @@ npm = "@minimax-ai/code"
 [account]
 login_args = ["login"]
 usage = "minimax"
+# Its sign-in has no key the usage can be asked with: one of the plan's API key and the console's cookie does.
+usage_keys = [
+  { env = "MINIMAX_API_KEY", kind = "api_key" },
+  { env = "MINIMAX_COOKIE", kind = "cookie" },
+  { env = "MINIMAX_GROUP_ID", kind = "group" },
+  { env = "MINIMAX_ENDPOINT_MODE", kind = "region" },
+]
 
 [start]
 prompt = "argument"
