@@ -116,6 +116,8 @@ export function SessionHistoryDialog(props: Props) {
     let active = true;
     setAgents(null);
     setListings({});
+    setCommands({});
+    setCopied("");
     setError(null);
     setSelected("");
     setLimit(PAGE);
@@ -133,7 +135,11 @@ export function SessionHistoryDialog(props: Props) {
           },
         );
       }
-    }, (err) => { if (active) setError(err); });
+    }, (err) => {
+      if (!active) return;
+      setAgents([]);
+      setError(err);
+    });
     return () => { active = false; };
   }, [scopeProject, scopeHost, all, revision]);
 
@@ -388,8 +394,8 @@ export function SessionHistoryDialog(props: Props) {
           </span>
         </div>
         <div className="history-list" ref={list}>
-          {error != null && !agents ? <p role="alert">{errorMessage(t, error)}</p>
-            : !agents ? <p role="status">{t("changes.loading")}</p>
+          {!agents ? <p role="status">{t("changes.loading")}</p>
+            : !agents.length && error != null ? <p role="alert">{errorMessage(t, error)}</p>
             : !agents.length ? <p>{t("history.noAgents")}</p>
             : !matches.length ? (loading ? null : <p>{t(sessions.length ? "settings.noMatch" : scope === "project" ? "history.empty" : "history.emptyAll")}</p>)
             : shown.map((row, index) => {
@@ -443,7 +449,7 @@ export function SessionHistoryDialog(props: Props) {
             <AlertCircle size={13} /> {t("history.failed", { names: failed.join(", ") })}
           </p>
         )}
-        {error != null && agents && (
+        {error != null && !!agents?.length && (
           <p className="history-warn" role="alert"><AlertCircle size={13} /> {errorMessage(t, error)}</p>
         )}
         {current && details && (
