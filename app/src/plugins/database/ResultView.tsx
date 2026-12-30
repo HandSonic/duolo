@@ -138,11 +138,13 @@ function Chart({ result, first, selected, onSelect }: { result: DatabaseResult; 
   const t = useT();
   const { columns, rows } = result;
   const metrics = useMemo(() => measures(result), [result]);
-  const [metric, setMetric] = useState(metrics[0].i);
-  const [hover, setHover] = useState<number | null>(null);
-  const [from, setFrom] = useState(0);
+  const [preferred, setPreferred] = useState(metrics[0].i);
+  const { i: metric, values } = metrics.find((m) => m.i === preferred) ?? metrics[0];
+  // The chosen column can carry over to another page, but a hover or drag belongs to these rows.
+  const [pointer, setPointer] = useState<{ result: DatabaseResult; hover: number; from: number | null } | null>(null);
+  const hover = pointer?.result === result ? pointer.hover : null;
+  const from = pointer?.result === result ? pointer.from : null;
   const format = useMemo(() => new Intl.NumberFormat(undefined, { maximumSignificantDigits: 10 }), []);
-  const values = (metrics.find((m) => m.i === metric) ?? metrics[0]).values;
   const range = (a: number, b: number) => Array.from({ length: Math.abs(b - a) + 1 }, (_, i) => Math.min(a, b) + i);
   const subset = selected.length ? selected.map((i) => values[i]) : values;
   const max = Math.max(...values, 0);
@@ -157,7 +159,7 @@ function Chart({ result, first, selected, onSelect }: { result: DatabaseResult; 
   return (
     <section className="db-plot">
       <div className="db-actions">
-        <select className="db-select" value={metric} onChange={(e) => setMetric(+e.target.value)} aria-label={t("db.measure")}>
+        <select className="db-select" value={metric} onChange={(e) => setPreferred(+e.target.value)} aria-label={t("db.measure")}>
           {metrics.map(({ i }) => (
             <option key={i} value={i}>
               {columns[i]}
@@ -183,15 +185,15 @@ function Chart({ result, first, selected, onSelect }: { result: DatabaseResult; 
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
           const i = indexAt(e);
-          setFrom(i);
+          setPointer({ result, hover: i, from: i });
           onSelect([i]);
         }}
         onPointerMove={(e) => {
           const i = indexAt(e);
-          setHover(i);
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) onSelect(range(from, i));
+          if (hover !== i) setPointer({ result, hover: i, from });
+          if (from !== null && e.currentTarget.hasPointerCapture(e.pointerId)) onSelect(range(from, i));
         }}
-        onPointerLeave={() => setHover(null)}
+        onPointerLeave={() => setPointer(null)}
       >
         {[min, (min + max) / 2, max].map((v, i) => (
           <line key={i} x1="0" x2="400" y1={y(v)} y2={y(v)} stroke="var(--border)" vectorEffect="non-scaling-stroke" />
