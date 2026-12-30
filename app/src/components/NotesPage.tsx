@@ -1,7 +1,7 @@
 // The user's own notes: text files in ~/DuoloProjects/DuoloNotes, saved as they are typed, and any other file on this
 // computer opened to look at or edit (saved with ⌘S).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ExternalLink, FileText, FolderOpen, MoreHorizontal, Search, Send, SquarePen, X } from "lucide-react";
 
@@ -92,15 +92,21 @@ export function NotesPage({
     saveOpenedFiles(next);
   };
 
+  // A save may finish after the user has changed the search. Refresh what they see now.
+  const search = useRef(query);
+  useLayoutEffect(() => {
+    search.current = query;
+    return () => void latest.current++;
+  }, [query]);
   const load = useCallback(async () => {
     const call = ++latest.current;
     try {
-      const found = await api.listNotes(query);
+      const found = await api.listNotes(search.current);
       if (call === latest.current) setNotes(found);
     } catch (err) {
       if (call === latest.current) onError(err);
     }
-  }, [query, onError]);
+  }, [onError]);
 
   useEffect(() => void api.notesDir().then(setDir, onError), [onError]);
   useEffect(() => {
@@ -113,7 +119,6 @@ export function NotesPage({
       window.removeEventListener("focus", again);
     };
   }, [load, query]);
-  useEffect(() => () => void latest.current++, []);
 
   const openFile = useCallback(
     (path: string, line?: number) => {
