@@ -244,6 +244,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     // The setup window starts the chat again once signed in (`chatSignIn`), this task's only.
     if (login.terminal && !remote) return requestChatLogin(agent.kind, task.id, login.id);
     setStarting(true);
+    setFailure(null);
     api
       .chatSignIn(task.id, login.id)
       .catch((err: unknown) => setFailure(errorMessage(t, err)))
@@ -252,6 +253,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
 
   const newSession = () => {
     setStarting(true);
+    setFailure(null);
     api
       .chatNewSession(task.id)
       .catch((err: unknown) => setFailure(errorMessage(t, err)))
@@ -468,7 +470,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
           {bot && welcome && !showEarlier && (
             <BotHome bot={bot} onSend={(text) => void run({ type: "send_message", task: task.id, text })} onPrefill={prefill} onError={onError} />
           )}
-          {!bot && items.length === 0 && !draft?.text && (
+          {!bot && items.length === 0 && !draft?.text && !(ended && failure) && (
             <p className="chat-empty">
               {failure && !starting
                 ? failure
@@ -616,7 +618,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
         {ended && (
           <div className="chat-ended">
             <span>
-              {t(
+              {failure ?? t(
                 logins.length > 0 ? "chat.signInFirst" : agent.status === "failed" ? "task.agentFailed" : "task.agentExited",
                 { agent: agent.name },
               )}
