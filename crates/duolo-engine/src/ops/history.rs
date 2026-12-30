@@ -664,13 +664,11 @@ mod tests {
 
     /// A session from before accounts were noted is in the default one: resumed there, left behind in another.
     fn upgrade_with_legacy_session(another_account: bool, shared_engine: bool) {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, engine, project) = engine_with_repo();
         let paths = engine.paths().clone();
         drop(engine);
         let program = dir.path().join("opencode");
-        fs::write(&program, "#!/bin/sh\necho \"$*\" > args; cat\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&program, "#!/bin/sh\necho \"$*\" > args; cat\n");
         let command = program.display().to_string();
         fs::write(paths.root().join("config.toml"), format!("[agents.opencode]\ncommand = {command:?}\n")).unwrap();
         let kind = AgentKind("opencode".into());
@@ -825,7 +823,6 @@ mod tests {
     /// The session is in the account it was read as: with another chosen since, it isn't resumed there.
     #[test]
     fn an_imported_session_belongs_to_the_account_it_was_read_as_even_after_a_start_failure() {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, engine, project) = engine_with_repo();
         let root = engine.state().project(&project).unwrap().root.clone();
         let paths = engine.paths().clone();
@@ -833,8 +830,7 @@ mod tests {
         let opencode = dir.path().join("opencode");
         let list = serde_json::json!([{"id": "ses_old", "directory": root, "title": "Fix tax", "created": 1000}]);
         let script = format!("#!/bin/sh\ncase \"$*\" in *list*) echo '{list}';; *) echo \"args:$*\"; cat;; esac\n");
-        fs::write(&opencode, script).unwrap();
-        fs::set_permissions(&opencode, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&opencode, script);
         let command = opencode.display().to_string();
         fs::write(dir.path().join("home/config.toml"), format!("[agents.opencode]\ncommand = {command:?}\n")).unwrap();
         duolo_core::process::remember(&command, &["--version".to_string()], "2.0.0");
@@ -1070,7 +1066,11 @@ session_id_args = []
         let web = workspace.join("web");
         for repo in [&api, &web] {
             fs::create_dir_all(repo).unwrap();
-            let status = std::process::Command::new("git").args(["init", "-q"]).current_dir(repo).status().unwrap();
+            let status = std::process::Command::new("git")
+                .args(["init", "-q", "--template="])
+                .current_dir(repo)
+                .status()
+                .unwrap();
             assert!(status.success());
         }
         fs::create_dir_all(dir.path().join("home")).unwrap();
@@ -1315,7 +1315,8 @@ session_id_args = []
         let api = real.join("api");
         // Not a repository itself (a repository is added by its real path); one is nested in it.
         fs::create_dir_all(&api).unwrap();
-        let status = std::process::Command::new("git").args(["init", "-q"]).current_dir(&api).status().unwrap();
+        let status =
+            std::process::Command::new("git").args(["init", "-q", "--template="]).current_dir(&api).status().unwrap();
         assert!(status.success());
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
@@ -1418,11 +1419,8 @@ session_id_args = []
         perms.set_mode(0o755);
         fs::set_permissions(&old_cli, perms).unwrap();
 
-        fs::write(
-            dir.path().join("home/config.toml"),
-            format!("[agents.codex]\ncommand = {:?}\n", old_cli.display().to_string()),
-        )
-        .unwrap();
+        let config = format!("[agents.codex]\ncommand = {:?}\n", old_cli.display().to_string());
+        fs::write(dir.path().join("home/config.toml"), crate::engine::tests::only_these_agents(&config)).unwrap();
         let mut engine = Engine::open(paths).unwrap();
         engine.set_agent_home(dir.path().to_owned());
 

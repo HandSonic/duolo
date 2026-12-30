@@ -10,38 +10,38 @@ export function commandAt(text: string, caret: number): string | null {
   return /^[/$]\S*$/.test(start) ? start : null;
 }
 
-/** Those whose name starts with what was written, then those that have it elsewhere in their name. */
+/** The exact command first so Enter sends it, then other prefixes and substring matches. */
 export function matching(commands: ChatCommand[], typed: string): ChatCommand[] {
   const word = typed.slice(1).toLowerCase();
   const same = commands.filter((c) => c.name[0] === typed[0]);
   const at = (c: ChatCommand) => c.name.slice(1).toLowerCase().indexOf(word);
-  return [...same.filter((c) => at(c) === 0), ...same.filter((c) => at(c) > 0)];
+  return [
+    ...same.filter((c) => c.name === typed),
+    ...same.filter((c) => c.name !== typed && at(c) === 0),
+    ...same.filter((c) => at(c) > 0),
+  ];
 }
 
 /** The agent's own commands and skills, asked for when first needed: they can be many and don't change in a chat. */
 export function useChatCommands(task: number, agent: Agent) {
   const [commands, setCommands] = useState<ChatCommand[] | null>(null);
-  const asked = useRef(false);
+  const asked = useRef<Promise<ChatCommand[]> | null>(null);
   const live = agent.status === "running" || agent.status === "idle" || agent.status === "needs_input";
   // Another process may know others.
   useEffect(() => {
-    asked.current = false;
     setCommands(null);
-  }, [task, agent.id, live]);
+    return () => { asked.current = null; };
+  }, [task, agent.id, agent.kind, live]);
   const load = () => {
     if (asked.current || !live) return;
-    asked.current = true;
-    api.chatCommands({ task, agent: agent.id }).then(
-      (found) => {
-        setCommands(found);
-        // It didn't tell in time: ask again next time.
-        if (found.length === 0) asked.current = false;
-      },
-      () => {
-        setCommands([]);
-        asked.current = false;
-      },
-    );
+    const request = api.chatCommands({ task, agent: agent.id });
+    asked.current = request;
+    request.catch(() => []).then((found) => {
+      if (asked.current !== request) return;
+      setCommands(found);
+      // It didn't tell in time: ask again next time.
+      if (found.length === 0) asked.current = null;
+    });
   };
   return { commands, load };
 }

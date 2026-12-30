@@ -9,12 +9,15 @@ import { useModalFocus } from "../lib/modal";
 export function useRewindPoints(ref: AgentRef, idle: boolean, version: number) {
   const [points, setPoints] = useState<Map<number, RewindPoint>>(new Map());
   useEffect(() => {
-    if (!idle) return;
+    if (!idle) {
+      setPoints(new Map());
+      return;
+    }
     let alive = true;
     api.rewindPoints(ref).then(
       (found) => alive && setPoints(new Map(found?.map((p) => [p.seq, p]))),
       // An older host: nothing to go back to.
-      () => {},
+      () => alive && setPoints(new Map()),
     );
     return () => void (alive = false);
   }, [ref.task, ref.agent, idle, version]);

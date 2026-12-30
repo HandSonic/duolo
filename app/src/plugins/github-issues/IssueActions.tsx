@@ -29,7 +29,7 @@ export function IssueActions({ ctx, repo, issue, onOpen }: {
       // By its link: the issue may be in another repository than the task's checkout.
       const which = issue.url || String(issue.number);
       await ctx.run(command, command === "comment" ? [repo, which, body] : [repo, which]);
-      if (command === "comment") setBody("");
+      if (command === "comment") setBody((current) => current === body ? "" : current);
       else setClosed(command === "close");
       setNotice(t(command === "comment" ? "issue.commented" : command === "close" ? "issue.closed" : "issue.reopened"));
     } catch (err) {

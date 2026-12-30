@@ -285,6 +285,36 @@ describe("chat timeline", () => {
     }
   });
 
+  it("retries a gap from the last confirmed event through consecutive failures", async () => {
+    const first = said(1, "First");
+    const missed = said(2, "Missed");
+    let statusReads = 0;
+    const status: TaskEvent = { ...event(3), task: remoteId(), type: "status", status: "idle", get seq() { statusReads++; return 3; } };
+    const live = said(4, "Live");
+    const read = vi.mocked(api.taskEvents)
+      .mockResolvedValueOnce([first])
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce([missed, live]);
+    const stop = await onServer();
+    try {
+      await reconnect();
+      await act(async () => emit("task-events", [status, live, live]));
+      statusReads = 0;
+      await reconnect();
+      expect(statusReads, "no replay of non-chat events after a failed read").toBe(0);
+      await act(async () => emit("task-events", [message(5, "Other task"), said(5, "Latest")]));
+      expect(shown()).toEqual(["First", "Live", "Latest"]);
+      await reconnect();
+      expect(read).toHaveBeenLastCalledWith(remoteId(), 1);
+      expect(shown()).toEqual(["First", "Missed", "Live", "Latest"]);
+      await reconnect();
+      expect(read).toHaveBeenLastCalledWith(remoteId(), 5);
+    } finally {
+      stop();
+    }
+  });
+
   it("keeps buffering through a stale failure until the new history request finishes", async () => {
     let fail = () => {};
     let finish = () => {};

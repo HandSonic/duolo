@@ -192,15 +192,15 @@ export function undockTerminalToSide(
   };
 }
 
-/** Drops closed shell tabs and promotes a pending "terminal" placeholder once a shell exists. */
-export function reconcileShellTabs(state: SidePanelState, shellIds: number[]): SidePanelState {
+/** Restore a placeholder from a snapshot only when no pending request can supply its exact shell id. */
+export function reconcileShellTabs(state: SidePanelState, shellIds: number[], opening = false): SidePanelState {
   const alive = new Set(shellIds);
+  const promoted = !opening && shellIds.length > 0 ? shellTabId(shellIds[shellIds.length - 1]) : null;
   let changed = false;
   const tabs: SideTabId[] = [];
   for (const tab of state.tabs) {
     if (tab === "terminal") {
-      if (shellIds.length > 0) {
-        const promoted = shellTabId(shellIds[shellIds.length - 1]);
+      if (promoted) {
         if (!tabs.includes(promoted)) tabs.push(promoted);
         changed = true;
       } else {
@@ -217,8 +217,8 @@ export function reconcileShellTabs(state: SidePanelState, shellIds: number[]): S
   }
   if (!changed) return state;
   let active = state.active;
-  if (active === "terminal" && shellIds.length > 0) {
-    active = shellTabId(shellIds[shellIds.length - 1]);
+  if (active === "terminal" && promoted) {
+    active = promoted;
   } else if (active && !tabs.includes(active)) {
     active = tabs[tabs.length - 1] ?? null;
   }
@@ -227,26 +227,14 @@ export function reconcileShellTabs(state: SidePanelState, shellIds: number[]): S
 
 /** Replaces a pending "terminal" placeholder with the real shell tab, or drops it if opening failed. */
 export function resolveTerminalTab(state: SidePanelState, shellId: number | undefined): SidePanelState {
-  if (shellId == null) {
-    return closeTab(state, "terminal");
-  }
+  if (!state.tabs.includes("terminal")) return state;
+  if (shellId == null) return closeTab(state, "terminal");
   const target = shellTabId(shellId);
-  const tabs: SideTabId[] = [];
-  let replaced = false;
-  for (const tab of state.tabs) {
-    const next = tab === "terminal" ? target : tab;
-    if (tab === "terminal") replaced = true;
-    if (!tabs.includes(next)) tabs.push(next);
-  }
-  if (!replaced && !tabs.includes(target)) {
-    tabs.push(target);
-  }
+  const tabs = state.tabs.map((tab) => tab === "terminal" ? target : tab);
   return {
     ...state,
-    open: true,
-    tabs,
-    active: target,
-    terminalDocked: false,
+    tabs: [...new Set(tabs)],
+    active: state.active === "terminal" ? target : state.active,
   };
 }
 

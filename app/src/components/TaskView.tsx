@@ -177,6 +177,18 @@ function TaskBody(props: Props) {
       useSide ? (document, line) => updateSide((s) => openFileTab(s, document.path, line)) : undefined);
   }, [task.worktree, task.host, onError, useSide, updateSide]);
 
+  // Re-selecting or docking the pending tab should reuse its shell. An explicit "+" still creates another one.
+  const openingFirstShell = useRef(false);
+  const openFirstShell = useCallback((spawn: () => Promise<number | undefined>) => {
+    updateSide((s) => openTab(s, "terminal"));
+    if (openingFirstShell.current) return;
+    openingFirstShell.current = true;
+    void spawn().then((id) => {
+      openingFirstShell.current = false;
+      updateSide((s) => resolveTerminalTab(s, id));
+    });
+  }, [updateSide]);
+
   const { shells, shellOpen, setShellOpen, shellHeight, setShellHeight, shellPicked, setShellPicked, newShell, openNewShell } =
     useShellPanel(task, onError, (what, currentShells, spawnShell) => {
       if (!useSide) return false;
@@ -189,7 +201,7 @@ function TaskBody(props: Props) {
       }
       if (what === "new") {
         void spawnShell().then((id) => {
-          updateSide((s) => resolveTerminalTab(s, id));
+          if (id != null) updateSide((s) => openTab(s, shellTabId(id)));
         });
         return true;
       }
@@ -202,10 +214,7 @@ function TaskBody(props: Props) {
       if (target) {
         updateSide((s) => openTab(s, shellTabId(target.id)));
       } else {
-        updateSide((s) => openTab(s, "terminal"));
-        void spawnShell().then((id) => {
-          updateSide((s) => resolveTerminalTab(s, id));
-        });
+        openFirstShell(spawnShell);
       }
       return true;
     });
@@ -214,12 +223,13 @@ function TaskBody(props: Props) {
   useEffect(() => {
     if (!useSide) return;
     const ids = shellIdsKey ? shellIdsKey.split(",").map(Number) : [];
-    updateSide((s) => reconcileShellTabs(s, ids));
+    const opening = openingFirstShell.current;
+    updateSide((s) => reconcileShellTabs(s, ids, opening));
   }, [shellIdsKey, useSide, updateSide]);
 
   const openNewShellTab = useCallback(() => {
     void openNewShell().then((id) => {
-      updateSide((s) => resolveTerminalTab(s, id));
+      if (id != null) updateSide((s) => openTab(s, shellTabId(id)));
     });
   }, [openNewShell, updateSide]);
 
@@ -230,8 +240,7 @@ function TaskBody(props: Props) {
         if (existing) {
           updateSide((s) => openTab(s, shellTabId(existing.id)));
         } else {
-          updateSide((s) => openTab(s, "terminal"));
-          openNewShellTab();
+          openFirstShell(openNewShell);
         }
         return;
       }
@@ -239,7 +248,7 @@ function TaskBody(props: Props) {
       if (id !== null) setShellPicked(id);
       updateSide((s) => openTab(s, tab));
     },
-    [shells, shellPicked, openNewShellTab, setShellPicked, updateSide],
+    [shells, shellPicked, openFirstShell, openNewShell, setShellPicked, updateSide],
   );
 
   useSidePanelOnScreen(task.id, useSide);
@@ -516,7 +525,7 @@ function TaskBody(props: Props) {
             const activeId = shellAgentId(sideRef.current.active);
             if (activeId !== null) setShellPicked(activeId);
             setShellOpen(true);
-            if (shells.length === 0) void openNewShell();
+            if (shells.length === 0 && !openingFirstShell.current) void openNewShell();
             updateSide(dockTerminalToBottom);
           }}
           onPickFile={(path) => updateSide((s) => pickFile(s, path))}

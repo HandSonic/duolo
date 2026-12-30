@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ArrowRight, Check, CircleDot, GitPullRequest, Plus, Search } from "lucide-react";
 import { errorMessage, useT } from "../../i18n";
 import type { IssueSummary } from "../../lib/api";
@@ -49,7 +49,10 @@ export function IssueMenu({ ctx, repo, onPick, onReview, onClose }: {
   const [error, setError] = useState<unknown>(null);
   const [creating, setCreating] = useState(false);
   const direct = looksLikeIssue(query);
-  const search = direct ? "" : query.trim();
+  // Attention returns the whole list. Typing filters it without another call to the forge.
+  const search = mode === "todo" || direct ? "" : query.trim();
+  const needle = direct ? "" : query.trim().toLowerCase();
+  const visible = waiting?.filter((a) => !needle || a.title.toLowerCase().includes(needle));
   useEffect(() => {
     let live = true;
     setError(null);
@@ -64,9 +67,10 @@ export function IssueMenu({ ctx, repo, onPick, onReview, onClose }: {
       ctx.run<Attention[]>("attention", [repo]).then((list) => live && setWaiting(list), fail);
       return () => { live = false; };
     }
+    // Enter must not pick a result from the previous search during the debounce.
+    setIssues(null);
     const timer = window.setTimeout(
       () => {
-        setIssues(null);
         // The plugin's task source lists them (gh and glab both make network requests).
         ctx.run<IssueSummary[]>("list", [repo, search, String(mode === "mine")]).then((list) => live && setIssues(list), fail);
       },
@@ -141,8 +145,8 @@ export function IssueMenu({ ctx, repo, onPick, onReview, onClose }: {
         </>}
         {mode === "todo" && <>
           {waiting === null && error === null && <div className="menu-empty">…</div>}
-          {waiting?.length === 0 && error === null && <div className="menu-empty">{t("issue.noneTodo")}</div>}
-          {waiting?.filter((a) => !search || a.title.toLowerCase().includes(search.toLowerCase())).map((a) => (
+          {visible?.length === 0 && error === null && !direct && <div className="menu-empty">{t(needle ? "issue.none" : "issue.noneTodo")}</div>}
+          {visible?.map((a) => (
             <div key={a.kind + a.number} className="menu-item-row">
               <button className="menu-item grow" title={a.url}
                 onClick={() => (a.kind === "review" ? onReview(a.number) : onPick(a.url || String(a.number)))}>
@@ -184,21 +188,29 @@ function NewIssue({ ctx, repo, onCreated, onCancel }: {
   const [labels, setLabels] = useState<string[] | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const request = useRef(0);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     let live = true;
+    setBusy(false);
     // Labels are a nicety: without them the issue can still be opened.
     ctx.run<string[]>("labels", [repo]).then((l) => live && setLabels(l), () => live && setLabels([]));
-    return () => { live = false; };
+    // Leaving the form stops the resulting issue from taking over a later selection.
+    return () => {
+      live = false;
+      request.current++;
+    };
   }, [ctx, repo]);
   const create = async () => {
     if (!title.trim() || busy) return;
+    const current = ++request.current;
     setBusy(true);
     setError(null);
     try {
       const made = await ctx.run<{ number: number; url: string }>("create", [repo, title, body, picked.join(",")]);
-      onCreated(made.number);
+      if (current === request.current) onCreated(made.number);
     } catch (err) {
+      if (current !== request.current) return;
       setError(err);
       setBusy(false);
     }

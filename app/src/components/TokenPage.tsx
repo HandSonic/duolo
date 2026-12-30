@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 
-import { useI18n } from "../i18n";
+import { errorMessage, useI18n } from "../i18n";
 import { api, type TokenReport, type Tokens } from "../lib/api";
 import { pollVisible } from "../lib/visibility";
 import { AgentIcon } from "./AgentIcon";
@@ -43,20 +43,34 @@ export function TokenPage({ onError }: { onError(err: unknown): void }) {
   const [days, setDays] = useState(savedPeriod);
   const [report, setReport] = useState<TokenReport | null>(null);
   const [loading, setLoading] = useState(true);
-  // The latest question asked, polled or refreshed: an answer to an earlier one (another period) is dropped.
-  const latest = useRef(0);
+  const [failure, setFailure] = useState<string | null>(null);
+  // Reading the records can outlast the polling interval. Let that read finish before asking again.
+  const pending = useRef<Promise<TokenReport> | null>(null);
   const load = useCallback(() => {
-    const asked = ++latest.current;
+    if (pending.current) return;
     setLoading(true);
-    api.tokenUsage(days).then(
-      (r) => asked === latest.current && setReport(r),
-      (err) => asked === latest.current && onError(err),
-    ).finally(() => asked === latest.current && setLoading(false));
-  }, [days, onError]);
+    setFailure(null);
+    const request = api.tokenUsage(days);
+    pending.current = request;
+    request.then(
+      (r) => {
+        if (pending.current === request) setReport(r);
+      },
+      (err) => {
+        if (pending.current !== request) return;
+        setFailure(errorMessage(t, err));
+        onError(err);
+      },
+    ).finally(() => {
+      if (pending.current !== request) return;
+      pending.current = null;
+      setLoading(false);
+    });
+  }, [days, onError, t]);
   useEffect(() => {
     const stopPolling = pollVisible(load, POLL_MS);
     return () => {
-      latest.current++;
+      pending.current = null;
       stopPolling();
     };
   }, [load]);
@@ -118,7 +132,7 @@ export function TokenPage({ onError }: { onError(err: unknown): void }) {
           <p className="automation-note">{t("tokens.note")}</p>
 
           {!shown ? (
-            <div className="automations-empty">{t("tokens.reading")}</div>
+            <div className="automations-empty">{failure ?? t("tokens.reading")}</div>
           ) : sum === 0 ? (
             <div className="automations-empty">{t("tokens.empty")}</div>
           ) : (

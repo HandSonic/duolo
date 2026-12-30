@@ -32,7 +32,7 @@ const AWAITING_WORKING_WINDOW: Duration = Duration::from_secs(5);
 
 /// How long after a command changing the model was typed (or its question answered) nothing else is: it may first ask
 /// whether to switch, a moment later, and the next Enter would answer that.
-const SWITCH_SETTLES: Duration = Duration::from_secs(2);
+pub(crate) const SWITCH_SETTLES: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 2000 });
 /// How long after the command that question is answered for the user (as long as Orca looks for it).
 const SWITCH_ASKS: Duration = Duration::from_secs(5);
 
@@ -73,7 +73,7 @@ pub(crate) struct Switching {
 
 /// How long after the user's last keystroke in an input box a message waits before going after what they typed:
 /// a draft left there doesn't hold messages back (as in Orca), but a sentence being typed isn't cut off.
-const TYPING_PAUSE: Duration = Duration::from_secs(3);
+pub(crate) const TYPING_PAUSE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 /// How long an Enter waits for the working report it started: one that started nothing (an empty box, a command that
 /// runs no turn) must not take a later turn for its own. Generous: a late report is still that Enter's.
 const TURN_CLAIM_EXPIRY: Duration = Duration::from_secs(60);
@@ -2688,6 +2688,14 @@ impl Engine {
         Ok(true)
     }
 
+    /// As when no Enter pressed so far is waited for any more ([`AWAITING_WORKING_WINDOW`]).
+    #[cfg(test)]
+    pub(crate) fn stop_awaiting_reports(&mut self, key: AgentKey) {
+        let long_ago = Instant::now().checked_sub(AWAITING_WORKING_WINDOW).unwrap();
+        let waiting = self.live.enters.get_mut(&key).into_iter().flat_map(|turns| turns.waiting.iter_mut());
+        waiting.for_each(|(_, at)| *at = long_ago);
+    }
+
     /// The texts of the messages queued for `key`.
     #[cfg(test)]
     pub(crate) fn queued_texts(&self, key: AgentKey) -> Option<Vec<String>> {
@@ -3378,7 +3386,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("shop");
         std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
         git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
@@ -4464,13 +4472,11 @@ pub(crate) mod tests {
     /// The agent `old` at a script of its own: `says` prints its version, `rest` is what it does otherwise.
     #[cfg(unix)]
     fn versioned_agent(home: &std::path::Path, says: &str, rest: &str, manifest: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let plugin = home.join("agents/old");
         std::fs::create_dir_all(&plugin).unwrap();
         let program = plugin.join("old-agent");
         let script = format!("#!/bin/sh\nif [ \"$1\" = --version ]; then {says}; exit; fi\n{rest}\n");
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&program, script);
         let screen = "[screen]\napproval = []\nbusy = []\nchoosing = []\n";
         let head = format!("schema = 1\nid = \"old\"\nname = \"Old\"\ncommand = {:?}\n", program.display().to_string());
         std::fs::write(plugin.join("agent.toml"), format!("{head}{manifest}{screen}")).unwrap();
@@ -4593,15 +4599,13 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_review_command_of_the_users_own_is_only_run_to_review() {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, engine, project) = engine("cat");
         drop(engine);
         let home = dir.path().join("home");
         versioned_agent(&home, "echo 1.5.0", "cat", "minimum_version = \"1.1.0\"\n");
         let (own, runs) = (dir.path().join("my-review"), dir.path().join("runs"));
         let script = format!("#!/bin/sh\necho run >> '{}'\necho '[PASS] my-review 0.3.0'\n", runs.display());
-        std::fs::write(&own, script).unwrap();
-        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&own, script);
         let config = format!("[agents.old]\nreview_command = [{:?}]\n", own.display().to_string());
         std::fs::write(home.join("config.toml"), config).unwrap();
         let mut engine = Engine::open(Paths::at(&home)).unwrap();
@@ -5083,7 +5087,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn the_next_message_goes_after_the_users_edit() {
-        for edit in ["typed", "pasted", "a new line"] {
+        let goes_after = |edit: &str| {
             let (_dir, mut engine, key) = delayed_enter_agent(0.0);
             engine.start_agent(key).unwrap();
             wait_screen(&mut engine, key, "SENT:Export orders");
@@ -5111,7 +5115,13 @@ pub(crate) mod tests {
             assert!(sent[1].starts_with("SENT:and Excel") && sent[1].ends_with("and PDF"), "{edit}: {shown}");
             assert_eq!(engine.queued_texts(key), None);
             engine.shutdown();
-        }
+        };
+        // Each mostly waits: at once.
+        thread::scope(|scope| {
+            for edit in ["typed", "pasted", "a new line"] {
+                scope.spawn(move || goes_after(edit));
+            }
+        });
     }
 
     /// The terminal's own answers to the agent (where the cursor is) pass through the same way as typing: they are
@@ -6844,13 +6854,13 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn an_account_given_by_option_starts_the_agent_in_its_folder() {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, engine, project) = engine("cat");
         drop(engine);
         let agy = dir.path().join("agy");
-        std::fs::write(&agy, "#!/bin/sh\necho \"file:${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-no} args:$*\"\ncat\n")
-            .unwrap();
-        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(
+            &agy,
+            "#!/bin/sh\necho \"file:${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-no} args:$*\"\ncat\n",
+        );
         let config = format!("[agents.antigravity]\ncommand = {:?}\n", agy.display().to_string());
         std::fs::write(dir.path().join("home/config.toml"), config).unwrap();
         let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
@@ -7292,12 +7302,10 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_turn_switches_only_on_confirmed_exhaustion_and_ignores_a_stale_failure_after_submit() {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, engine, project) = engine("cat");
         drop(engine);
         let agy = dir.path().join("agy");
-        std::fs::write(&agy, "#!/bin/sh\necho \"args:$*\"\ncat\n").unwrap();
-        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&agy, "#!/bin/sh\necho \"args:$*\"\ncat\n");
         let config = format!("[agents.antigravity]\ncommand = {:?}\n", agy.display().to_string());
         std::fs::write(dir.path().join("home/config.toml"), config).unwrap();
         let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
@@ -7369,12 +7377,10 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn switching_to_an_account_with_conversations_of_its_own_starts_a_new_session() {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, engine, project) = engine("cat");
         drop(engine);
         let opencode = dir.path().join("opencode");
-        std::fs::write(&opencode, "#!/bin/sh\necho \"db:${OPENCODE_DB:-none} args:$*\"\ncat\n").unwrap();
-        std::fs::set_permissions(&opencode, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&opencode, "#!/bin/sh\necho \"db:${OPENCODE_DB:-none} args:$*\"\ncat\n");
         let command = opencode.display().to_string();
         let config = format!("[agents.opencode]\ncommand = {command:?}\n");
         std::fs::write(dir.path().join("home/config.toml"), config).unwrap();

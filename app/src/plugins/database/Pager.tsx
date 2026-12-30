@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Copy, X } from "lucide-react";
 import { errorMessage, useT } from "../../i18n";
 import type { DatabaseResult } from "./api";
@@ -20,8 +20,9 @@ export function Pager({ connection, sql, result, starts, disabled, onPage, onErr
   const [busy, setBusy] = useState(false);
   // An answer that comes after another result took this one's place is dropped.
   const current = useRef<DatabaseResult | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     current.current = result;
+    setBusy(false);
     return () => { current.current = null; };
   }, [result]);
   const first = starts[starts.length - 1];
@@ -35,7 +36,7 @@ export function Pager({ connection, sql, result, starts, disabled, onPage, onErr
     } catch (e) {
       if (current.current === result) onError(errorMessage(t, e));
     } finally {
-      setBusy(false);
+      if (current.current === result) setBusy(false);
     }
   };
   return (

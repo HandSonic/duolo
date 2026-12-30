@@ -104,7 +104,7 @@ export function bindDocuments(
         if (document.text || document.preview) view(document, line);
         else await outside(path);
       } catch (err) {
-        onError(err);
+        if (call === latest) onError(err);
       }
     });
     const open = (path: string) => {
@@ -146,6 +146,8 @@ const TITLE_AND_CLOSE = /(?:[ \t]+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((
 const QUOTED = /(?<quote>["'\x60])(?<filename>[^\n]*?)\k<quote>/;
 const UNQUOTED = /(?:\\[ ()#]|[^\s"'\x60<>[\]\u3001\u3002\u3010\u3011\uff08\uff09\uff0c\uff1a\uff1b])+/;
 const TOKEN = new RegExp([DESTINATION.source + TITLE_AND_CLOSE.source, QUOTED.source, UNQUOTED.source].join("|"), "g");
+const PATH_PREFIX = /^\(?(?:[a-z]:[\\/]|\/|~\/|\.\.?\/)/i;
+const LINE_FRAGMENT = /#L(\d+)(?:[-C]\w+)?$/i;
 // Not .js, .go, .log and the like: "Node.js" and "console.log" are no files, unless a line follows.
 const BARE_DOCUMENT = new RegExp("^[^/\\\\:]+\\.(?:(?:" +
   "png|jpe?g|gif|webp|svg|avif|bmp|ico|pdf|html?|md|mdx|markdown|txt|mp4|mov|webm|mkv|mp3|m4a|wav|flac|" +
@@ -155,8 +157,8 @@ const BARE_DOCUMENT = new RegExp("^[^/\\\\:]+\\.(?:(?:" +
 const FILE_NAME = /\.[\w-]+$/;
 
 function looksLikePath(uri: string) {
-  if (/^file:\//i.test(uri) || BARE_DOCUMENT.test(uri)) return true;
-  return /[\\/]/.test(uri) && /\.[\w-]+(?::\d+){0,2}(?:[?#].*)?$/.test(uri);
+  if (!/[\\/]/.test(uri)) return BARE_DOCUMENT.test(uri.replace(LINE_FRAGMENT, ":$1"));
+  return /^file:\//i.test(uri) || /\.[\w-]+(?::\d+){0,2}(?:[?#].*)?$/.test(uri);
 }
 
 function unquotedPath(text: string) {
@@ -170,22 +172,31 @@ export function printedDocuments(text: string) {
   for (const match of text.matchAll(TOKEN)) {
     const { markdown, quote: quoted, filename } = match.groups!;
     const index = match.index!;
-    const token = markdown || quoted ? match[0] : match[0].replace(/[.,;!]+$/, "");
-    const end = index + token.length;
+    // Compiler errors have a trailing colon after the location.
+    const token = markdown || quoted ? match[0] : match[0].replace(/[.,;!]+$/, "").replace(/(:\d+):$/, "$1");
+    let end = index + token.length;
     // Keep an unquoted path prefix until its extension. Opening a trailing
     // basename by itself could select an unrelated file from the worktree.
-    if (markdown || quoted || /^(?:[a-z]:[\\/]|\/|~\/|\.\.?\/)/i.test(token)
-        || text.slice(previousEnd, index) !== " ") prefix = undefined;
+    if (markdown || quoted || PATH_PREFIX.test(token) || text.slice(previousEnd, index) !== " ") prefix = undefined;
     previousEnd = end;
-    const start = prefix ?? index;
+    // Stack frames wrap the location in parentheses. Keep parentheses inside the path.
+    let start = prefix ?? index;
+    const candidate = text.slice(start, end);
+    const wrapped = candidate.startsWith("(") && candidate.endsWith(")") &&
+      candidate.split("(").length === candidate.split(")").length;
+    if (wrapped) {
+      start++;
+      end--;
+    }
     const raw = markdown ? markdown.replace(/^<(.+)>$/, "$1")
       : quoted ? filename : unquotedPath(text.slice(start, end));
     if (!markdown && !looksLikePath(raw)) {
-      if (!quoted && /^(?:[a-z]:[\\/]|\/|~\/|\.\.?\/)/i.test(token)) prefix = index;
+      if (wrapped) prefix = undefined;
+      else if (!quoted && PATH_PREFIX.test(token)) prefix = index;
       continue;
     }
     prefix = undefined;
-    const path = markdown || /^file:/i.test(raw) ? documentPath(raw) : localPath(raw.replace(/#L\d+(?:[-C]\w+)?$/i, ""));
+    const path = markdown || /^file:/i.test(raw) ? documentPath(raw) : localPath(raw.replace(LINE_FRAGMENT, ""));
     if (!path) continue;
     const line = documentLine(raw);
     links.push({ start, end: end - 1, path, ...(line && { line }) });

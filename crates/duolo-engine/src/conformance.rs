@@ -322,6 +322,8 @@ fn only_plugins_know_product_names() {
         }
     }
     assert!(sources.len() > 60);
+    // Read once: that parses every agent's declaration.
+    let quoted: Vec<String> = builtin().iter().map(|plugin| format!("\"{}\"", plugin.id())).collect();
     for path in sources {
         let name = path.display().to_string().replace('\\', "/");
         if allowed.iter().any(|a| name.contains(a)) {
@@ -336,9 +338,8 @@ fn only_plugins_know_product_names() {
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect();
         let code = code.join("\n");
-        for plugin in builtin().iter() {
-            let quoted = format!("\"{}\"", plugin.id());
-            assert!(!code.contains(&quoted), "{name} 里写了 {quoted}");
+        for quoted in &quoted {
+            assert!(!code.contains(quoted), "{name} has {quoted}");
         }
     }
 }
