@@ -25,6 +25,23 @@ it("reads the line a link points at", () => {
   expect(printedDocuments("Node.js console.log example.com:8080 server.js:3").map(({ path }) => path)).toEqual(["server.js"]);
 });
 
+it("keeps diagnostic punctuation out of the file location and clickable range", () => {
+  for (const [text, label, path, line] of [
+    ["main.c:1:20: error: missing", "main.c:1:20", "main.c", 1],
+    ["src/index.ts:89: error", "src/index.ts:89", "src/index.ts", 89],
+    ["at parse (src/parser.ts:17:23)", "src/parser.ts:17:23", "src/parser.ts", 17],
+    ["at parse (/my app/src/a(1).js:2:9)", "/my app/src/a(1).js:2:9", "/my app/src/a(1).js", 2],
+    ["at parse (/my project (copy) v2/a.ts:7:9)", "/my project (copy) v2/a.ts:7:9", "/my project (copy) v2/a.ts", 7],
+    ["(./src) main.go:21: error", "main.go:21", "main.go", 21],
+    ["See README.md#L12.", "README.md#L12", "README.md", 12],
+    ["(main.go#L7-L10)", "main.go#L7-L10", "main.go", 7],
+  ] as const) {
+    const start = text.indexOf(label);
+    expect(printedDocuments(text), text).toEqual([{ start, end: start + label.length - 1, path, line }]);
+  }
+  expect(printedDocuments("at (https://example.org/main.c:2:1) (//host/a.js:7) console.log")).toEqual([]);
+});
+
 it("keeps schemes, shares, invalid escapes and control characters out of file requests", () => {
   for (const href of [
     "https://example.com/x.png", "javascript:alert(1)", "data:image/png;base64,123", "ssh://host",
