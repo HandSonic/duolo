@@ -72,7 +72,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -1248,16 +1247,6 @@ class AppModel(private val app: Application, private val reports: ErrorReportQue
     /** Closed by the user, not delivered: the apps button keeps a dot for what waits in its panel. */
     fun nextStepWaiting(task: TaskOverview): Boolean = task.diff != null && nextStepClosed[task.id] == task.diff &&
         deliveredChanges[task.id] != task.diff && deliverUnavailable(task) == null
-
-    /** How many times the task panel was opened: once it is known ([io.duolo.app.core.ComposerHint.LEARNED_AFTER]), the
-     *  input stops rotating through what it can do. */
-    var panelOpened by mutableIntStateOf(prefs.getInt("taskPanelOpened", 0))
-        private set
-
-    fun openedPanel() {
-        panelOpened++
-        prefs.edit { putInt("taskPanelOpened", panelOpened) }
-    }
 
     // ---- Accounts ----
 

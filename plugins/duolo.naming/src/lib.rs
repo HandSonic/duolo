@@ -3,17 +3,19 @@
 //! quick AI agent through `agent/ask` and cleans up the answer. When anything fails the task keeps its own
 //! name.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use duolo_core::text::clean_branch_name;
-use duolo_plugin_api::protocol::{
-    method, AgentAskParams, AgentAskResult, CommandRunParams, ErrorCode, InitializeResult,
-};
-use duolo_plugin_api::{HostApi, HostApiExt, NativeEntry, NativePlugin, PluginError};
+use duolo_plugin_api::protocol::{method, AgentAskParams, AgentAskResult, CommandRunParams, InitializeResult};
+use duolo_plugin_api::{HostApi, HostApiExt, Job, NativeEntry, NativePlugin, PluginError};
 use serde_json::Value;
 
 pub const PLUGIN_ID: &str = "duolo.naming";
 const SUGGEST_BRANCH: &str = "suggest-branch";
+/// How long a question may wait for the ones before it. Duolo gives a call up after 30 seconds: with less than half of
+/// that left, the agent would answer nobody.
+const WORTH_ASKING: Duration = Duration::from_secs(15);
 
 const NAMING_PROMPT: &str = "Suggest a git branch name for the task below. \
 Use the form <type>/<short-kebab-case-description> where <type> is one of feat, fix, refactor, docs, test, chore. \
@@ -32,6 +34,8 @@ pub fn entry() -> NativeEntry {
 #[derive(Default)]
 struct Naming {
     host: Option<Arc<dyn HostApi>>,
+    /// Held while the agent is asked: one question at a time.
+    asking: Arc<Mutex<()>>,
 }
 
 impl NativePlugin for Naming {
@@ -40,14 +44,26 @@ impl NativePlugin for Naming {
         Ok(InitializeResult { commands: vec![SUGGEST_BRANCH.into()], hooks: vec![], events: vec![] })
     }
 
-    fn command(&mut self, params: CommandRunParams) -> Result<Value, PluginError> {
+    /// A job, not a command: an agent may take longer to answer than a plugin's thread may be busy, which would count
+    /// as this plugin hanging.
+    fn command_job(&mut self, params: &CommandRunParams) -> Option<Job> {
         if params.command != SUGGEST_BRANCH {
-            return Err(PluginError::new(ErrorCode::UnknownMethod, params.command));
+            return None;
         }
-        let host = self.host.clone().ok_or_else(|| PluginError::new(ErrorCode::CommandFailed, "not started"))?;
-        let request = params.args.first().map(|a| a.trim()).unwrap_or_default();
-        Ok(suggest(host.as_ref(), request).map(Value::String).unwrap_or(Value::Null))
+        let (host, asking) = (self.host.clone()?, self.asking.clone());
+        let request = params.args.first().map(|a| a.trim().to_string()).unwrap_or_default();
+        Some(Box::new(move || {
+            let Some(_turn) = turn(&asking, WORTH_ASKING) else { return Ok(Value::Null) };
+            Ok(suggest(host.as_ref(), &request).map_or(Value::Null, Value::String))
+        }))
     }
+}
+
+/// Waits until nobody else asks; `None` when that took `within` or longer.
+fn turn(asking: &Mutex<()>, within: Duration) -> Option<MutexGuard<'_, ()>> {
+    let since = Instant::now();
+    let turn = asking.lock().unwrap_or_else(PoisonError::into_inner);
+    (since.elapsed() < within).then_some(turn)
 }
 
 /// A branch name for `request`, or `None`.
@@ -63,6 +79,7 @@ fn suggest(host: &dyn HostApi, request: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use duolo_plugin_api::protocol::ErrorCode;
     use serde_json::json;
 
     /// Answers `agent/ask` with a fixed text, or fails.
@@ -83,12 +100,27 @@ mod tests {
         let mut plugin = Naming::default();
         plugin.activate(Arc::new(agent)).unwrap();
         let args = args.iter().map(|a| a.to_string()).collect();
-        plugin.command(CommandRunParams { command: SUGGEST_BRANCH.into(), task: None, agent: None, args })
+        let params = CommandRunParams { command: SUGGEST_BRANCH.into(), task: None, agent: None, args };
+        plugin.command_job(&params).unwrap()()
     }
 
     #[test]
     fn uses_the_agents_answer() {
         assert_eq!(run(Agent(Some("`feat/Order CSV export`")), &["Export orders"]), Ok(json!("feat/order-csv-export")));
+    }
+
+    #[test]
+    fn a_question_that_waited_too_long_is_not_asked() {
+        let asking = Mutex::new(());
+        let short = Duration::from_millis(50);
+        std::thread::scope(|scope| {
+            let before = turn(&asking, WORTH_ASKING).unwrap();
+            let waiting = scope.spawn(|| turn(&asking, short).is_none());
+            std::thread::sleep(short * 6);
+            drop(before);
+            assert!(waiting.join().unwrap());
+        });
+        assert!(turn(&asking, WORTH_ASKING).is_some(), "the next one's turn");
     }
 
     #[test]
@@ -99,6 +131,6 @@ mod tests {
         let mut plugin = Naming::default();
         plugin.activate(Arc::new(Agent(None))).unwrap();
         let other = CommandRunParams { command: "other".into(), task: None, agent: None, args: vec![] };
-        assert!(plugin.command(other).is_err());
+        assert!(plugin.command_job(&other).is_none() && plugin.command(other).is_err());
     }
 }
