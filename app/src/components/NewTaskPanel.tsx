@@ -473,7 +473,7 @@ export function NewTaskPanel(props: Props) {
   const pics = useImageDraft(props.onError, { modal: true, enabled: !shell, hidden: !visible });
   // 项目里没有 git 仓库时也能建：任务直接在项目文件夹里运行（git 是可选的）。
   const resolvingAuto = picksModel && !host && owner === null && automatic?.agent !== choice.writer;
-  const canStart = (!!current || project === QUICK) && (quick || repos !== null) && !resolvingAuto &&
+  const canStart = (!!current || project === QUICK) && (quick || repos !== null) && !resolvingAuto && !loadingIssue &&
     (shell || (!noAgent && !!choice.writer && writerEnabled)) && !creating;
   const submit = async () => {
     if (!canStart || !project || !pics.ready) return;
