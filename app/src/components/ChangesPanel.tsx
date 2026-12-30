@@ -427,7 +427,7 @@ function PrRollup({ task, published, comments, posted }: {
   return (
     <span className="dropdown-anchor">
       {checking && <HostingCheck task={task.id} onDone={() => setChecking(false)} />}
-      {selected?.pr && <HostedReview key={selected.pr.url + selected.pr.head} task={task.id} repo={selected.name} pr={selected.pr}
+      {selected?.pr && <HostedReview key={JSON.stringify([selected.pr.url, selected.pr.head, selected.pr.base])} task={task.id} repo={selected.name} pr={selected.pr}
         newer={newer?.pr ?? undefined} onNewer={() => newer && setSelected(newer)} comments={comments} posted={posted} onDone={() => setSelected(null)} refresh={refresh} />}
       <button className="chip" title={t("changes.prRollupHint")} onClick={() => setOpen((o) => !o)}>
         {repos == null ? (
