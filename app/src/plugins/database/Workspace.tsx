@@ -491,7 +491,12 @@ export function Workspace(props: PluginPageProps) {
         );
       case "sql":
         return (
-          <SqlView key={doc.id} doc={doc} update={(patch) => setState((s) => change(s, doc.id, patch))} connection={c} connections={connections} catalog={cat} active={on}
+          <SqlView key={doc.id} doc={doc} connection={c} connections={connections} catalog={cat} active={on}
+            update={(patch) => {
+              // The library can change targets in the same batch as a query or page returns, before the editor renders.
+              if (patch.report && targets.current.get(c.id) !== JSON.stringify(c.target)) return;
+              setState((s) => change(s, doc.id, patch));
+            }}
             saved={saved} onSave={save} onConnection={(id) => setState((s) => ({ ...change(s, doc.id, { connection: id, report: undefined }), connection: id }))}
             onReference={referReport(c)} onFix={fix(c)} onKeep={keepResult(c)}
             onAsk={referable(c) ? (sql, at) => hand(c, queryRef(c, titleFor(doc), doc.number, sql), at) : undefined} offer={offerFor(doc)} onSettle={settle} exportCsv={exportCsv} />
