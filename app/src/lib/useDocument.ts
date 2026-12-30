@@ -239,6 +239,7 @@ export function useDocument(options: DocumentOptions) {
   fileVersion.current = loaded === shown ? file?.version || null : null;
   useEffect(() => {
     if (!path || loaded !== shown) return;
+    // A refresh between polls can restore a removed file. Forget the previous result, including null, on a new version.
     let asked: string | null | undefined;
     let asking = false;
     const timer = window.setInterval(() => {
@@ -256,7 +257,7 @@ export function useDocument(options: DocumentOptions) {
         .finally(() => (asking = false));
     }, WATCH_EVERY);
     return () => window.clearInterval(timer);
-  }, [shown, loaded, reload]);
+  }, [shown, loaded, file?.version, reload]);
 
   const current = path && loaded === shown ? file : null;
   const unsaved = path ? unsavedOf(place, path) : undefined;
