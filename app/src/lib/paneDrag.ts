@@ -31,6 +31,7 @@ export interface PaneDrop {
 const THRESHOLD = 6;
 
 let current: PaneDrag | null = null;
+let cancelDrag: (() => void) | null = null;
 const listeners = new Set<() => void>();
 let onDrop: ((drop: PaneDrop) => void) | null = null;
 
@@ -74,11 +75,18 @@ function hit(x: number, y: number): Pick<PaneDrag, "target" | "zone" | "over"> {
 }
 
 /** 在指针按下时调用：之后移动够远就开始拖 `task`。 */
-export function beginPaneDrag(e: { button: number; clientX: number; clientY: number }, task: number, label: string) {
-  if (e.button !== 0) return;
-  const [sx, sy] = [e.clientX, e.clientY];
+export function beginPaneDrag(
+  e: Pick<PointerEvent, "button" | "pointerId" | "isPrimary" | "clientX" | "clientY">,
+  task: number,
+  label: string,
+) {
+  if (e.button !== 0 || !e.isPrimary) return;
+  cancelDrag?.();
+  const { pointerId, clientX: sx, clientY: sy } = e;
   let dragging = false;
   const move = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
+    if (!(ev.buttons & 1)) return cancel();
     if (!dragging) {
       if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < THRESHOLD) return;
       dragging = true;
@@ -88,21 +96,30 @@ export function beginPaneDrag(e: { button: number; clientX: number; clientY: num
     current = { task, label, x: ev.clientX, y: ev.clientY, ...hit(ev.clientX, ev.clientY) };
     emit();
   };
-  const end = (ev: PointerEvent) => {
+  const cancel = () => {
+    cancelDrag = null;
+    window.removeEventListener("blur", cancel);
     window.removeEventListener("pointermove", move, true);
     window.removeEventListener("pointerup", end, true);
     window.removeEventListener("pointercancel", end, true);
     if (!dragging) return;
     document.body.classList.remove("is-dragging-pane");
+    current = null;
+    emit();
+  };
+  const end = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return;
+    if (!dragging || ev.type === "pointercancel") return cancel();
+    const drop = hit(ev.clientX, ev.clientY);
+    cancel();
     // 拖完松开在侧边栏的同一行上时，不要再当成点击。
     window.addEventListener("click", stop, true);
     window.setTimeout(() => window.removeEventListener("click", stop, true), 0);
-    const drop = current;
-    current = null;
-    emit();
-    if (ev.type === "pointerup" && drop?.over) onDrop?.({ task: drop.task, target: drop.target, zone: drop.zone });
+    if (drop.over) onDrop?.({ task, target: drop.target, zone: drop.zone });
   };
   const stop = (c: Event) => c.stopPropagation();
+  cancelDrag = cancel;
+  window.addEventListener("blur", cancel);
   window.addEventListener("pointermove", move, true);
   window.addEventListener("pointerup", end, true);
   window.addEventListener("pointercancel", end, true);
