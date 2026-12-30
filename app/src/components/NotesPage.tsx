@@ -78,7 +78,9 @@ export function NotesPage({
   const filePlace = useMemo(() => (shown && !shown.note ? placeOf(shown.path) : null), [shown]);
   const place = shown?.note ? notesPlace : filePlace;
 
+  const current = useRef(shown);
   const show = useCallback((next: Shown | null) => {
+    current.current = next;
     setShown(next);
     try {
       if (next) localStorage.setItem(LAST_KEY, JSON.stringify({ path: next.path, note: next.note }));
@@ -203,7 +205,8 @@ export function NotesPage({
       await saveDocument(notesPlace, note.path);
       await api.renameDocument(note.path, to, notesPlace);
       moveUnsaved(notesPlace, note.path, to);
-      if (shown?.note && shown.path === note.path) show({ path: to, note: true });
+      const active = current.current;
+      if (active?.note && active.path === note.path) show({ ...active, path: to });
     } catch (err) {
       onError(err);
     }
