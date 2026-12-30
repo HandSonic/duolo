@@ -1707,6 +1707,7 @@
   "changes.truncated": "The diff is too long; the rest isn't shown.",
   "changes.noContent": "Only renamed or permissions changed; the content is the same.",
   "changes.commentHint": "Comment on this line (⇧-click to select several lines)",
+  "changes.reselectLine": "The diff changed. Click a line number to attach your comment.",
   "changes.commentPlaceholder": "What should the agent change here? (⌘↵ to add)",
   "changes.addComment": "Add comment",
   "changes.deleteComment": "Delete comment",

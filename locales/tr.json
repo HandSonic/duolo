@@ -1707,6 +1707,7 @@
   "changes.truncated": "Diff çok uzun; kalanı gösterilmiyor.",
   "changes.noContent": "Yalnızca ad veya izinler değişti; içerik aynı.",
   "changes.commentHint": "Bu satıra yorum yaz (birden çok satır seçmek için ⇧ ile tıkla)",
+  "changes.reselectLine": "Kod farkları değişti. Yorumunuzu eklemek için bir satır numarasına tıklayın.",
   "changes.commentPlaceholder": "Ajan burada neyi değiştirmeli? (eklemek için ⌘↵)",
   "changes.addComment": "Yorum ekle",
   "changes.deleteComment": "Yorumu sil",

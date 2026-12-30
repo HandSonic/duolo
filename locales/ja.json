@@ -1707,6 +1707,7 @@
   "changes.truncated": "diff が長すぎるため、残りは表示していません。",
   "changes.noContent": "名前か権限だけの変更で、内容は同じです。",
   "changes.commentHint": "この行にコメント（⇧ を押しながらクリックで複数行を選択）",
+  "changes.reselectLine": "差分が更新されました。行番号をクリックしてコメントを付ける行を選んでください。",
   "changes.commentPlaceholder": "ここを Agent にどう直してほしいですか？（⌘↵ で追加）",
   "changes.addComment": "コメントを追加",
   "changes.deleteComment": "コメントを削除",
