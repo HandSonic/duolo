@@ -83,7 +83,7 @@ it("keeps a message taken back after its chat was closed for when it opens again
   returnToInput(4, { text: "Another task's", images: [] });
   act(() => root!.render(<Composer />));
   expect(taken).toEqual(["First"]);
-  returnToInput(3, { text: "Second", images: [] });
+  act(() => returnToInput(3, { text: "Second", images: [] }));
   expect(taken).toEqual(["First", "Second"]);
 });
 

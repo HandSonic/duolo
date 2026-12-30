@@ -185,10 +185,10 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     input.current?.focus();
   };
   useReturned(task.id, (message) => {
-    // Before what was written since, as when sending fails.
+    // Before what was written since.
     setText((now) => (now.trim() && message.text ? `${message.text}\n${now}` : message.text || now));
     if (message.images.length > 0) pics.restore(message.images);
-    input.current?.focus();
+    if (message.focus !== false) input.current?.focus();
   });
   const picker = useReferences({ input, pickImages });
   const { commands, load: loadCommands } = useChatCommands(task.id, agent);
@@ -379,9 +379,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
         })
       : await run({ type: "send_message", task: task.id, text: message, ...(images.length > 0 && { images }) });
     if (!sent) {
-      // Back in the input, before what was written since.
-      setText((now) => (now.trim() ? `${said}\n${now}` : said));
-      pics.restore(images);
+      returnToInput(task.id, { text: said, images, focus: false });
       restore?.();
     }
   };
