@@ -99,7 +99,8 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
   const keys = useMemo(() => columns?.filter((c) => c.key) ?? [], [columns]);
   const at = (column: string) => page?.result.columns.indexOf(column) ?? -1;
   /** Without a key a row can't be told from another like it. */
-  const editable = editsRows(driver.kind) && keys.length > 0 && !keys.some((c) => isBinary(c.type)) && !saving;
+  const hasKey = keys.length > 0 && !keys.some((c) => isBinary(c.type));
+  const editable = editsRows(driver.kind) && hasKey && !busy && !saving;
   const starts = page?.starts ?? [0];
   const first = starts[starts.length - 1];
   const shown = useMemo(() => (columns && page ? page.result.columns.map((c, index) => ({ index, column: columns.find((x) => x.name === c) ?? { name: c, type: "", nullable: false, key: false } })).filter(({ column }) => !hidden.includes(column.name)) : []), [columns, page, hidden]);
@@ -440,7 +441,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
         {!doc.structure && page && (
           <>
             {editsRows(driver.kind) && (
-              <button className="icon-btn" title={t(editable || saving ? "db.addRow" : "db.noKey")} aria-label={t("db.addRow")} disabled={!editable} onClick={add}>
+              <button className="icon-btn" title={t(hasKey ? "db.addRow" : "db.noKey")} aria-label={t("db.addRow")} disabled={!editable} onClick={add}>
                 <Plus size={14} />
               </button>
             )}
