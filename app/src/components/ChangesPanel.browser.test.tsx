@@ -172,6 +172,22 @@ it("opens one GitLab MR, sends only selected feedback and confirms a merge again
   expect(action).toHaveBeenLastCalledWith(3, "", pr, { kind: "merge", how: "merge", auto: false });
 });
 
+it("keeps the new branch list when an earlier opening of the base picker finishes late", async () => {
+  let finish!: (names: string[]) => void;
+  vi.mocked(api.taskBranches)
+    .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+    .mockResolvedValue(["main", "release"]);
+  await act(async () => root.render(<ChangesPanel task={task} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={vi.fn()} />));
+  const toggle = () => act(async () => chip("main").click());
+  const names = () => [...host.querySelectorAll(".changes-base .menu-item")].map((item) => item.textContent);
+  await toggle();
+  await toggle();
+  await toggle();
+  expect(names()).toEqual(["main", "release"]);
+  await act(async () => finish(["main", "removed"]));
+  expect(names()).toEqual(["main", "release"]);
+});
+
 it("watches a review in the background, and sends its failed checks to the agent only when asked", async () => {
   const pr = { ...prs[0].pr!, forge: "github" as const, head: "abcd012345", base: "main" };
   vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], pr }]);
