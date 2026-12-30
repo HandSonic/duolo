@@ -31,7 +31,9 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
   const [log, setLog] = useState("");
   const [selected, select] = useState<string[]>([]);
   const [reply, setReply] = useState<Record<string, string>>({});
-  const [title, setTitle] = useState(pr.title);
+  // A refresh may bring a renamed review. Only an explicit edit should override its title.
+  const [editedTitle, setEditedTitle] = useState<string | null>(null);
+  const title = editedTitle ?? pr.title;
   const [body, setBody] = useState("");
   const [editedBody, setEditedBody] = useState(false);
   const [reviewers, setReviewers] = useState<string[]>([]);
@@ -153,7 +155,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
         </section>}
         <details>
           <summary>{t("menu.edit")}</summary>
-          <label className="changes-field">{t("changes.prFieldTitle")}<input className="text-input" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+          <label className="changes-field">{t("changes.prFieldTitle")}<input className="text-input" value={title} onChange={(e) => setEditedTitle(e.target.value === pr.title ? null : e.target.value)} /></label>
           {data.body !== null && <label className="changes-field">{t("changes.prFieldBody")}<textarea className="text-input" rows={5} value={body} onChange={(e) => { setEditedBody(true); setBody(e.target.value); }} /></label>}
           <div className="hosted-row">{data.reviewers.map((name) =>
             <button key={name} className="btn small" title={t("context.remove", { name })} onClick={() => void run({kind: "removeReviewer", name})}>@{name}<X size={12} /></button>

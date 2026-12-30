@@ -35,6 +35,31 @@ const render = (shown: Pr) => root.render(
 const dialog = () => document.querySelector<HTMLElement>(".dialog")!;
 const button = (text: string) => [...dialog().querySelectorAll("button")].find((b) => b.textContent?.startsWith(text))!;
 
+it("does not send a previous title back when editing a renamed review", async () => {
+  const action = vi.spyOn(api, "hostedReview").mockResolvedValue(result([]));
+  await act(async () => render(pr));
+  const title = () => dialog().querySelector<HTMLInputElement>(".changes-field input")!;
+  const renamed = { ...pr, title: "Add two fields" };
+  await act(async () => render(renamed));
+  expect(title().value).toBe(renamed.title);
+  const body = dialog().querySelector<HTMLTextAreaElement>(".changes-field textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(body, "New description");
+    body.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button("Save").click());
+  expect(action).toHaveBeenLastCalledWith(3, "", renamed, {
+    kind: "edit", title: undefined, body: "New description", reviewers: [],
+  });
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title(), "Local title");
+    title().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => render(pr));
+  expect(title().value).toBe("Local title");
+});
+
 it("stays busy through a merge when the checks finish meanwhile", async () => {
   let merged!: (value: HostedResult) => void;
   const action = vi.spyOn(api, "hostedReview").mockImplementation((_task, _repo, _pr, what: HostedAction) =>
