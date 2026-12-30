@@ -186,7 +186,11 @@ export function SessionHistoryDialog(props: Props) {
     return rows.sort((a, b) => order.get(groupOf(a))! - order.get(groupOf(b))!);
   }, [sessions, view, query, names, byId]);
   const shown = matches.slice(0, limit);
-  const current = matches.find((row) => keyOf(row) === selected) ?? null;
+  // A slower agent's results can push the selection off the page. Enter must only resume a visible row.
+  const current = shown.find((row) => keyOf(row) === selected) ?? null;
+  useEffect(() => {
+    if (selected && !current) setSelected("");
+  }, [selected, current]);
   const groupTitle = (row: HistoricalSession) =>
     view.group === "agent" ? names.get(row.kind) ?? row.kind : view.group === "folder" ? where(row) || row.folder : "";
 
