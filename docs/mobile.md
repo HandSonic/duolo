@@ -270,8 +270,8 @@ Agent 起的开发服务器（`http://localhost:3000`）在手机上也能看：
     不能快进时回 `mergeNotFastForward`（`params.base` 是基准分支），手机问要不要建合并提交，确认后带 `merge_commit: true` 再发一次。
   - 提交说明都用任务的标题，和桌面对话框不改时一样。插件不能发这两个命令（要用户自己决定）。
 - 代码：电脑端 `duolo_engine::ops::execute_from`（调用 `changes::pull_request`、`changes::merge_task`）；手机端 `TaskPanel.swift` / `TaskPanel.kt`
-  （面板、确认框、"下一步"那一行）、`AppModel` 的 `createPr`、`mergeTask`，规则 `ComposerHints.swift` / `ComposerHints.kt`。
-- 输入框空着时轮流提示四宫格里能做什么（`behavior.json` 的 `composerHints`）；点开过面板 3 次以后只显示"补充说明…"。
+  （面板、确认框、"下一步"那一行）、`AppModel` 的 `createPr`、`mergeTask`，规则 `NextStep.swift` / `NextStep.kt`。
+- 输入框空着时提示"点 ⊞ 看更多功能"（`mobile.hint.more`）；点进去准备打字时换成"补充说明…"。
 
 ## 和电脑端保持一致
 
@@ -312,7 +312,7 @@ Agent 起的开发服务器（`http://localhost:3000`）在手机上也能看：
   - **底栏**：图标在上、字在下，选中的是主题绿（`greenText`），没选中是灰；Bot 的图标是 Duolo 的标志（单色的 `DuoloGlyph`）。
     只有第一格带数字：Bot 上是"N 件待你确认"（和输入框上方同一个数，琥珀色）；关掉了 Bot 时任务排第一，数字是要处理的任务数。
     定时任务那一格只在有定时任务要你看时亮一个琥珀点。第一格的字是"Bot"（`mobile.menu.bot`），标题栏还是"Duolo Bot"。键盘弹出时收起底栏，这时 Bot 标题栏左边多一个返回（`mobile.hideKeyboard`），点了收起键盘、底栏回来；
-    往下滑一点（哪里都行，内容滚不动时也算）、点对话空白处、在首页给 Bot 发完话，键盘也收起。任务从底栏上面打开、盖住底栏，返回回到原来那一格；
+    往下滑一点（哪里都行，内容滚不动时也算）、点对话空白处、发完话（给 Bot 或在任务里都一样），键盘也收起。任务从底栏上面打开、盖住底栏，返回回到原来那一格；
     切换时每一格的草稿、搜索都还在。对话也记着看到哪一条（`readingAt`，停在最新处不记，只在内存里、退出应用就忘）：
     从 Bot 打开任务、从任务回 Bot，再回到同一个对话都停在原来看的地方，不跳到最新。底栏的下边稍微伸进系统的横条（Home 指示条、手势条）区域，和系统自己的底栏一样低。
     任务列表往下翻时底栏滑走，往回翻一点（或回到顶上）就回来；换一格、从任务返回也回来；开着读屏（VoiceOver、TalkBack）时不收。

@@ -47,9 +47,7 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.duolo.app.core.ComposerHint
 import io.duolo.app.core.Feature
-import io.duolo.app.core.Localizer
 import io.duolo.app.core.TaskOverview
 
 /** What the task panel behind the input's apps button opens. */
@@ -145,22 +143,8 @@ private fun PanelRow(icon: Int, title: String, why: String?, onClick: () -> Unit
     }
 }
 
-/** Where a hint names the apps button, it is drawn ([composerHints]). */
+/** Where a line names the apps button, it is drawn ([appsText]). */
 const val APPS_ICON = "apps"
-
-/** The task page's empty-input hints ([ComposerHint]), with the apps button drawn where a line names it. */
-fun composerHints(order: List<ComposerHint>, t: Localizer): List<AnnotatedString> = order.map { hint ->
-    appsText(
-        when (hint) {
-            ComposerHint.SAY -> t("mobile.composer")
-            ComposerHint.TERMINAL -> t("mobile.hint.terminal", "icon" to APPS_MARK)
-            ComposerHint.HANDOFF -> t("mobile.hint.handoff", "icon" to APPS_MARK)
-            ComposerHint.CHANGES -> t("mobile.hint.changes", "icon" to APPS_MARK)
-            ComposerHint.DELIVER -> t("mobile.hint.deliver", "icon" to APPS_MARK)
-            ComposerHint.IMAGES -> t("mobile.hint.images", "icon" to APPS_MARK)
-        },
-    )
-}
 
 /** Stands for the apps button in a translated line (its `{icon}`), until [appsText] draws the button there. */
 const val APPS_MARK = "\uFFFC"
