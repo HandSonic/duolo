@@ -45,6 +45,16 @@ it("filters with what was typed as a value, wildcards included", () => {
   expect(where(mysql, [{ column: "name", operator: "contains", value: "C:\\Users" }])).toBe("`name` LIKE '%C:\\\\Users%' ESCAPE '!'");
 });
 
+it("treats an opening bracket in a SQL Server text filter as a literal", () => {
+  const where = (d: typeof pg, value: string, operator: "contains" | "startsWith" = "contains") => {
+    const filters = [{ column: "name", operator, value }];
+    return pageSql(d, { table, columns, filters }, null, 0);
+  };
+  expect(where(mssql, "[xy]")).toContain("[name] LIKE N'%![xy]%' ESCAPE '!'");
+  expect(where(mssql, "![a_b]%", "startsWith")).toContain("[name] LIKE N'!!![a!_b]!%%' ESCAPE '!'");
+  expect(where(pg, "[xy]")).toContain("ILIKE '%[xy]%' ORDER BY");
+});
+
 it("writes one statement for each changed row, by the key as it was read", () => {
   const edits: Edits = {
     changed: { '["7"]': { id: "8", name: null }, '["9"]': { name: "x" } },
@@ -113,6 +123,24 @@ it("finds the foreign keys in a SQLite table's statement", () => {
   expect(keysSql(click, table)).toBeNull();
 });
 
+it("keeps SQLite foreign keys separate from quoted text and punctuation", () => {
+  const ddl = `CREATE TABLE logs (
+    note TEXT DEFAULT 'it''s REFERENCES fake(id), -- not a comment',
+    "order,id" INTEGER REFERENCES "order--items"("item,id"),
+    owner INTEGER,
+    CHECK(note <> 'FOREIGN KEY (note) REFERENCES fake(id)'),
+    FOREIGN KEY(owner) REFERENCES users(id))`;
+  expect(sqliteKeys(ddl).sort()).toEqual([
+    ["order,id", "main", "order--items", "item,id"],
+    ["owner", "main", "users", "id"],
+  ]);
+  expect(sqliteKeys(ddl.slice(0, ddl.indexOf(", --"))), "truncated literal").toEqual([]);
+  expect(sqliteKeys(ddl.slice(0, ddl.indexOf("--items"))), "truncated table name").toEqual([]);
+  expect(sqliteKeys("CREATE TABLE t (cafe TEXT, cafe\u0301 INTEGER REFERENCES users(id))")).toEqual([
+    ["cafe\u0301", "main", "users", "id"],
+  ]);
+});
+
 it("runs the statement at the cursor, not the ones around it", () => {
   const sql = "SELECT ';' AS a;\n-- one; two\nSELECT 2;\nUPDATE t SET a = 1";
   expect(statementAt("postgres", sql, 3, 3)).toBe("SELECT ';' AS a");
@@ -125,6 +153,16 @@ it("runs the statement at the cursor, not the ones around it", () => {
   expect(statementAt("mysql", escaped, 3, 3)).toBe("SELECT 'it\\'s; one' # two; three");
   expect(writes("-- note\n(SELECT 1)")).toBe(false);
   expect(writes("/* x */ delete from t")).toBe(true);
+});
+
+it("keeps semicolons inside SQLite bracketed names without treating arrays as names", () => {
+  const first = "SELECT 100 AS [Amount; USD], '[;]' AS [Tax; %]";
+  const sql = first + "; SELECT 2";
+  for (const at of [0, sql.indexOf("USD"), first.length]) expect(statementAt("sqlite", sql, at, at)).toBe(first);
+  expect(statementAt("sqlite", sql, sql.length, sql.length)).toBe("SELECT 2");
+  expect(statementAt("sqlite", sql, 0, 6)).toBe("SELECT");
+  const array = "SELECT ARRAY[']', ';']; SELECT 2";
+  expect(statementAt("postgres", array, 0, 0)).toBe("SELECT ARRAY[']', ';']");
 });
 
 it("tells what a plain write would change, and nothing it can't be sure of", () => {

@@ -1,7 +1,7 @@
 // The user's own notes: text files in ~/DuoloProjects/DuoloNotes, saved as they are typed, and any other file on this
 // computer opened to look at or edit (saved with ⌘S).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ExternalLink, FileText, FolderOpen, MoreHorizontal, Search, Send, SquarePen, X } from "lucide-react";
 
@@ -29,6 +29,8 @@ const LAST_KEY = "duolo.notes.last";
 interface Shown {
   path: string;
   note: boolean;
+  /** Opened by New note, only until the next selection. */
+  fresh?: boolean;
   /** The line a link pointed at, and a number that tells the times one was followed apart. */
   line?: number;
   opened?: number;
@@ -63,7 +65,6 @@ export function NotesPage({
   const [query, setQuery] = useState("");
   const [files, setFiles] = useState(openedFiles);
   const [shown, setShown] = useState<Shown | null>(lastShown);
-  const [fresh, setFresh] = useState<string | null>(null);
   const [naming, setNaming] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] } | null>(null);
   const [sending, setSending] = useState(false);
@@ -78,7 +79,9 @@ export function NotesPage({
   const filePlace = useMemo(() => (shown && !shown.note ? placeOf(shown.path) : null), [shown]);
   const place = shown?.note ? notesPlace : filePlace;
 
+  const current = useRef(shown);
   const show = useCallback((next: Shown | null) => {
+    current.current = next;
     setShown(next);
     try {
       if (next) localStorage.setItem(LAST_KEY, JSON.stringify({ path: next.path, note: next.note }));
@@ -92,15 +95,21 @@ export function NotesPage({
     saveOpenedFiles(next);
   };
 
+  // A save may finish after the user has changed the search. Refresh what they see now.
+  const search = useRef(query);
+  useLayoutEffect(() => {
+    search.current = query;
+    return () => void latest.current++;
+  }, [query]);
   const load = useCallback(async () => {
     const call = ++latest.current;
     try {
-      const found = await api.listNotes(query);
+      const found = await api.listNotes(search.current);
       if (call === latest.current) setNotes(found);
     } catch (err) {
       if (call === latest.current) onError(err);
     }
-  }, [query, onError]);
+  }, [onError]);
 
   useEffect(() => void api.notesDir().then(setDir, onError), [onError]);
   useEffect(() => {
@@ -113,7 +122,6 @@ export function NotesPage({
       window.removeEventListener("focus", again);
     };
   }, [load, query]);
-  useEffect(() => () => void latest.current++, []);
 
   const openFile = useCallback(
     (path: string, line?: number) => {
@@ -150,8 +158,7 @@ export function NotesPage({
         return onError(err);
       }
       setQuery("");
-      setFresh(name);
-      show({ path: name, note: true });
+      show({ path: name, note: true, fresh: true });
       return void load();
     }
   }, [notesPlace, show, load, onError]);
@@ -166,11 +173,15 @@ export function NotesPage({
     path: place && shown ? shown.path : null,
     line: shown?.line,
     opened: shown?.opened,
-    fresh: !!shown?.note && fresh === shown.path,
+    fresh: shown?.fresh,
     stamp: "",
     prefs,
     setPrefs,
     autosave: !!shown?.note,
+    // A file still in the sidebar may have aged out of the saved list before its first edit.
+    onEdited: () => {
+      if (shown && !shown.note) saveOpenedFiles(files);
+    },
     onSaved: () => void load(),
     onError,
   });
@@ -198,7 +209,8 @@ export function NotesPage({
       await saveDocument(notesPlace, note.path);
       await api.renameDocument(note.path, to, notesPlace);
       moveUnsaved(notesPlace, note.path, to);
-      if (shown?.note && shown.path === note.path) show({ path: to, note: true });
+      const active = current.current;
+      if (active?.note && active.path === note.path) show({ ...active, path: to });
     } catch (err) {
       onError(err);
     }
@@ -413,7 +425,7 @@ export function NotesPage({
         </div>
         <div className="files-viewer">
           {shown && place ? (
-            <DocumentPane doc={doc} prefs={prefs} focus={fresh === shown.path} onOpenOutside={(path) => void api.openDocument(path, place).catch(onError)} />
+            <DocumentPane doc={doc} prefs={prefs} focus={shown.fresh} onOpenOutside={(path) => void api.openDocument(path, place).catch(onError)} />
           ) : (
             <div className="files-empty">
               <SquarePen size={22} strokeWidth={1.5} className="dim" />

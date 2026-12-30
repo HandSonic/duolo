@@ -13,7 +13,7 @@ const plugins = new Map<string, AgentPlugin>();
 const onHosts = new Map<string, { plugins: Map<string, AgentPlugin>; checks: Check[] | null }>();
 /** Hosts that couldn't list their agents (a Duolo too old to): their projects are offered this computer's, as before. */
 const unlisted = new Set<string>();
-/** The latest check asked of each host: an older one coming back later is dropped. */
+/** The latest listing and its checks for each host. Both can finish after a newer reload. */
 const checking = new Map<string, number>();
 let revision = 0;
 const listeners = new Set<() => void>();
@@ -33,20 +33,22 @@ export async function loadPlugins() {
 
 /** Fetches a remote host's agents, then checks them there without waiting (a few seconds: each one's `--version`). */
 export async function loadHostAgents(host: string) {
+  const asked = (checking.get(host) ?? 0) + 1;
+  checking.set(host, asked);
   let list: AgentPlugin[];
   try {
     list = await api.agentPlugins(host);
   } catch (err) {
+    if (checking.get(host) !== asked) return;
     unlisted.add(host);
     changed();
     throw err;
   }
+  if (checking.get(host) !== asked) return;
   unlisted.delete(host);
   const known = onHosts.get(host);
   onHosts.set(host, { plugins: new Map(list.map((p) => [p.id, p])), checks: known?.checks ?? null });
   changed();
-  const asked = (checking.get(host) ?? 0) + 1;
-  checking.set(host, asked);
   api.agentChecks(host).then(
     (found) => {
       if (checking.get(host) !== asked) return;

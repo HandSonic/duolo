@@ -625,7 +625,10 @@ function AgentAccounts({ agent, name, signIn, switches, resetsInside, keys = [],
           );
         })}
       </div>
-      {menu && <ContextMenu at={menu.at} entries={entries(menu.account, menu.name)} onDismiss={() => setMenu(null)} />}
+      {/* A phone or an automatic switch can change which account may be removed while its menu is open. */}
+      {menu && accounts?.includes(menu.account) && (
+        <ContextMenu at={menu.at} entries={entries(menu.account, menu.name)} onDismiss={() => setMenu(null)} />
+      )}
     </section>
   );
 }

@@ -274,6 +274,10 @@ export function FilesPanel({
 
   /** A file just made here: its editor takes the keyboard. */
   const fresh = useRef<string | null>(null);
+  useEffect(() => {
+    // Returning to it later should respect the user's chosen preview mode.
+    if (selected !== fresh.current) fresh.current = null;
+  }, [selected]);
   const doc = useDocument({
     place: task,
     path: selected,
@@ -436,7 +440,7 @@ export function FilesPanel({
         await api.renameDocument(asked.at, to, task);
         moveUnsaved(task, asked.at, to);
         onRenameFiles?.(asked.at, to);
-        if (selected && isUnder(selected, asked.at)) setSelected(to + selected.slice(asked.at.length));
+        setSelected((path) => (path && isUnder(path, asked.at) ? to + path.slice(asked.at.length) : path));
       } else {
         const path = asked.at ? `${asked.at}/${name}` : name;
         await api.createDocument(path, task, asked.kind === "folder");
@@ -594,7 +598,7 @@ export function FilesPanel({
               title={unsavedOf(task, path) ? `${path} · ${t("editor.unsaved")}` : path}
               onClick={() => pickFile(path)}
               onDoubleClick={() => onKeepFile?.(path)}
-              onKeyDown={(e) => e.key === "Enter" && pickFile(path)}
+              onKeyDown={(e) => e.target === e.currentTarget && e.key === "Enter" && pickFile(path)}
               onAuxClick={(e) => e.button === 1 && closeTab(path)}
             >
               <span className="ellipsis">{nameOf(path)}</span>

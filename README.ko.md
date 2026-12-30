@@ -10,7 +10,7 @@
   <a href="LICENSE"><img alt="라이선스: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
-<p align="center"><a href="https://duolo.ottermind.cn/?lang=ko">웹사이트</a> · <a href="#설치">설치</a> · <a href="#왜-duolo인가">왜 Duolo인가</a> · <a href="#orca와-비교">Orca와 비교</a> · <a href="docs/guide.md">가이드(영어)</a> · <a href="#커뮤니티">커뮤니티</a></p>
+<p align="center"><a href="https://duolo.ottermind.cn/?lang=ko">웹사이트</a> · <a href="#설치">설치</a> · <a href="#빠른-시작">빠른 시작</a> · <a href="#왜-duolo인가">왜 Duolo인가</a> · <a href="#orca와-비교">Orca와 비교</a> · <a href="docs/guide.md">가이드(영어)</a> · <a href="#커뮤니티">커뮤니티</a></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <b>한국어</b> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
