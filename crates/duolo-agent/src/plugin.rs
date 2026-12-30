@@ -12,7 +12,7 @@ use crate::accounts::{self, Account, RunAs};
 use crate::hooks::{self, HookEvent};
 use crate::manifest::{
     AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, OwnKeySpec, PromptVia, Screen, SwitchSpec, TrustScope,
-    TrustSpec, EFFORT, INSTRUCTIONS, INSTRUCTIONS_JSON, MODEL, SESSION, SETTINGS,
+    TrustSpec, EFFORT, FILE, INSTRUCTIONS, INSTRUCTIONS_JSON, MODEL, SESSION, SETTINGS,
 };
 use crate::transcript::{self, Home, Sessions, Watch};
 use crate::trust;
@@ -59,6 +59,8 @@ pub struct Start<'a> {
     pub prompt: Option<&'a str>,
     /// 给 Agent 的补充说明（例如怎么用 `duolo` 命令），插件声明了 `instructions_args` 时带上，每次启动都带。
     pub instructions: Option<&'a str>,
+    /// Instead of `instructions`: the options that name the file they are in ([`Plugin::instructions_by_file`]).
+    pub instructions_by_file: Option<&'a [String]>,
     /// 写代码时不问你能做多少事（审阅者总是只读，不看它）。
     pub permission: Permission,
     /// 用户在设置里给这种 Agent 多带的参数。
@@ -1183,8 +1185,10 @@ impl Plugin {
         if let Some(model) = start.model.filter(|_| start.role == AgentRole::Writer && !self.sets_model(start.args)) {
             args.extend(self.model_args(model));
         }
-        // 批处理文件经过 cmd.exe，带不了长句子，不带。
-        if let Some(text) = start.instructions.filter(|_| !batch) {
+        // A batch file goes through cmd.exe, which can't carry the text; the path of a file with it gets through.
+        if let Some(by_file) = start.instructions_by_file {
+            args.extend(by_file.iter().cloned());
+        } else if let Some(text) = start.instructions.filter(|_| !batch) {
             args.extend(self.instructions_args(text));
         }
         if let (Some(file), Some(spec)) = (start.hooks, &self.manifest.hooks) {
@@ -1210,7 +1214,12 @@ impl Plugin {
             }
             match (start.prompt, spec.prompt) {
                 (None, _) => {}
-                (Some(prompt), _) if batch => paste = Some(prompt.to_string()),
+                // With what goes in front of it: the flag, or a space.
+                (Some(prompt), _)
+                    if batch || !process::fits_an_argument(&format!("{} {prompt}", spec.prompt_flag), &args) =>
+                {
+                    paste = Some(prompt.to_string())
+                }
                 (Some(prompt), PromptVia::Paste) => paste = Some(prompt.to_string()),
                 (Some(prompt), PromptVia::Flag) => args.push(format!("{}{prompt}", spec.prompt_flag)),
                 (Some(prompt), PromptVia::Argument) => {
@@ -1593,6 +1602,36 @@ impl Plugin {
         fill_instructions(&self.manifest.start.instructions_args, text)
     }
 
+    /// The options that give it Duolo's instructions in `file` (`[start].instructions_by_file`), in chat mode (`chat`)
+    /// or in its terminal. None where they go another way: it declares none, its version is unknown or doesn't read a
+    /// file yet, chat mode has options of its own, the user's (`own_args`, or `args` in config.toml)
+    /// have the option for a file (theirs would be overridden) or for the text (Claude Code 2.1.40 doesn't start with
+    /// both), or the path itself would not get through cmd.exe.
+    pub fn instructions_by_file(&self, file: &str, chat: bool, own_args: &[String]) -> Option<Vec<String>> {
+        let spec = self.manifest.start.instructions_by_file.as_ref()?;
+        let program = if chat { self.chat_command() } else { self.command() };
+        if chat
+            && self.manifest.chat.as_ref().is_none_or(|c| c.instructions_args.is_some() || c.instructions_in_session)
+        {
+            return None;
+        }
+        let version = if program == self.command() { self.version() } else { known_version(program) };
+        let options = [self.instructions_option(), self.instructions_file_option()];
+        let names = |arg: &String| options.contains(&arg.split('=').next());
+        if !version.is_some_and(|v| duolo_core::text::reaches(&v, &spec.since))
+            || self.manifest.start.args.iter().chain(own_args).any(names)
+        {
+            return None;
+        }
+        let args: Vec<String> = spec.args.iter().map(|a| a.replace(FILE, file)).collect();
+        (!process::trips_cmd(&args) || !process::runs_through_cmd(program)).then_some(args)
+    }
+
+    /// The option of [`Plugin::instructions_by_file`], like [`Plugin::instructions_option`].
+    pub fn instructions_file_option(&self) -> Option<&str> {
+        option_name(&self.manifest.start.instructions_by_file.as_ref()?.args, FILE)
+    }
+
     /// The instructions file it reads from its working directory (`[start].instructions_file`).
     pub fn instructions_file(&self) -> Option<&str> {
         self.manifest.start.instructions_file.as_deref()
@@ -1608,7 +1647,13 @@ impl Plugin {
         };
         let meta = chat && self.manifest.chat.as_ref().is_some_and(|c| c.instructions_meta.is_some());
         match () {
-            _ if !args.is_empty() && !process::known_through_cmd(self.command()) => InstructionsVia::Options,
+            _ if chat && self.instructions_in_session() => InstructionsVia::Session,
+            _ if !args.is_empty()
+                && (!process::known_through_cmd(self.command())
+                    || self.instructions_by_file("file", chat, &[]).is_some()) =>
+            {
+                InstructionsVia::Options
+            }
             _ if meta => InstructionsVia::Meta,
             _ if self.instructions_file().is_some() => InstructionsVia::File,
             _ => InstructionsVia::Message,
@@ -1625,6 +1670,11 @@ impl Plugin {
             (Some(chat), _) => chat,
             (None, terminal) => terminal.unwrap_or((Surface::Terminal, InstructionsVia::Message)),
         }
+    }
+
+    /// The request that opens its session in chat mode carries the instructions (`[chat].instructions_in_session`).
+    pub fn instructions_in_session(&self) -> bool {
+        self.manifest.chat.as_ref().is_some_and(|c| c.instructions_in_session)
     }
 
     /// The `_meta` that opens an ACP session with the instructions (`[chat].instructions_meta`).
@@ -1707,10 +1757,11 @@ impl Plugin {
     }
 
     /// [`Plugin::instructions_args`] for chat mode: `[chat].instructions_args`, or the terminal's when that is not
-    /// written. Empty through a Windows batch file other than an npm shim, which cannot carry the multi-line text.
+    /// written. Empty where the session's request carries them, and through cmd.exe, which cannot carry the text
+    /// ([`process::runs_through_cmd`]).
     pub fn chat_instructions_args(&self, text: &str) -> Vec<String> {
         let Some(spec) = &self.manifest.chat else { return Vec::new() };
-        if process::runs_through_cmd(self.chat_command()) {
+        if spec.instructions_in_session || process::runs_through_cmd(self.chat_command()) {
             return Vec::new();
         }
         let args = spec.instructions_args.as_ref().unwrap_or(&self.manifest.start.instructions_args);
@@ -2124,6 +2175,8 @@ impl Plugin {
 /// How Duolo's instructions reach an agent, the surest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InstructionsVia {
+    /// The request that opens the session, in a field made for them (`[chat].instructions_in_session`).
+    Session,
     /// Options that add them to its system prompt (`instructions_args`).
     Options,
     /// The `_meta` of the ACP session (`[chat].instructions_meta`).
@@ -3163,7 +3216,45 @@ a/b/three
         };
         assert_eq!(chat(""), ["--system", "hi"]);
         assert!(chat("instructions_args = []").is_empty());
+        let codex = crate::Registry::builtin().get(&AgentKind("codex".into())).unwrap().clone();
+        assert!(codex.chat_instructions_args("hi").is_empty(), "in the thread's request instead");
+        assert!(!codex.instructions_args("hi").is_empty());
         assert_eq!(chat("instructions_args = [\"--append\", \"{instructions}\"]"), ["--append", "hi"]);
+    }
+
+    /// Only a version known to read one is given the file, and only where the text would have gone in options.
+    #[test]
+    fn instructions_go_by_file_from_the_version_that_reads_it() {
+        let plugin = |version: Option<&str>, extra: &str| {
+            let text = format!(
+                "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"x\"\n[start]\n\
+                 instructions_args = [\"--system\", \"{{instructions}}\"]\n\
+                 instructions_by_file = {{ args = [\"--system-file\", \"{{file}}\"], since = \"2.1.0\" }}\n{extra}"
+            );
+            let mut plugin = Plugin::new(Manifest::parse(&text).unwrap(), None);
+            plugin.release = Some(version.map(str::to_string));
+            plugin
+        };
+        let acp = "[chat]\nprotocol = \"acp\"\n";
+        let new = plugin(Some("2.1.0"), acp);
+        let file_args = vec!["--system-file".to_string(), "/d/i.md".to_string()];
+        let by_file = Some(file_args.clone());
+        assert_eq!(new.instructions_by_file("/d/i.md", false, &[]), by_file);
+        assert_eq!(new.instructions_by_file("/d/i.md", true, &[]), by_file);
+        assert_eq!(new.instructions_file_option(), Some("--system-file"));
+        for old in [Some("2.0.9"), Some("2.0.0rc1"), None] {
+            assert_eq!(plugin(old, acp).instructions_by_file("/d/i.md", false, &[]), None, "{old:?}");
+        }
+        for own in ["--system", "--system=mine", "--system-file", "--system-file=/me.md"] {
+            assert_eq!(new.instructions_by_file("/d/i.md", false, &[own.into()]), None, "{own}");
+        }
+        assert_eq!(plugin(Some("2.1.0"), "").instructions_by_file("/d/i.md", true, &[]), None, "it has no chat mode");
+        let apart = plugin(Some("2.1.0"), &format!("{acp}instructions_args = []"));
+        assert_eq!(apart.instructions_by_file("/d/i.md", true, &[]), None, "its chat command takes none");
+
+        let start = Start { instructions: Some("a|b"), instructions_by_file: Some(&file_args), ..write("go") };
+        assert_eq!(new.launch_as(start, false).args, ["--system-file", "/d/i.md", "go"]);
+        assert_eq!(new.launch_as(start, true).args, ["--system-file", "/d/i.md"], "a path gets through cmd.exe");
     }
 
     /// `{instructions_json}` quotes the text, so an option of its own syntax (Codex's `-c`) reads it whole.
@@ -3219,6 +3310,8 @@ a/b/three
         assert_eq!(surface("", acp), (Surface::Chat, Message));
         assert_eq!(surface("", ""), (Surface::Terminal, Message));
         assert_eq!(surface("", &format!("{acp}\nonly = true")), (Surface::Chat, Message));
+        let session = "[chat]\nprotocol = \"codex\"\ninstructions_in_session = true";
+        assert_eq!(surface(args, session), (Surface::Chat, Session));
     }
 
     #[test]
@@ -3296,6 +3389,7 @@ a/b/three
             hooks: None,
             prompt: Some(prompt),
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3336,6 +3430,7 @@ a/b/three
             hooks: None,
             prompt: Some("again"),
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3353,6 +3448,7 @@ a/b/three
             hooks: None,
             prompt: None,
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3376,6 +3472,7 @@ a/b/three
             hooks: None,
             prompt: Some("- fix"),
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3396,6 +3493,7 @@ a/b/three
             hooks: None,
             prompt: None,
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3415,6 +3513,7 @@ a/b/three
             hooks: None,
             prompt: Some("go"),
             instructions: Some("use duolo"),
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3560,6 +3659,7 @@ minimum_version = "0.80.4"
             hooks: Some("/h/s.json"),
             prompt: Some("go"),
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,

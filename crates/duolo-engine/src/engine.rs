@@ -946,6 +946,8 @@ pub struct Engine {
     next_session_id: u64,
     /// 以"恢复会话"方式启动、还在观察期内的 Agent。
     pub(crate) resuming: HashSet<AgentKey>,
+    /// Terminals whose last start opened a new session rather than resuming one, and whose hooks told of no work since.
+    pub(crate) fresh_starts: HashSet<AgentKey>,
     /// Of those, the ones restarted while working on the task (another model, permission or mode, see
     /// [`Engine::relaunch`]): a resume that fails is not replaced by a fresh start, which would give the request
     /// again and redo what was done. Set before the start, which keeps it only when it resumes.
@@ -1123,6 +1125,7 @@ impl Engine {
             session_ids: HashMap::new(),
             next_session_id: 1,
             resuming: HashSet::new(),
+            fresh_starts: HashSet::new(),
             keep_session: HashSet::new(),
             reviewed_from: HashMap::new(),
             releases: HashMap::new(),
@@ -2253,10 +2256,12 @@ impl Engine {
             }
             // The environments its agents were started with (they may hold an account's keys) are not needed now.
             self.launch_env.retain(|key, _| key.task != id);
+            self.fresh_starts.retain(|key| key.task != id);
             for agent in task.agents.iter().chain(&task.retired) {
                 let dir = self.hook_dir(task.key(agent.id));
                 let _ = std::fs::remove_dir_all(&dir);
                 let _ = std::fs::remove_file(dir.with_extension("settings.json"));
+                let _ = std::fs::remove_file(self.instructions_path(task.key(agent.id)));
             }
             self.forget_handoffs(id);
         }
@@ -2933,20 +2938,26 @@ impl Engine {
         // session is resumed again, not replaced).
         let keys: Vec<AgentKey> = self.trying.keys().copied().collect();
         for key in keys {
+            if let Some(chat) = self.chats.get_mut(&key) {
+                if chat.was_ready() {
+                    self.trying.remove(&key);
+                } else if matches!(chat.status(), duolo_chat::Status::Exited { .. }) && chat.has_said_all() {
+                    let said = chat.error().unwrap_or_default();
+                    if self.learn_refusal(key, &said) {
+                        // A first start is one again: the chat had no session.
+                        retry.push((key, false));
+                    }
+                }
+                continue;
+            }
             let Some(session) = self.sessions.get_mut(&key) else {
                 self.trying.remove(&key);
                 continue;
             };
             match session.poll_exit() {
                 Some(exit) if !exit.success => {
-                    let options = self.trying.remove(&key).unwrap_or_default();
-                    let Ok(plugin) = self.plugin_of(key) else { continue };
-                    let kind = plugin.kind();
-                    let said =
-                        self.sessions.get(&key).map(|s| s.with_screen(|screen| screen.contents())).unwrap_or_default();
-                    let refused: Vec<String> = options.into_iter().filter(|o| refuses_option(&said, o)).collect();
-                    if !refused.is_empty() {
-                        self.refused_options.entry(kind).or_default().extend(refused);
+                    let said = session.with_screen(|screen| screen.contents());
+                    if self.learn_refusal(key, &said) {
                         let resumed = self.resuming.remove(&key);
                         // Resumed again, as before: a restart's still may not start over.
                         keep.extend(self.keep_session.contains(&key).then_some(key));
@@ -2995,6 +3006,49 @@ impl Engine {
     /// 当前进程的编号；没有进程时为 None。
     pub fn session_id(&self, key: AgentKey) -> Option<u64> {
         self.sessions.contains_key(&key).then(|| self.session_ids.get(&key).copied()).flatten()
+    }
+
+    /// `key`'s terminal ended with an error right after it opened a new session, and none is on record: it never had a
+    /// conversation, so nothing is lost by starting over.
+    pub(crate) fn never_got_going(&self, key: AgentKey) -> bool {
+        if !self.fresh_starts.contains(&key) {
+            return false;
+        }
+        // One that worked may have done what it was asked: whether to ask again is the user's to decide.
+        let ended = self.sessions.get(&key).filter(|s| !s.has_worked()).and_then(|s| s.exited_after());
+        if !ended.is_some_and(|(exit, ran)| !exit.success && ran < crate::early_exit::EARLY_EXIT) {
+            return false;
+        }
+        let Some(task) = self.state.task(key.task) else { return false };
+        match task.agent(key.agent).and_then(|agent| agent.session.as_deref()) {
+            None => true,
+            // Duolo chose the id before the start.
+            Some(id) => {
+                self.plugin_of(key).is_ok_and(|p| p.session_file_missing(task.folder(), &self.home_of(key), id))
+            }
+        }
+    }
+
+    /// `key` was started with `options`, which it may refuse.
+    pub(crate) fn try_options(&mut self, key: AgentKey, options: Vec<String>) {
+        if options.is_empty() {
+            self.trying.remove(&key);
+        } else {
+            self.trying.insert(key, options);
+        }
+    }
+
+    /// `key` ended saying `said`: those of the options it tried that it refused are remembered for this kind of agent.
+    /// Whether there were any.
+    fn learn_refusal(&mut self, key: AgentKey, said: &str) -> bool {
+        let options = self.trying.remove(&key).unwrap_or_default();
+        let Ok(kind) = self.plugin_of(key).map(Plugin::kind) else { return false };
+        let refused: Vec<String> = options.into_iter().filter(|o| refuses_option(said, o)).collect();
+        let any = !refused.is_empty();
+        if any {
+            self.refused_options.entry(kind).or_default().extend(refused);
+        }
+        any
     }
 
     /// This kind of agent refused `option` earlier in this run.
@@ -3108,7 +3162,8 @@ impl Engine {
         let plugin = self.plugin_of(key)?;
         let can_assign =
             plugin.assigns_session() && !plugin.session_id_option().is_some_and(|o| self.refuses(kind.as_ref(), o));
-        let instructions = plugin.instructions_option().map(str::to_string);
+        let instructions = [plugin.instructions_option(), plugin.instructions_file_option()];
+        let instructions = instructions.map(|option| option.map(str::to_string));
         let assigned = (!resumed && can_assign).then(|| uuid::Uuid::new_v4().to_string());
         let (mut spec, paste_later) = self.session_spec(key, fresh, assigned.as_deref(), change.handoff.as_deref())?;
         let unavailable = self.terminal_model(key).unavailable;
@@ -3116,6 +3171,11 @@ impl Engine {
         self.launch_env.insert(key, spec.env.clone());
         self.trust_folder(key);
         let session = self.start_session(key, spec)?;
+        if resumed {
+            self.fresh_starts.remove(&key);
+        } else {
+            self.fresh_starts.insert(key);
+        }
         self.sessions.insert(key, session);
         self.changes.raise();
         self.forget_sent_images(key);
@@ -3193,17 +3253,11 @@ impl Engine {
             self.resuming.remove(&key);
         }
         let plugin = self.plugin_of(key)?;
-        let trying: Vec<String> = [assigned.as_ref().and(plugin.session_id_option()), instructions.as_deref()]
-            .into_iter()
-            .flatten()
-            .filter(|o| !self.refuses(kind.as_ref(), o))
-            .map(str::to_string)
-            .collect();
-        if trying.is_empty() {
-            self.trying.remove(&key);
-        } else {
-            self.trying.insert(key, trying);
-        }
+        let mut trying: Vec<&str> = instructions.iter().flatten().map(String::as_str).collect();
+        trying.extend(assigned.as_ref().and(plugin.session_id_option()));
+        let trying: Vec<String> =
+            trying.into_iter().filter(|o| !self.refuses(kind.as_ref(), o)).map(str::to_string).collect();
+        self.try_options(key, trying);
         // 定好编号的新会话要从头读，不能当成恢复的（恢复的会跳过已有的内容）。
         self.watch_transcript(key, resumed);
         if assigned.is_some() {
@@ -3609,6 +3663,40 @@ impl Engine {
         self.paths.hooks().join(format!("{}-{}", key.task, key.agent))
     }
 
+    /// The file with Duolo's instructions for `key`, beside its hooks' settings. It stays until the task is closed: the
+    /// agent may read it again.
+    pub(crate) fn instructions_path(&self, key: AgentKey) -> PathBuf {
+        self.hook_dir(key).with_extension("instructions.md")
+    }
+
+    /// Writes `text` where `key`'s agent reads its instructions from and returns the options that say so
+    /// ([`Plugin::instructions_by_file`]). None where they go another way, also when the file can't be written or this
+    /// kind of agent refused the option.
+    pub(crate) fn write_instructions(
+        &self,
+        key: AgentKey,
+        plugin: &Plugin,
+        chat: bool,
+        own_args: &[String],
+        text: &str,
+    ) -> Option<Vec<String>> {
+        // One that doesn't know the option for the text doesn't know the one for a file either.
+        let options = [plugin.instructions_file_option(), plugin.instructions_option()];
+        if options.into_iter().flatten().any(|o| self.refuses(Some(&plugin.kind()), o)) {
+            return None;
+        }
+        let path = self.instructions_path(key);
+        let args = plugin.instructions_by_file(path.to_str()?, chat, own_args)?;
+        match duolo_core::store::save_private_bytes(&path, text.as_bytes()) {
+            Ok(()) => Some(args),
+            Err(err) => {
+                eprintln!("cannot write the instructions of {}: {err:#}", plugin.id());
+                duolo_core::errors::failed("agent.instructions", &err);
+                None
+            }
+        }
+    }
+
     /// Gets its hooks ready: clears the events left from last time, and writes the settings file handed over at its
     /// start (its path), or merges Duolo's hooks into the agent's own file (the events' folder then). None without
     /// hooks.
@@ -3692,14 +3780,16 @@ impl Engine {
         let text = self.instructions(task.id).filter(|_| agent.role == AgentRole::Writer);
         let instructions =
             text.clone().filter(|_| !plugin.instructions_option().is_some_and(|o| self.refuses(Some(&agent.kind), o)));
-        // Through a Windows batch file the options carry none (see `Plugin::launch`).
-        let passed = instructions.is_some()
-            && !plugin.instructions_args("").is_empty()
-            && !duolo_core::process::runs_through_cmd(plugin.command());
+        let prefs = self.launch_prefs(key);
+        let by_file = text.as_deref().and_then(|t| self.write_instructions(key, plugin, false, &prefs.args, t));
+        // Through a Windows batch file the options carry no text (see `Plugin::launch`).
+        let passed = by_file.is_some()
+            || instructions.is_some()
+                && !plugin.instructions_args("").is_empty()
+                && !duolo_core::process::runs_through_cmd(plugin.command());
         let brief = self.prepare_bot_instructions(key, plugin, false, text.as_deref(), passed)?;
         let rebrief = Self::with_bot_brief(brief, None).filter(|_| resume);
         let prompt = if resume { prompt } else { Self::with_bot_brief(brief, prompt) };
-        let prefs = self.launch_prefs(key);
         let mut args = prefs.args.clone();
         args.extend(self.tool_args(key, plugin));
         let model = self.terminal_model(key).model;
@@ -3711,6 +3801,7 @@ impl Engine {
             hooks: hooks.as_deref(),
             prompt: prompt.as_deref(),
             instructions: instructions.as_deref(),
+            instructions_by_file: by_file.as_deref(),
             permission: prefs.permission,
             args: &args,
             model: model.as_deref(),

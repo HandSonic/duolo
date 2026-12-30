@@ -992,6 +992,9 @@ impl Engine {
             let plugin = plugin.clone();
             let chat = self.chats.contains_key(&key);
             for event in found {
+                if !matches!(event, HookEvent::Session(_)) {
+                    self.fresh_starts.remove(&key);
+                }
                 match event {
                     HookEvent::Failed { error, session } => {
                         // A waiting process may already have recovered later in this batch. Discard the rest
