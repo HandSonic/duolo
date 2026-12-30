@@ -31,10 +31,13 @@ export function ResultView({ connection, report, onChange, onReference, onKeep, 
   const starts = report.starts ?? [0];
   const first = starts[starts.length - 1];
   const [cursor, setCursor] = useState<Cell | null>(null);
-  // Both turning a page and running a query again replace the rows.
-  useLayoutEffect(() => setCursor(null), [result]);
   const [chart, setChart] = useState(false);
   const [error, setError] = useState("");
+  // Both turning a page and running a query again replace the rows.
+  useLayoutEffect(() => {
+    setCursor(null);
+    setError("");
+  }, [result]);
   const [open, setOpen] = useState<{ result: DatabaseResult; cell: Cell } | null>(null);
   const rows = useMemo(() => gridRows(result, first), [result, first]);
   const columns = useMemo(() => result.columns.map((name) => ({ name })), [result]);
