@@ -125,6 +125,11 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
   const fix = (ci: boolean, threads: string[], conflicts = false) => void run({ kind: "fix", ci, threads, conflicts });
   const failed = data?.checks.filter((c) => c.state === "failure") ?? [];
   const gitlab = pr.forge === "gitlab";
+  // A poll can change whether a merge is offered without changing the head or the checks.
+  const canMerge = open && !pr.draft && pr.mergeable !== "conflicts" && !data?.autoMerge;
+  useEffect(() => {
+    if (!canMerge && confirm === "merge") setConfirm(null);
+  }, [canMerge, confirm]);
   return <Dialog title={reviewNumber(pr) + " " + pr.title} onDone={onDone}>
     <div className="hosted-row">
       <span className="mono grow ellipsis">{pr.head?.slice(0, 8)} → {pr.base}</span>
@@ -229,7 +234,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
           {data.autoMerge ? <div className="hosted-row"><strong>{t("hosted.auto")}</strong>
             <button className="btn small" onClick={() => void run({ kind: "cancelAuto" })}>{t("common.cancel")}</button>
           </div> : pr.mergeable === "conflicts" ? <button className="btn" onClick={() => fix(false, [], true)}>{t("hosted.conflicts")}</button> :
-            !pr.draft && <>
+            canMerge && <>
               <div className="hosted-row">
                 <select className="text-input" aria-label={t("plan.merge")} value={how} onChange={(e) => setHow(e.target.value as typeof how)}>
                   <option value="merge">{t("plan.merge")}</option><option value="squash">{t("hosted.squash")}</option>
@@ -251,7 +256,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
     {error && !(stale && newer) && <p className="changes-error selectable" role="alert">{error}</p>}
     <div className="dialog-actions">
       <span className="meta grow">{busy ? t("common.pleaseWait") : notice}</span>
-      {confirm ? <>
+      {confirm && (confirm !== "merge" || canMerge) ? <>
         <button className="btn" onClick={() => setConfirm(null)}>{t("common.cancel")}</button>
         <button className="btn primary" disabled={busy} onClick={() => void run(confirm === "merge" ? { kind: "merge", how, auto } : { kind: "open", open: false })}>
           {t(confirm === "merge" ? "plan.merge" : "hosted.close")} {reviewNumber(pr)} · {pr.head?.slice(0, 8)}

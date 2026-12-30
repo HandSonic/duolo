@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -50,6 +50,28 @@ it("stays busy through a merge when the checks finish meanwhile", async () => {
   await act(async () => merged(result([])));
   expect(dialog().textContent).not.toContain("Please wait");
   expect(action.mock.calls.filter((c) => c[3].kind === "merge")).toHaveLength(1);
+});
+
+it("withdraws the merge confirmation when a review becomes a draft or has conflicts", async () => {
+  vi.spyOn(api, "hostedReview").mockResolvedValue(result([]));
+  let offered = false;
+  function Review({ shown }: { shown: Pr }) {
+    // Check the first render of the new state, before effects can clear the previous confirmation.
+    useLayoutEffect(() => { offered = !!button("Merge !4"); });
+    return <HostedReview task={3} repo="" pr={shown} comments={[]} posted={vi.fn()} onDone={vi.fn()} refresh={vi.fn()} />;
+  }
+  const show = (shown: Pr) => act(async () => root.render(<Review shown={shown} />));
+  for (const blocked of [{ ...pr, draft: true }, { ...pr, mergeable: "conflicts" as const }]) {
+    await show(pr);
+    await act(async () => button("Merge →").click());
+    expect(button("Merge !4")).toBeTruthy();
+    await show(blocked);
+    expect(offered).toBe(false);
+    expect(button("Merge →")).toBeUndefined();
+    expect(button("Merge !4")).toBeUndefined();
+    await show(pr);
+    expect(button("Merge !4")).toBeUndefined();
+  }
 });
 
 it("keeps the picked discussions across a reload, dropping those gone", async () => {
