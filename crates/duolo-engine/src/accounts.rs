@@ -824,7 +824,7 @@ impl Engine {
     }
 
     /// Its next start can't go on with the session it had: the account keeps its conversations apart.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn leaves_session(&self, key: AgentKey) -> bool {
         self.account_to_use(key).is_some_and(|account| self.leaves_for(key, &account))
     }
@@ -1019,11 +1019,13 @@ impl Engine {
     }
 
     /// Whom the waiting `key` may go on with.
+    #[cfg(unix)]
     pub(crate) fn may_go_on(&self, key: AgentKey) -> crate::Next {
         self.wait_check(key).unwrap().next()
     }
 
     /// A check of what `key` waits for, once usage is back.
+    #[cfg(unix)]
     pub(crate) fn usage_back(&mut self, key: AgentKey) {
         let check = self.wait_check(key).unwrap();
         let step = match check.next() {
