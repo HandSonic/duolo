@@ -961,6 +961,33 @@ it("asks a new conversation from the start, allowing only what the question show
   await w.close();
 });
 
+it("keeps a database question in flight when the form moves into a table", async () => {
+  const w = await open({ library: [entry("a", "A")] });
+  const replies: ((sent: boolean) => void)[] = [];
+  const input = () => w.box.querySelector<HTMLTextAreaElement>("textarea")!;
+  try {
+    await w.render({ onAsk: () => new Promise<boolean>((done) => replies.push(done)) });
+    await act(async () => type(input(), "Please summarize"));
+    await w.press("Send");
+    await w.click(w.all(".db-item.is-table button")[0]);
+    expect(input().readOnly).toBe(true);
+    await w.press("Send");
+    expect(replies).toHaveLength(1);
+    await act(async () => replies[0](false));
+    expect(input().value).toBe("Please summarize");
+    expect(input().readOnly).toBe(false);
+    await w.press("Send");
+    await w.click(w.box.querySelector<HTMLElement>(".sp-tab-close")!);
+    expect(input().readOnly).toBe(true);
+    expect(w.all(".db-tries button")[0].disabled).toBe(true);
+    await act(async () => replies[1](true));
+    expect(input().value).toBe("");
+    expect(input().readOnly).toBe(false);
+  } finally {
+    await w.close();
+  }
+});
+
 it("asks about the table in view, unless it is taken out", async () => {
   const w = await open({ library: [entry("a", "A")] });
   const asked: PageAsk[] = [];
