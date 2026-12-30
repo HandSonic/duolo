@@ -258,16 +258,24 @@ export function NewTaskPanel(props: Props) {
     }
     return () => { issueRequest.current++; };
   }, [repo, issuesEnabled]);
+  // Strip only an intact issue description. The writer may have edited the request below it.
+  const withoutIssue = () => {
+    const text = promptRef.current;
+    if (!issue) return text;
+    if (text.trim() === issue.prompt.trim()) return "";
+    const prefix = issue.prompt.trimEnd() + "\n\n";
+    return text.startsWith(prefix) ? text.slice(prefix.length) : text;
+  };
   const applyIssue = (draft: IssueDraft) => {
-    const own = promptRef.current.trim() === filled.current?.trim() ? "" : promptRef.current.trim();
-    const text = own ? `${draft.prompt.trimEnd()}\n\n${own}` : draft.prompt;
+    const own = withoutIssue();
+    const text = own.trim() ? `${draft.prompt.trimEnd()}\n\n${own}` : draft.prompt;
     filled.current = text;
     setIssue(draft);
     setPrompt(text);
     refocus();
   };
   const dropIssue = () => {
-    if (promptRef.current === filled.current) setPrompt("");
+    setPrompt(withoutIssue());
     filled.current = null;
     setIssue(null);
     input.current?.focus();
