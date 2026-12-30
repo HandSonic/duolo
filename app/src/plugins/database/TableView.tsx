@@ -160,7 +160,8 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
     if (state === "added") return change({ ...edits, added: edits.added.map((r) => (r.id === key ? { ...r, values: { ...r.values, [column]: to } } : r)) });
     const read = page!.result.rows[row][at(column)];
     const mine = { ...edits.changed[key], [column]: to };
-    const was = { ...edits.was[key], [column]: read };
+    // A refresh may have read somebody else's change underneath our draft.
+    const was = { [column]: read, ...edits.was[key] };
     // Back to what it was: nothing to save.
     if (read === to) {
       delete mine[column];
