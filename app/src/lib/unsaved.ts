@@ -45,7 +45,13 @@ function load(): [string, Unsaved][] {
     return Object.keys(localStorage)
       .filter((key) => key.startsWith(KEY))
       .flatMap((key) => {
-        const file = JSON.parse(localStorage.getItem(key)!) as Partial<Unsaved> | null;
+        let file: Partial<Unsaved> | null;
+        try {
+          file = JSON.parse(localStorage.getItem(key)!);
+        } catch {
+          // A damaged draft shouldn't prevent the other files from being recovered.
+          return [];
+        }
         if (typeof file?.content !== "string") return [];
         return [[key.slice(KEY.length), { content: file.content, version: file.version ?? null, ...(file.format && { format: file.format }) }] as [string, Unsaved]];
       });

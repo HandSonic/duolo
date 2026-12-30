@@ -33,6 +33,21 @@ it("follows a renamed folder and forgets a removed one", () => {
   expect(unsavedIn(task)).toEqual([]);
 });
 
+it("recovers the other files after a restart when one stored draft is malformed", () => {
+  const broken = "duolo.unsaved:\n/work/a\nbroken.txt";
+  localStorage.setItem(broken, "{");
+  try {
+    setUnsaved(task, "good.txt", { content: "mine", version: "v1" });
+    setUnsaved(other, "good.txt", { content: "remote", version: null });
+    resetUnsaved({ reload: true });
+    expect(unsavedIn(task)).toEqual(["good.txt"]);
+    expect(unsavedOf(task, "good.txt")?.content).toBe("mine");
+    expect(unsavedOf(other, "good.txt")?.content).toBe("remote");
+  } finally {
+    localStorage.removeItem(broken);
+  }
+});
+
 it("says when changes are too large to keep, and never brings back older ones", () => {
   setUnsaved(task, "small.txt", { content: "small", version: "v" });
   setUnsaved(task, "big.json", { content: "old", version: "v" });
