@@ -458,17 +458,6 @@ struct TaskView: View {
         .padding(.horizontal, 24).padding(.vertical, 12)
     }
 
-    /// The empty input's hints: what the panel behind the apps button can do now, the most useful first.
-    private func hints(_ row: TaskRow) -> [Text] {
-        let order = ComposerHint.order(
-            working: row.state == .writing, changes: (row.task.diff?.files ?? 0) > 0 && changesAvailability(row.task).isAvailable,
-            terminal: model.availability(Feature.terminal, task: row.task).isAvailable,
-            handoff: model.availability(Feature.handoff, task: row.task).isAvailable,
-            images: model.takesImages(row.task), deliver: model.deliverUnavailable(row.task) == nil,
-            learned: model.panelOpened >= ComposerHint.learnedAfter)
-        return composerHints(order, model.t)
-    }
-
     /// The line above the input saying what comes next, once the agent is done with changes to deliver (`NextStep`).
     private func showsNextStep(_ row: TaskRow) -> Bool {
         NextStep.shows(
@@ -737,17 +726,15 @@ struct TaskView: View {
                     .padding(.bottom, -10)
             }
             Composer(text: $draft, focused: $composing, placeholder: isBot ? model.t("bot.placeholder") : model.t("mobile.composer"),
-                     more: isBot ? { moreOpen = true } : {
-                         model.panelOpened += 1
-                         panelOpen = true
-                     },
+                     more: { if isBot { moreOpen = true } else { panelOpen = true } },
                      moreLabel: model.t(isBot ? "bot.panelCan" : "mobile.taskPanel"),
                      moreDot: !isBot && delivering == nil && model.nextStepWaiting(row.task),
-                     images: model.takesImages(row.task) ? $draftImages : nil, hints: isBot ? [] : hints(row)) { text in
+                     images: model.takesImages(row.task) ? $draftImages : nil,
+                     hint: isBot ? nil : appsText(model.t("mobile.hint.more", ["icon": appsMark]))) { text in
                 // What you said must show: back to the bottom.
                 backToEnd()
-                // Duolo Bot on the home screen: the keyboard goes once said, so the tab bar is back.
-                if home != nil { composing = false }
+                // The keyboard goes once said: that ends a dictation still at work, and brings the home screen's tab bar back.
+                composing = false
                 let images = draftImages
                 draftImages = []
                 Task { await model.submit(.sendMessage(task: id, text: text, images: images)) }
@@ -771,11 +758,10 @@ struct Composer: View {
     var moreDot = false
     /// The images going with the message; nil where none can go (the computer doesn't take them).
     var images: Binding<[MessageImage]>? = nil
-    /// Said in turn by the empty input, a few seconds each, instead of `placeholder` (`ComposerHint`).
-    var hints: [Text] = []
+    /// Said by the empty input instead of `placeholder` until it is tapped: what the apps button before it is for.
+    var hint: Text? = nil
     let send: (String) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hint = 0
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var hasImages: Bool { images?.wrappedValue.isEmpty == false || (images != nil && model.preparingImages > 0) }
@@ -804,10 +790,9 @@ struct Composer: View {
             }
             // The panel behind the apps button has the photos first.
             if let images, more == nil { ImageButton(images: images) }
-            TextField(hints.isEmpty ? placeholder : "", text: $text, axis: .vertical)
+            // The field's own prompt, not a text laid over it: it shows by what the field holds, never on top of words.
+            TextField(placeholder, text: $text, prompt: prompt, axis: .vertical)
                 .lineLimit(1...6).focused(focused).font(.app(16)).padding(.vertical, 14).padding(.leading, more == nil && images == nil ? 20 : 0)
-                .overlay(alignment: .leading) { rotatingHint }
-                .accessibilityHint(hints.isEmpty ? "" : placeholder)
             if trimmed.isEmpty && !hasImages {
                 VoiceButton { said, edit in
                     if edit {
@@ -834,22 +819,10 @@ struct Composer: View {
         .padding(.trailing, 4)
     }
 
-    /// The empty input's hints, the next sliding up in every few seconds; still while typing (only the first then).
-    @ViewBuilder private var rotatingHint: some View {
-        if !hints.isEmpty && text.isEmpty {
-            let shown = focused.wrappedValue ? 0 : hint % hints.count
-            hints[shown].font(.app(16)).foregroundStyle(Palette.muted).lineLimit(1)
-                .id(shown).transition(reduceMotion ? .opacity : .push(from: .bottom))
-                .allowsHitTesting(false).accessibilityHidden(true)
-                .task(id: "\(focused.wrappedValue)\(hints.count)") {
-                    guard !focused.wrappedValue else { return }
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(4))
-                        if Task.isCancelled { return }
-                        withAnimation(.easeInOut(duration: 0.35)) { hint += 1 }
-                    }
-                }
-        }
+    private var prompt: Text {
+        // VoiceOver reads the prompt: it says what the input is for, and the apps button names itself.
+        let said = focused.wrappedValue || voiceOver ? nil : hint
+        return (said ?? Text(placeholder)).foregroundStyle(Palette.muted)
     }
 }
 

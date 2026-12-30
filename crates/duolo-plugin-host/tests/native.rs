@@ -63,6 +63,10 @@ impl NativePlugin for Echo {
                 std::thread::sleep(Duration::from_millis(200));
                 Ok(json!("done"))
             })),
+            "long-job" => Some(Box::new(|| {
+                std::thread::sleep(Duration::from_millis(1500));
+                Ok(json!("done"))
+            })),
             "job-panic" => Some(Box::new(|| panic!("bug in a job"))),
             _ => None,
         }
@@ -259,6 +263,18 @@ fn jobs_run_side_by_side() {
     let answers = run_together(&host, "job", 4);
     assert!(answers.iter().all(|a| *a == Ok(json!("done"))), "{answers:?}");
     assert!(started.elapsed() < Duration::from_millis(500), "not one after another: {:?}", started.elapsed());
+}
+
+/// As with a branch name an agent takes too long to find.
+#[test]
+fn a_job_that_takes_too_long_is_not_a_crash() {
+    let short = Duration::from_millis(500);
+    let (_root, _desk, host, starts) =
+        host(HostOptions { call_timeout: short, stuck: short, ..HostOptions::default() });
+    assert!(run(&host, "long-job").is_err());
+    assert_eq!(run(&host, "ping"), Ok(json!("pong")));
+    assert_eq!((crashes(&host), starts.load(Ordering::SeqCst)), (0, 1), "still the same instance");
+    host.shutdown();
 }
 
 #[test]
