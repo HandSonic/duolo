@@ -1070,12 +1070,6 @@ final class AppModel {
             && deliverUnavailable(task) == nil
     }
 
-    /// How many times the task panel was opened: once it is known (`ComposerHint.learnedAfter`), the input stops
-    /// rotating through what it can do.
-    var panelOpened: Int = UserDefaults.standard.integer(forKey: "duolo.taskPanelOpened") {
-        didSet { UserDefaults.standard.set(panelOpened, forKey: "duolo.taskPanelOpened") }
-    }
-
     // MARK: Changes
 
     /// Something asked of the computer: on its way, here, or the error code saying why it couldn't be had.

@@ -635,8 +635,8 @@ impl Host {
             Err(err) => {
                 let detail = describe(&err);
                 if err == CallError::TimedOut && !process.hung(self.inner.options.call_timeout) {
-                    // Waited behind its other calls: busy, not hung.
-                    self.log(plugin, "warn", &format!("{method}: {detail} (busy with other calls)"));
+                    // Waited behind its other calls, or is a job that takes longer: busy, not hung.
+                    self.log(plugin, "warn", &format!("{method}: {detail} (busy, not hung)"));
                 } else if err == CallError::TimedOut {
                     self.log(plugin, "error", &format!("{method}: {detail}; stopping it"));
                     let generation = self
