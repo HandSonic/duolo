@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ExternalLink, RefreshCw, X } from "lucide-react";
 import { errorCode, errorMessage, useT } from "../i18n";
 import { api, type HostedAction, type HostedResult, type LineComment, type RepoPr } from "../lib/api";
+import { composing } from "../lib/platform";
 import { DiffView, FileRow } from "./DiffView";
 import { Dialog } from "./PublishDialogs";
 
@@ -83,7 +84,6 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
       success?.();
       if (action.kind === "log") setLog(result.log || t("hosted.noLog"));
       else if (action.kind === "files") setFiles(result.files);
-      else if (action.kind === "people") setPeople(result.people);
       else if (action.kind === "viewed") setFiles((f) => f && { ...f, files: f.files.map((x) =>
         x.file.path === action.path ? { ...x, viewed: action.viewed } : x) });
       else if (action.kind === "fix") setNotice(t("review.sentBack"));
@@ -118,6 +118,21 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
         () => setReply({ ...reply, [thread]: "" }),
       )}>{t(thread ? "community.reply" : "changes.addComment")}</button>
     </div>;
+  };
+  // Suggestions are optional. Disabling the fieldset on focus would immediately blur the input.
+  const lookingUp = useRef(false);
+  const [peopleError, setPeopleError] = useState("");
+  const suggest = async () => {
+    if (people || lookingUp.current) return;
+    lookingUp.current = true;
+    setPeopleError("");
+    try {
+      setPeople((await call({ kind: "people" })).people);
+    } catch (err) {
+      setPeopleError(errorMessage(t, err));
+    } finally {
+      lookingUp.current = false;
+    }
   };
   const addPerson = () => {
     const name = person.trim().replace(/^@/, "");
@@ -166,12 +181,13 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
           {/* GitLab's free edition takes one reviewer; asking for a second replaces the first. */}
           {!(gitlab && reviewers.length > 0) && <div className="hosted-row">
             <input className="text-input grow" aria-label={t("hosted.reviewers")} placeholder={t("hosted.reviewers")} list={"people-" + pr.number}
-              value={person} onFocus={() => { if (!people) void run({ kind: "people" }); }} onChange={(e) => setPerson(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") addPerson(); }} />
+              value={person} onFocus={() => void suggest()} onChange={(e) => setPerson(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !composing(e.nativeEvent)) addPerson(); }} />
             <datalist id={"people-" + pr.number}>{people?.filter((p) => !data.reviewers.includes(p.login)).map((p) =>
               <option key={p.login} value={p.login}>{p.name}</option>)}</datalist>
             <button className="btn small" disabled={!person.trim()} onClick={addPerson}>{t("hosted.addReviewer")}</button>
           </div>}
+          {peopleError && <p className="changes-error" role="alert">{peopleError}</p>}
           <button className="btn small" disabled={!title.trim()}
             onClick={() => void run({ kind: "edit", title: title !== pr.title ? title : undefined, body: editedBody && data.body !== null && body !== data.body ? body : undefined,
               reviewers }, () => setReviewers([]))}>{t("community.save")}</button>
