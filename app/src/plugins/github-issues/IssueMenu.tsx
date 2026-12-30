@@ -64,9 +64,10 @@ export function IssueMenu({ ctx, repo, onPick, onReview, onClose }: {
       ctx.run<Attention[]>("attention", [repo]).then((list) => live && setWaiting(list), fail);
       return () => { live = false; };
     }
+    // Enter must not pick a result from the previous search during the debounce.
+    setIssues(null);
     const timer = window.setTimeout(
       () => {
-        setIssues(null);
         // The plugin's task source lists them (gh and glab both make network requests).
         ctx.run<IssueSummary[]>("list", [repo, search, String(mode === "mine")]).then((list) => live && setIssues(list), fail);
       },
