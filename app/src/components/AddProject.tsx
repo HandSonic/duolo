@@ -88,27 +88,36 @@ export function AddProject({ adder, onAdded, visible = true, onClose, start, fin
     destination.current(id);
   };
 
+  const scanned = (chosen: Picked, repos: Repo[] | null) => {
+    const found = { ...chosen, repos };
+    setFolders((had) => {
+      // A folder can be removed and picked or dropped again while its scan is in flight.
+      if (!had.includes(chosen)) return had;
+      return isRepo(found) ? had.map((f) => (f === chosen ? found : f)) : [found];
+    });
+  };
+  const remove = (folder: Picked) => {
+    // Removing the pending folder discards its scan. Removing a different one must keep a scan that just finished.
+    setFolders((had) => (folder.repos === null ? folders : had).filter((f) => f !== folder));
+  };
   /** Adds a chosen folder to those listed: one that isn't a repository is added on its own. */
   const pick = async (path: string, here: boolean) => {
     setGithub(false);
     const chosen: Picked = { path, repos: null, here };
     setFolders((had) => (had.length && had.every(isRepo) ? [...had.filter((f) => f.path !== path), chosen] : [chosen]));
     const repos = await adder.scan(path);
-    const found = { ...chosen, repos: repos ?? (adder.host && !here ? null : []) };
-    setFolders((had) => {
-      const next = had.map((f) => (f.path === path ? found : f));
-      return isRepo(found) ? next : next.filter((f) => f.path === path);
-    });
+    scanned(chosen, repos ?? (adder.host && !here ? null : []));
   };
   // A dropped folder.
   const started = useRef(start?.n);
   useEffect(() => {
     if (!start || start.n === started.current) return;
     started.current = start.n;
-    setFolders([{ path: start.path, repos: null, here: true, dropped: true }]);
+    const chosen: Picked = { path: start.path, repos: null, here: true, dropped: true };
+    setFolders([chosen]);
     void api.folderRepos(start.path).then(
-      (repos) => setFolders((had) => had.map((f) => (f.path === start.path ? { ...f, repos } : f))),
-      () => setFolders((had) => had.map((f) => (f.path === start.path ? { ...f, repos: [] } : f))),
+      (repos) => scanned(chosen, repos),
+      () => scanned(chosen, []),
     );
   }, [start]);
 
@@ -186,7 +195,7 @@ export function AddProject({ adder, onAdded, visible = true, onClose, start, fin
                   type="button"
                   className="icon-btn"
                   title={t("addProject.removeUrl")}
-                  onClick={() => setFolders(folders.filter((g) => g !== f))}
+                  onClick={() => remove(f)}
                 >
                   <X size={13} strokeWidth={1.75} />
                 </button>

@@ -181,6 +181,8 @@ impl Driver for Codex {
                             .or_else(|| info.as_object().and_then(|o| o.keys().next()).map(String::as_str));
                         if let Some(kind) = kind {
                             link.failed(kind);
+                        } else if turn["status"] == "completed" {
+                            link.answered();
                         }
                         link.end_turn(result);
                     }
@@ -237,7 +239,7 @@ impl Driver for Codex {
     }
 
     fn open(&self, link: &Link, spec: &Spec) -> Result<(), Failure> {
-        let init = json!({"clientInfo": {"name": "duolo", "title": "Duolo", "version": env!("CARGO_PKG_VERSION")}});
+        let init = json!({"clientInfo": {"name": "duolo", "title": "Duolo", "version": duolo_core::build()}});
         wait(&link.rpc.request("initialize", init), Some(SETUP_TIMEOUT))?;
         link.rpc.notify("initialized", Value::Null);
         let mut models = lock(&self.models);
@@ -369,7 +371,7 @@ impl Driver for Codex {
     }
 
     fn list_models(&self, link: &Link, _spec: &Spec) -> Result<Vec<ModelInfo>, Failure> {
-        let init = json!({"clientInfo": {"name": "duolo", "title": "Duolo", "version": env!("CARGO_PKG_VERSION")}});
+        let init = json!({"clientInfo": {"name": "duolo", "title": "Duolo", "version": duolo_core::build()}});
         wait(&link.rpc.request("initialize", init), Some(SETUP_TIMEOUT))?;
         link.rpc.notify("initialized", Value::Null);
         let mut models = models_of(link)?;

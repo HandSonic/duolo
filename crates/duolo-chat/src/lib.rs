@@ -89,7 +89,13 @@ impl Protocol {
 
     /// The protocol can change model and reasoning effort without replacing the session.
     pub fn can_set_model(self) -> bool {
-        self == Self::Codex
+        matches!(self, Self::Acp | Self::Codex)
+    }
+
+    /// The models it lists come with all their reasoning levels. An ACP session tells only those of the model it is
+    /// on.
+    pub fn lists_efforts(self) -> bool {
+        self != Self::Acp
     }
 
     fn driver(self) -> Arc<dyn Driver> {
@@ -411,6 +417,9 @@ pub enum Update {
     Detail(ToolDetail),
     /// 这一轮因为出错停了：协议里的错误类型（例如额度用完了）。
     Failed(String),
+    /// A turn got through: the model answered, so its account is signed in. Said by a protocol that tells it from a turn
+    /// that was stopped or failed (Codex's).
+    Answered,
     /// The user's turn failed, in the agent's own words (a missing API key, a refused request): what [`Chat::error`]
     /// says now, reported once, for clients that only see the task's events (phones).
     TurnFailed(String),
@@ -1789,6 +1798,10 @@ impl Link {
     /// The user stopped this turn. A stop just before the agent was given its prompt found no turn to stop.
     fn is_stopping(&self) -> bool {
         self.inner().stopping
+    }
+
+    fn answered(&self) {
+        self.inner().updates.push(Update::Answered);
     }
 
     /// 协议报的错误类型。

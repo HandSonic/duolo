@@ -4,7 +4,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, Brain, Check, ChevronDown, ChevronRight, Copy, ImagePlus, Mic, Plus, RefreshCw, Square, SquareTerminal, Undo2, Wrench } from "lucide-react";
 
 import { errorCode, errorMessage, useT } from "../i18n";
-import { api, type Agent, type AgentLogin, type Task, type TaskEvent } from "../lib/api";
+import { api, type Agent, type AgentLogin, type SessionTurn, type Task, type TaskEvent } from "../lib/api";
 import { onSetupReady, requestChatLogin, requestSetup } from "../lib/setup";
 import { onHostConnected, taskOn } from "../lib/hosts";
 import { isCommandTool } from "../lib/plugins";
@@ -185,10 +185,10 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     input.current?.focus();
   };
   useReturned(task.id, (message) => {
-    // Before what was written since, as when sending fails.
+    // Before what was written since.
     setText((now) => (now.trim() && message.text ? `${message.text}\n${now}` : message.text || now));
     if (message.images.length > 0) pics.restore(message.images);
-    input.current?.focus();
+    if (message.focus !== false) input.current?.focus();
   });
   const picker = useReferences({ input, pickImages });
   const { commands, load: loadCommands } = useChatCommands(task.id, agent);
@@ -244,6 +244,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     // The setup window starts the chat again once signed in (`chatSignIn`), this task's only.
     if (login.terminal && !remote) return requestChatLogin(agent.kind, task.id, login.id);
     setStarting(true);
+    setFailure(null);
     api
       .chatSignIn(task.id, login.id)
       .catch((err: unknown) => setFailure(errorMessage(t, err)))
@@ -252,6 +253,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
 
   const newSession = () => {
     setStarting(true);
+    setFailure(null);
     api
       .chatNewSession(task.id)
       .catch((err: unknown) => setFailure(errorMessage(t, err)))
@@ -268,13 +270,19 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     if (agent.status === "not_started" && !starting && !failure) void start();
   }, [agent.status, task.id, agent.id]);
 
-  // 语音文字插到光标处；"插入并发送"时连同输入框里已有的一起发出去。
+  // Showing the live transcript changes the textarea's selection. Remember the caret before recording starts.
   useEffect(() => {
+    let caret: { text: string; at: number } | undefined;
     setVoiceTarget({
       kind: "text",
+      begin: () => {
+        const el = input.current;
+        caret = el ? { text: textRef.current, at: el.selectionStart } : undefined;
+      },
       insert: (said, submit) => {
         const el = input.current;
-        const at = el?.selectionStart ?? textRef.current.length;
+        const at = caret?.text === textRef.current ? caret.at : el?.selectionStart ?? textRef.current.length;
+        caret = undefined;
         const before = textRef.current.slice(0, at);
         const glue = before && !/\s$/.test(before) ? " " : "";
         const next = before + glue + said + textRef.current.slice(at);
@@ -355,18 +363,18 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     }
   };
 
-  const sendText = async (value: string, includeContext = false) => {
+  const sendText = async (value: string) => {
     const said = value.trim();
     if (!pics.ready || (!said && pics.images.length === 0)) return;
-    const refs = includeContext ? workspace.refs : [];
-    if (includeContext && (workspace.unavailable || workspace.notice)) {
+    const refs = workspace.refs;
+    if (workspace.unavailable || workspace.notice) {
       onError(workspace.unavailable || workspace.notice);
       workspace.setNotice("");
       return;
     }
     const lookup = !task.host && referenceBytes(refs) > 2048;
-    const message = includeContext && !lookup ? workspace.message(said) : said;
-    const restore = includeContext ? workspace.take() : undefined;
+    const message = lookup ? said : workspace.message(said);
+    const restore = workspace.take();
     picker.close();
     slash.close();
     const images = pics.take();
@@ -379,9 +387,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
         })
       : await run({ type: "send_message", task: task.id, text: message, ...(images.length > 0 && { images }) });
     if (!sent) {
-      // Back in the input, before what was written since.
-      setText((now) => (now.trim() ? `${said}\n${now}` : said));
-      pics.restore(images);
+      returnToInput(task.id, { text: said, images, focus: false });
       restore?.();
     }
   };
@@ -390,10 +396,10 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
   useEffect(() => {
     if (!sendWhenReady.current || !pics.ready) return;
     sendWhenReady.current = false;
-    void sendText(textRef.current, true);
+    void sendText(textRef.current);
   }, [pics.ready, text]);
   const sendable = pics.ready && (!!text.trim() || pics.images.length > 0);
-  const send = () => sendText(text, true);
+  const send = () => sendText(text);
   const stop = () => void run({ type: "interrupt", task: task.id });
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -411,6 +417,10 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
   const points = useRewindPoints(ref, !bot && agent.status === "idle", said);
   const [back, setBack] = useState<Message | null>(null);
   const backTo = back && points?.get(back.seq);
+  // A new turn can take the choice away. Becoming idle again must not reopen the old dialog.
+  useEffect(() => {
+    if (back && !backTo) setBack(null);
+  }, [back, backTo]);
   // The message is there to write again.
   const rewind = async (files: boolean) => {
     if (!back) return;
@@ -458,9 +468,9 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
           ))}
           {showEarlier && earlier.length > 0 && <div className="chat-divider">{t("bot.newConversation")}</div>}
           {bot && welcome && !showEarlier && (
-            <BotHome bot={bot} onSend={(value) => void sendText(value)} onPrefill={prefill} onError={onError} />
+            <BotHome bot={bot} onSend={(text) => void run({ type: "send_message", task: task.id, text })} onPrefill={prefill} onError={onError} />
           )}
-          {!bot && items.length === 0 && !draft?.text && (
+          {!bot && items.length === 0 && !draft?.text && !(ended && failure) && (
             <p className="chat-empty">
               {failure && !starting
                 ? failure
@@ -608,7 +618,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
         {ended && (
           <div className="chat-ended">
             <span>
-              {t(
+              {failure ?? t(
                 logins.length > 0 ? "chat.signInFirst" : agent.status === "failed" ? "task.agentFailed" : "task.agentExited",
                 { agent: agent.name },
               )}
@@ -723,6 +733,33 @@ interface EntryProps {
   onToggle(group: HTMLElement): void;
   /** Goes back to before this message; left out where it can't. */
   onRewind?(message: Message): void;
+}
+
+const nothing = () => {};
+
+/** The newest `count` entries of an agent's conversation, there before the agent is: from Duolo's own record, or from
+ *  the agent's when that lacks what was said in its terminal. */
+export function RecentConversation({ task, agent, count }: { task: Task; agent: number; count: number }) {
+  const kindOf = useCallback((id: number) => task.agents.find((a) => a.id === id)?.kind, [task.agents]);
+  const { items } = useTimeline(task.id, kindOf);
+  const [turns, setTurns] = useState<Item[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const show = (found: SessionTurn[] | null) => alive && setTurns((found ?? []).map((turn, seq) => ({
+      type: "message", task: task.id, seq, at: 0, agent, speaker: turn.user ? "user" : "agent", text: turn.text,
+    })));
+    // An older host doesn't know this, and its records may not be readable: Duolo's own stays.
+    api.unrecordedTurns({ task: task.id, agent }).then(show, () => {});
+    return () => {
+      alive = false;
+    };
+  }, [task.id, agent]);
+  const entries = useMemo(() => {
+    // A task's record is of all its agents.
+    const own = turns.length ? turns : items.filter((item) => item.agent === agent);
+    return fold(own, kindOf).slice(-count);
+  }, [turns, items, agent, kindOf, count]);
+  return entries.map((entry) => <ChatEntry key={entry.seq} entry={entry} open={null} bot={false} onToggle={nothing} />);
 }
 
 /** Memoized so typing in the input leaves the conversation alone: keep every prop stable between keys. */

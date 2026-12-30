@@ -22,6 +22,8 @@ export function PhoneSettings({ onError }: { onError(err: unknown): void }) {
   const [saving, setSaving] = useState(false);
   const [localhost, setLocalhost] = useState<boolean | null>(null);
   const [terminal, setTerminal] = useState<boolean | null>(null);
+  const [savingLocalhost, setSavingLocalhost] = useState(false);
+  const [savingTerminal, setSavingTerminal] = useState(false);
   const [offline, setOffline] = useState<OfflineSummary | null>(null);
   const [keepAwake, setKeepAwake] = useState(true);
   const [configFile, setConfigFile] = useState("");
@@ -140,10 +142,11 @@ export function PhoneSettings({ onError }: { onError(err: unknown): void }) {
           type="checkbox"
           className="switch"
           checked={localhost ?? false}
-          disabled={localhost === null}
+          disabled={localhost === null || savingLocalhost}
           onChange={(e) => {
-            setLocalhost(e.target.checked);
-            api.setLinkLocalhost(e.target.checked).catch(onError);
+            const on = e.target.checked;
+            setSavingLocalhost(true);
+            api.setLinkLocalhost(on).then(() => setLocalhost(on), onError).finally(() => setSavingLocalhost(false));
           }}
         />
       </label>
@@ -157,10 +160,11 @@ export function PhoneSettings({ onError }: { onError(err: unknown): void }) {
           type="checkbox"
           className="switch"
           checked={terminal ?? false}
-          disabled={terminal === null}
+          disabled={terminal === null || savingTerminal}
           onChange={(e) => {
-            setTerminal(e.target.checked);
-            api.setLinkTerminal(e.target.checked).catch(onError);
+            const on = e.target.checked;
+            setSavingTerminal(true);
+            api.setLinkTerminal(on).then(() => setTerminal(on), onError).finally(() => setSavingTerminal(false));
           }}
         />
       </label>

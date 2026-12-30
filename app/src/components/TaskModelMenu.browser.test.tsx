@@ -50,6 +50,7 @@ async function render(current: Task = task, agent: Agent = writer, found = catal
   }, { shouldMockEvents: true });
   const list = vi.spyOn(api, "agentModels").mockResolvedValue(found);
   const save = vi.spyOn(api, "setTaskModel").mockResolvedValue();
+  const own = vi.spyOn(api, "openModelMenu").mockResolvedValue();
   const confirm = vi.fn<(spec: ConfirmSpec) => void>();
   const error = vi.fn();
   root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -72,7 +73,7 @@ async function render(current: Task = task, agent: Agent = writer, found = catal
     </TaskContext>,
   ));
   await draw(current);
-  return { list, save, confirm, error, draw };
+  return { list, save, own, confirm, error, draw };
 }
 
 const one = (selector: string) => document.querySelector<HTMLElement>(selector)!;
@@ -251,6 +252,21 @@ it("reads a session-only catalog again when the menu is opened", async () => {
   expect(one(".task-models .menu-list").textContent).toContain("Model Two");
 });
 
+it("offers the levels a session tells once it is on the model", async () => {
+  const untold = { ...catalog, models: catalog.models.map(({ efforts: _, ...m }) => m) };
+  const on = (modelInUse?: string): Task => ({ ...task, model: "two", modelControls: { ...controls, effort: null, modelInUse } });
+  const { list, save, draw } = await render(on("one"), writer, untold);
+  list.mockResolvedValue(catalog);
+  await draw(on());
+  expect(list).toHaveBeenCalledTimes(1);
+  await draw(on("two"));
+  expect(list).toHaveBeenCalledTimes(2);
+  await click(".foot-model");
+  await preview(1);
+  await commit();
+  expect(save).toHaveBeenCalledWith(9, 2, "two", "xhigh", false);
+});
+
 it("refreshes stale metadata once for both the model list and effort panel", async () => {
   const { list } = await render(task, writer, { ...catalog, stale: true });
   await openModels();
@@ -300,6 +316,37 @@ it("can confirm a terminal model change without touching the slider", async () =
   expect(save).not.toHaveBeenCalled();
   await confirm.mock.calls[0][0].run();
   expect(save).toHaveBeenCalledWith(9, 2, "two", null, true);
+});
+
+it("changes a running terminal that takes it without asking to restart, and says when that becomes the default", async () => {
+  const live = { ...task, modelControls: { ...controls, effort: null, savesDefault: true } } as Task;
+  const { save, confirm } = await render(live, terminal);
+  await click(".foot-model");
+  expect(one(".effort-panel .menu-hint").textContent).toBe("Demo also uses this for new sessions from now on.");
+  await click(".effort-model");
+  expect(one(".menu-hint").textContent).toContain("Demo");
+  await item(3);
+  expect(save).toHaveBeenCalledWith(9, 2, "two", null, false);
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it("opens the agent's own menus where its terminal takes no model from Duolo", async () => {
+  const own = { ...task, model: "two", modelControls: { ...controls, live: false, modelMenu: true, effortMenu: true } } as Task;
+  const shown = await render(own, terminal);
+  expect(one(".foot-model .model-name").textContent).toBe("Model Two");
+  await shown.draw({ ...own, model: undefined });
+  expect(one(".foot-model .model-name").textContent).toBe("Model for this task");
+  expect(document.querySelector(".foot-model .effort-name")).toBeNull();
+  await click(".foot-model");
+  expect(document.querySelectorAll(".task-models .menu-item")).toHaveLength(2);
+  await item(2);
+  expect(shown.own).toHaveBeenCalledWith(9, 2, true);
+  expect(document.querySelector(".task-models .menu-item")).toBeNull();
+  await click(".foot-model");
+  await item(1);
+  expect(shown.own).toHaveBeenLastCalledWith(9, 2, false);
+  expect(shown.save).not.toHaveBeenCalled();
+  expect(shown.confirm).not.toHaveBeenCalled();
 });
 
 it("keeps both panels inside a split pane and supports keyboard navigation and dismissal", async () => {

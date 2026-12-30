@@ -1,7 +1,8 @@
 //! 可用的 Agent：内置的、用户装在 `~/.duolo/agents/` 的，以及只在 config.toml 里写了一段的。
 
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{ensure, Context, Result};
 use duolo_core::process::OneShot;
@@ -126,16 +127,35 @@ impl Registry {
         // What a desktop app carries, only when found nowhere else; looked for when asked (the app may come later).
         // Not for a command the user named instead: one missing must not run the app's own (ChatGPT's codex).
         let renamed = |p: &Plugin| config.agents.get(p.id()).is_some_and(|c| c.command.is_some());
+        // By command, not by plugin: an agent the user added may run the same one as a built-in agent.
+        let mut namesakes: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for plugin in found.iter().filter(|p| !renamed(p)) {
+            namesakes.entry(plugin.command()).or_default().extend(plugin.namesakes().iter().cloned());
+            if let Some(part) = plugin.part() {
+                namesakes.entry(part).or_default();
+            }
+        }
+        for (command, paths) in namesakes {
+            duolo_core::process::set_namesakes(command, paths);
+        }
         for plugin in found.iter().filter(|p| p.has_app_commands() && !renamed(p)) {
             let owned = plugin.clone();
-            duolo_core::process::set_fallback(plugin.command(), move || owned.app_commands());
+            let declared = plugin.app_places().to_vec();
+            duolo_core::process::set_fallback(plugin.command(), declared, move || owned.app_commands());
+        }
+        for plugin in found.iter().filter(|p| !p.app_chat_places().is_empty() && !renamed(p)) {
+            let owned = plugin.clone();
+            let declared = plugin.app_chat_places().to_vec();
+            duolo_core::process::set_fallback(plugin.chat_command(), declared, move || owned.app_chat_commands());
         }
         (found, problems)
     }
 
-    /// Adapters compiled from the shipped agent manifests in display order.
+    /// Adapters compiled from the shipped agent manifests in display order. Read once: they don't change, and the
+    /// agents are read again with every change in Settings.
     pub fn builtin() -> Self {
-        Self::compiled(BUILTIN)
+        static BUILT: LazyLock<Registry> = LazyLock::new(|| Registry::compiled(BUILTIN));
+        BUILT.clone()
     }
 
     /// A manifest with a mistake costs only its own agent, in every build: Duolo and the other agents still start.
@@ -200,16 +220,25 @@ impl Registry {
     /// Looks for the agents' commands not looked for yet, which can take seconds: before taking the engine's lock, so
     /// that what is asked of them under it is known (`process::find_known`).
     pub fn look_up_commands(&self) {
-        duolo_core::process::look_up(self.iter().map(Plugin::command));
+        duolo_core::process::look_up(self.iter().flat_map(Plugin::commands));
     }
 
     /// [`Registry::look_up_commands`] has nothing left to look for.
     pub fn commands_known(&self) -> bool {
-        duolo_core::process::all_known(self.iter().map(Plugin::command))
+        duolo_core::process::all_known(self.iter().flat_map(Plugin::commands))
     }
 
     pub fn get(&self, kind: &AgentKind) -> Result<&Plugin, UserError> {
         self.find(&kind.0).map(Arc::as_ref).ok_or_else(|| UserError::UnknownAgent { kind: kind.0.clone() })
+    }
+
+    /// The same agents, with `kind` installed by `command`.
+    pub fn installing_with(&self, kind: &AgentKind, command: String) -> Self {
+        let mut agents = self.clone();
+        if let Some(plugin) = self.find(&kind.0).map(|p| p.installed_with(command)) {
+            agents.put(plugin);
+        }
+        agents
     }
 
     /// 界面上显示的名字；插件已经不在了（任务是以前建的）时用它的 id。
@@ -225,10 +254,11 @@ impl Registry {
         self.iter().flat_map(|p| p.env_remove().iter().cloned()).collect()
     }
 
-    /// 做小事用的命令：第一个装了的。和谁写代码无关，要的是快，内置的按快慢排。
-    pub fn quick(&self) -> Option<OneShot> {
-        let command = self.iter().filter(|p| p.is_installed()).find_map(Plugin::quick)?;
-        Some(self.clean(command))
+    /// The command for small jobs, and whose it is: the first agent installed that isn't known to be too old for it.
+    /// Not tied to who writes: it should be quick, and the built-in ones are in that order.
+    pub fn quick(&self) -> Option<(&Plugin, OneShot)> {
+        let (plugin, command) = self.iter().filter(|p| p.is_installed()).find_map(|p| Some((p, p.quick()?)))?;
+        Some((plugin, self.clean(command)))
     }
 
     /// 去掉不该传给 Agent 的环境变量。
@@ -280,15 +310,24 @@ mod tests {
         std::fs::create_dir_all(plugins.join("toyapp")).unwrap();
         let manifest = format!(
             "schema = 1\nid = \"toyapp\"\nname = \"Toy\"\ncommand = \"duolo-test-toyapp\"\n\
-             [install]\nbundled = [{:?}]\n",
+             [install]\ndefault = \"npm i -g toy@1 toy-tui\"\nbundled = [{0:?}]\n\
+             matching = {{ package = \"toy\", with = \"toy-tui\" }}\n\
+             [chat]\nprotocol = \"acp\"\ncommand = \"duolo-test-toyapp-chat\"\nalone = true\nbundled = [{0:?}]\n",
             app.display().to_string()
         );
         std::fs::write(plugins.join("toyapp/agent.toml"), manifest).unwrap();
-        Registry::load(&Config::default(), &plugins);
-        assert_eq!(duolo_core::process::find("duolo-test-toyapp"), Some(app.clone()));
+        // Nor does its program for chat mode, which nothing gave a place yet.
         let renamed = config("[agents.toyapp]\ncommand = \"duolo-test-toyapp-renamed\"\n");
         Registry::load(&renamed, &plugins);
         assert_eq!(duolo_core::process::find("duolo-test-toyapp-renamed"), None);
+        assert_eq!(duolo_core::process::find("duolo-test-toyapp-chat"), None);
+        let (agents, _) = Registry::load(&Config::default(), &plugins);
+        assert_eq!(duolo_core::process::find("duolo-test-toyapp"), Some(app.clone()));
+        assert_eq!(duolo_core::process::find("duolo-test-toyapp-chat"), Some(app.clone()));
+        assert!(agents.find("toyapp").unwrap().matching().is_some());
+        // The versions in an install command of the user's own stay.
+        let own = config("[agents.toyapp]\ninstall = \"npm i -g toy@0.9 toy-tui@0.9\"\n");
+        assert!(Registry::load(&own, &plugins).0.find("toyapp").unwrap().matching().is_none());
     }
 
     fn install(dir: &Path, name: &str, manifest: &str) {
@@ -519,6 +558,18 @@ mod tests {
         }
     }
 
+    /// An agent of the user's own with a built-in one's command leaves what that command is mistaken for as it is.
+    #[test]
+    fn agents_sharing_a_command_share_its_namesakes() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), "toy", &TOY.replace("command = \"toy\"", "command = \"goose\""));
+        let (registry, problems) = Registry::load(&Config::default(), dir.path());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(registry.get(&AgentKind("toy".into())).unwrap().command(), "goose");
+        let other = Path::new("/opt/homebrew/Cellar/goose/3.0/bin/goose");
+        assert!(duolo_core::process::is_namesake("goose", other));
+    }
+
     #[test]
     fn broken_plugins_are_skipped_and_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -560,7 +611,7 @@ mod tests {
              [agents.plain]\ncommand = \"sh\"\n",
         );
         let (registry, _) = Registry::load(&config, dir.path());
-        let quick = registry.quick().unwrap();
+        let (_, quick) = registry.quick().unwrap();
         assert_eq!(quick.argv[0], "sh", "没装的、做不了小事的都跳过");
         assert!(quick.env_remove.iter().any(|v| v == "CLAUDECODE"));
     }

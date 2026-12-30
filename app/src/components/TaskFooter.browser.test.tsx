@@ -129,6 +129,24 @@ it("offers a pull request and merging side by side", async () => {
   expect([box.top, box.height]).toEqual([0, window.innerHeight]);
 });
 
+it("dismisses only the branch picker on Escape, keeping the merge dialog open", async () => {
+  await render({ base: "main", ahead: true, uncommitted: true, conflicts: [] });
+  await act(async () => merge()!.querySelectorAll<HTMLButtonElement>(".btn")[1].click());
+  const dialog = document.querySelector<HTMLElement>(".dialog")!;
+  await act(async () => dialog.querySelector<HTMLButtonElement>(".pr-base")!.click());
+  const search = dialog.querySelector<HTMLInputElement>(".menu-search input")!;
+  const escape = (target: HTMLElement, isComposing = false) => act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing }));
+  });
+  await escape(search, true);
+  expect(search.isConnected).toBe(true);
+  await escape(search);
+  expect(dialog.isConnected).toBe(true);
+  expect(search.isConnected).toBe(false);
+  await escape(dialog);
+  expect(dialog.isConnected).toBe(false);
+});
+
 it("commits, merges into the branch picked and pushes, in one confirmation", async () => {
   const { merges } = await render({ base: "main", ahead: true, uncommitted: true, conflicts: [] });
   await act(async () => merge()!.querySelectorAll<HTMLButtonElement>(".btn")[1].click());
@@ -342,6 +360,43 @@ it("says the branch was only pushed when the remote isn't on GitHub, with its se
   act(() => root.unmount());
   document.body.innerHTML = "";
   root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+
+it("keeps the created PR link available and reports failures opening or copying it", async () => {
+  const url = "https://github.com/a/b/pull/10";
+  const onDone = vi.fn();
+  let opens = 0;
+  mockIPC((cmd) => {
+    if (cmd === "pr_target") return { remote: "origin", head: task.branch, branches: ["main"], base: "main" };
+    if (cmd === "create_pr") return { url, existed: false };
+    if (cmd === "open_url" && ++opens <= 2) throw "Could not open " + opens;
+    return null;
+  }, { shouldMockEvents: true });
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<PrDialog task={task} uncommitted={false} onDone={onDone} />));
+  const primary = () => document.querySelector<HTMLButtonElement>(".dialog .btn.primary")!;
+  const error = () => document.querySelector(".dialog [role=alert]")?.textContent;
+  await act(async () => primary().click());
+  const link = document.querySelector<HTMLAnchorElement>(".dialog a")!;
+  await act(async () => link.click());
+  expect(error()).toContain("Could not open 1");
+  await act(async () => primary().click());
+  expect(error()).toContain("Could not open 2");
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce("Clipboard unavailable").mockResolvedValue(undefined);
+  try {
+    const copy = document.querySelector<HTMLButtonElement>(".dialog .btn:not(.primary)")!;
+    await act(async () => copy.click());
+    expect(error()).toContain("Clipboard unavailable");
+    expect(write).toHaveBeenCalledWith(url);
+    await act(async () => copy.click());
+    expect(error()).toBeUndefined();
+  } finally {
+    write.mockRestore();
+  }
+  expect(link.href).toBe(url);
+  expect(onDone).not.toHaveBeenCalled();
+  await act(async () => primary().click());
+  expect(onDone).toHaveBeenCalledTimes(1);
 });
 
 it("publishes a GitLab draft with the repository template and keeps the issue link", async () => {

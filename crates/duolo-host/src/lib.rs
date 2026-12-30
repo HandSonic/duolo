@@ -151,6 +151,8 @@ pub fn start_loops(state: Arc<Runtime>, ui: Arc<dyn Ui>) {
     spawn_automation_loop(state.clone());
     spawn_review_watch_loop(state.clone(), ui);
     reports::start(state.clone());
+    let messages = state.clone();
+    duolo_core::keep::running("message loop", move || live::deliver_messages(&messages, || false));
     spawn_plan_loop(state, plans);
 }
 
@@ -194,19 +196,21 @@ impl Drop for Claim {
 }
 
 /// Looks for the commands of the tasks' agents that weren't yet, without the engine's lock: the snapshot asks for their
-/// versions under it. Nothing to do before the first environment check, when no version is known. Returns the agents,
-/// and how long it waited for the lock.
+/// versions under it. Before the first environment check no version is known: only those that tell whether an agent
+/// runs in chat mode or in the terminal here (`[chat].alone`) are needed. Returns the agents, and how long it waited
+/// for the lock.
 pub(crate) fn before_snapshot(host: &HostState) -> (duolo_engine::Registry, Duration) {
     let asked = std::time::Instant::now();
     let engine = host.engine();
     let waited = asked.elapsed();
     let agents = engine.agents().clone();
-    let kinds: std::collections::HashSet<_> = match duolo_core::process::anything_probed() {
-        true => engine.state().tasks.iter().flat_map(|t| &t.agents).map(|a| a.kind.clone()).collect(),
-        false => Default::default(),
-    };
+    let kinds: std::collections::HashSet<_> =
+        engine.state().tasks.iter().flat_map(|t| &t.agents).map(|a| a.kind.clone()).collect();
     drop(engine);
-    duolo_core::process::look_up(kinds.iter().filter_map(|kind| agents.get(kind).ok()).map(|p| p.command()));
+    let probed = duolo_core::process::anything_probed();
+    let asked = kinds.iter().filter_map(|kind| agents.get(kind).ok());
+    let asked = asked.filter(|p| probed || p.lone_chat_command().is_some());
+    duolo_core::process::look_up(asked.flat_map(|p| p.commands()));
     (agents, waited)
 }
 
@@ -243,8 +247,11 @@ fn spawn_snapshot_loop(state: Arc<Runtime>, ui: Arc<dyn Ui>, plans: Arc<duolo_co
                 // Before reading in: whatever another process changes from here on shows to the next look.
                 let seen = engine.outside_stamp();
                 let accounts = engine.accounts_rev();
-                let (snapshot, events) =
-                    live::poll(&mut engine, state.projects_by_recent.load(std::sync::atomic::Ordering::Relaxed));
+                let (snapshot, events) = live::poll(
+                    &state,
+                    &mut engine,
+                    state.projects_by_recent.load(std::sync::atomic::Ordering::Relaxed),
+                );
                 let overview = link.filter(|_| for_phones).map(|(_, host)| host.overview(&mut engine, &snapshot));
                 // Reminders plugins asked for since the last snapshot (when to remind is theirs, see `alerts`):
                 // a system notification here, a push to the phone.

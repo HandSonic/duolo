@@ -93,6 +93,33 @@ it("reads each agent on its own, searches past the first page and resumes in the
   expect(onImported).toHaveBeenCalledWith(23);
 });
 
+it("does not resume a hidden selection when a slower agent pushes it past the page", async () => {
+  let finish!: (result: unknown) => void;
+  mockIPC((cmd, args) => {
+    if (cmd === "history_agents") return [["writer", "Writer"], ["reader", "Reader"]];
+    if (cmd === "session_history") {
+      if ((args as { kind: string }).kind === "reader") return new Promise((resolve) => { finish = resolve; });
+      return { sessions: [row("picked", { task: 7 })], more: false };
+    }
+    if (cmd === "resume_command") return "writer --resume picked";
+  });
+  const onImported = await render();
+  pick(rows()[0]);
+  const sessions = Array.from({ length: 55 }, (_, i) => row("other-" + i, { kind: "reader", updated: 1700000001 + i }));
+  await act(async () => finish({ sessions, more: false }));
+  expect(rows()).toHaveLength(50);
+  expect(rows().some((r) => r.textContent?.includes("picked"))).toBe(false);
+  await act(async () => press("Enter"));
+  expect(onImported).not.toHaveBeenCalled();
+  const resume = document.querySelector<HTMLButtonElement>(".primary")!;
+  expect(resume.disabled).toBe(true);
+  await act(async () => button("More").click());
+  expect(resume.disabled).toBe(true);
+  pick(rows().find((r) => r.textContent?.includes("picked"))!);
+  await act(async () => press("Enter"));
+  expect(onImported).toHaveBeenCalledWith(7);
+});
+
 it("lists every folder, adds a project for a session outside them and opens the task already resuming one", async () => {
   const imported = vi.fn();
   mockIPC((cmd, args) => {
@@ -224,6 +251,16 @@ it("loads every session when asked, copies the resume command and shows a sessio
   expect(document.querySelector(".history-details")!.textContent).toContain("/logs/s-1.jsonl");
   expect(document.querySelector(".history-turn.is-user")!.textContent).toContain("Fix login");
   copied.mockRestore();
+});
+
+it("doesn't put a worktree kept elsewhere inside the project's folder", async () => {
+  mockIPC((cmd) => {
+    if (cmd === "history_agents") return [["writer", "Writer"]];
+    if (cmd !== "session_history") return;
+    return { sessions: [row("tax", { title: "Fix tax", folder: "/trees/tax", inside: "/trees/tax" })], more: false };
+  });
+  await render(null);
+  expect(rows()[0].textContent).toContain("Shop · /trees/tax");
 });
 
 it("ignores the answer for a scope left before it came", async () => {
@@ -415,4 +452,82 @@ it("keeps the keyboard after a click, shows only real dates and tells a linked p
   expect(document.activeElement).toBe(button("View options"));
   await act(async () => press("ArrowDown"));
   expect(rows().some((r) => r.getAttribute("aria-selected") === "true")).toBe(true);
+});
+
+it("can refresh after agent discovery fails and waits for the retry to finish", async () => {
+  let calls = 0;
+  let finish!: (agents: string[][]) => void;
+  mockIPC((cmd) => {
+    if (cmd === "history_agents") {
+      if (++calls === 1) throw new Error("Offline");
+      return new Promise<string[][]>((resolve) => { finish = resolve; });
+    }
+    if (cmd === "session_history") return { sessions: [row("one")], more: false };
+  });
+  await render();
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  const refresh = button("Refresh");
+  expect(refresh.disabled).toBe(false);
+  await act(async () => refresh.click());
+  expect(refresh.disabled).toBe(true);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => finish([["writer", "Writer"]]));
+  expect(rows()).toHaveLength(1);
+  expect(refresh.disabled).toBe(false);
+});
+
+it("fetches the resume command again after a failed lookup and a refresh", async () => {
+  let calls = 0;
+  mockIPC((cmd) => {
+    if (cmd === "history_agents") return [["writer", "Writer"]];
+    if (cmd === "session_history") return { sessions: [row("one")], more: false };
+    if (cmd === "resume_command") {
+      if (++calls === 1) throw new Error("Unavailable");
+      return "writer --resume one";
+    }
+  });
+  const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  try {
+    await render();
+    await act(async () => rows()[0].click());
+    await act(async () => button("Copy resume command").click());
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    expect(copied).not.toHaveBeenCalled();
+    await act(async () => button("Refresh").click());
+    await act(async () => rows()[0].click());
+    await act(async () => button("Copy resume command").click());
+    expect(copied).toHaveBeenCalledWith("writer --resume one");
+    expect(calls).toBe(2);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    copied.mockRestore();
+  }
+});
+
+it("keeps Refresh disabled if a copy fails while the new agent list is pending", async () => {
+  let retry = false;
+  let finish!: (agents: string[][]) => void;
+  let fail!: (error: Error) => void;
+  mockIPC((cmd) => {
+    if (cmd === "history_agents") {
+      if (retry) return new Promise<string[][]>((resolve) => { finish = resolve; });
+      return [["writer", "Writer"]];
+    }
+    if (cmd === "session_history") return { sessions: [row("one")], more: false };
+    if (cmd === "resume_command") return "writer --resume one";
+  });
+  const copied = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(new Promise<void>((_, reject) => { fail = reject; }));
+  try {
+    await render();
+    await act(async () => rows()[0].click());
+    await act(async () => button("Copy resume command").click());
+    retry = true;
+    await act(async () => button("Refresh").click());
+    await act(async () => fail(new Error("Clipboard unavailable")));
+    expect(button("Refresh").disabled).toBe(true);
+    await act(async () => finish([["writer", "Writer"]]));
+    expect(button("Refresh").disabled).toBe(false);
+  } finally {
+    copied.mockRestore();
+  }
 });

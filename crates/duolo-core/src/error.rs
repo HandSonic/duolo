@@ -112,6 +112,11 @@ pub enum UserError {
     HistoryUnavailable,
     #[error("the session cannot be imported from this folder")]
     SessionUnavailable,
+    #[error("Orca's data could not be read")]
+    OrcaUnreadable,
+    /// Orca has the project otherwise than it was shown before moving over, or not any more.
+    #[error("{path} changed in Orca since it was listed")]
+    OrcaChanged { path: String },
     #[error("cannot write {path}, which the agent needs to run safely: {detail}")]
     AgentFilesFailed { path: String, detail: String },
     #[error("could not verify that all MCP servers are disabled")]
@@ -128,6 +133,10 @@ pub enum UserError {
     ModelInvalid,
     #[error("cannot safely resume this session after changing model settings")]
     ModelRestartUnsafe,
+    #[error("the agent's terminal can't take a command now")]
+    ModelSwitchWait,
+    #[error("the agent's default model isn't known")]
+    ModelDefaultUnknown,
     #[error("this agent's provider has no usage-limit resets")]
     UsageResetNotOffered,
     #[error("the account isn't signed in, so its usage limit can't be reset")]
@@ -157,6 +166,13 @@ pub enum UserError {
     /// A phone's handoff was confirmed for a writer or status that changed since (`HandoffSeen`).
     #[error("the task changed since it was looked at")]
     TaskChanged,
+    /// The account to go on with isn't the one chosen for the agent any more.
+    #[error("another account was chosen meanwhile")]
+    AccountChanged,
+    /// Which session the task's conversation is in isn't known, or it can't be resumed: started again, its agent couldn't
+    /// go on with it.
+    #[error("the session of task {task:?} is not known, so it was not started again")]
+    WouldStartOver { task: String },
     #[error("task not found")]
     TaskNotFound,
     #[error("the task is being closed")]
@@ -526,6 +542,8 @@ impl UserError {
             Self::SessionNotKnownYet => "sessionNotKnownYet",
             Self::HistoryUnavailable => "historyUnavailable",
             Self::SessionUnavailable => "sessionUnavailable",
+            Self::OrcaUnreadable => "orcaUnreadable",
+            Self::OrcaChanged { .. } => "orcaChanged",
             Self::SessionUnknown => "sessionUnknown",
             Self::AgentFilesFailed { .. } => "agentFilesFailed",
             Self::McpVerificationFailed { servers } if servers.is_empty() => "mcpVerificationFailed",
@@ -536,6 +554,8 @@ impl UserError {
             Self::UnsupportedEffort => "unsupportedEffort",
             Self::ModelInvalid => "modelInvalid",
             Self::ModelRestartUnsafe => "modelRestartUnsafe",
+            Self::ModelSwitchWait => "modelSwitchWait",
+            Self::ModelDefaultUnknown => "modelDefaultUnknown",
             Self::UsageResetNotOffered => "usageResetNotOffered",
             Self::UsageResetSignedOut => "usageResetSignedOut",
             Self::UsageResetFailed => "usageResetFailed",
@@ -549,6 +569,8 @@ impl UserError {
             Self::CommandUnconfirmed => "commandUnconfirmed",
             Self::ReviewChanged => "reviewChanged",
             Self::TaskChanged => "taskChanged",
+            Self::AccountChanged => "accountChanged",
+            Self::WouldStartOver { .. } => "wouldStartOver",
             Self::TaskNotFound => "taskNotFound",
             Self::TaskClosing => "taskClosing",
             Self::Quitting => "quitting",
@@ -751,6 +773,9 @@ impl UserError {
                 params.insert("location", location.clone());
                 params.insert("detail", detail.clone());
             }
+            Self::WouldStartOver { task } => {
+                params.insert("task", task.clone());
+            }
             Self::AcpNoBuild { agent } | Self::AcpNotListed { agent } | Self::ChooseAccount { agent } => {
                 params.insert("agent", agent.clone());
             }
@@ -824,7 +849,8 @@ impl UserError {
             | Self::FileExists { path }
             | Self::CannotTrashFile { path }
             | Self::ProjectAccessDenied { path }
-            | Self::ProjectTooBroad { path } => {
+            | Self::ProjectTooBroad { path }
+            | Self::OrcaChanged { path } => {
                 params.insert("path", path.clone());
             }
             Self::BranchBesideBase { name, base } => {
@@ -1049,6 +1075,8 @@ mod tests {
             UserError::SessionUnknown,
             UserError::HistoryUnavailable,
             UserError::SessionUnavailable,
+            UserError::OrcaUnreadable,
+            UserError::OrcaChanged { path: "/x".into() },
             UserError::AgentFilesFailed { path: "p".into(), detail: "d".into() },
             UserError::McpVerificationFailed { servers: String::new() },
             UserError::McpVerificationFailed { servers: "example".into() },
@@ -1058,6 +1086,8 @@ mod tests {
             UserError::UnsupportedEffort,
             UserError::ModelInvalid,
             UserError::ModelRestartUnsafe,
+            UserError::ModelSwitchWait,
+            UserError::ModelDefaultUnknown,
             UserError::UsageResetNotOffered,
             UserError::UsageResetSignedOut,
             UserError::UsageResetFailed,
@@ -1169,6 +1199,8 @@ mod tests {
             UserError::HostTooOld { host: "h".into() },
             UserError::ReviewChanged,
             UserError::TaskChanged,
+            UserError::AccountChanged,
+            UserError::WouldStartOver { task: "a".into() },
             UserError::HostDisconnected { host: "h".into() },
             UserError::HostNotResponding { host: "h".into() },
             UserError::HostOtherBuild { host: "h".into(), theirs: "1".into(), ours: "2".into() },

@@ -32,6 +32,10 @@ const TICK: Duration = Duration::from_secs(60);
 /// Gives up on a server that does not answer, or a download that stopped coming; the next check tries again.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// A download cut short by the network is retried this many times, waiting this long between tries,
+/// before it is reported; a 404 or a bad signature is not retried (see [`transient`]).
+const DOWNLOAD_TRIES: u32 = 3;
+const RETRY_BACKOFF: Duration = Duration::from_secs(3);
 /// In `Paths::updates`: the manifest of the downloaded version (`Update::raw_json`) and its package.
 const MANIFEST: &str = "update.json";
 const PACKAGE: &str = "package";
@@ -41,6 +45,8 @@ const PACKAGE: &str = "package";
 pub struct Pending {
     /// `Paths::updates`.
     dir: std::path::PathBuf,
+    /// This build can't update itself (see [`init`]).
+    off: bool,
     update: Mutex<Option<Update>>,
     /// The version whose package is saved in `dir`, its signature checked.
     downloaded: Mutex<Option<String>>,
@@ -111,6 +117,7 @@ impl Pending {
             Ok(()) => Some(bytes),
             Err(err) => {
                 eprintln!("update: dropping the damaged package: {err:#}");
+                duolo_core::errors::failed("update.verify", &err.into());
                 self.forget();
                 None
             }
@@ -136,6 +143,7 @@ impl Pending {
             }
             Err(err) => {
                 eprintln!("update: dropping the saved package: {err:#}");
+                duolo_core::errors::failed("update.restore", &err);
                 self.forget();
                 None
             }
@@ -154,10 +162,18 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
 /// and restarted into; agents marked by an update restart before resume in the new version. With it off, the version
 /// is offered as ready. A package that fails to install is dropped, not tried at every start: the next check
 /// downloads it again, and the restart from the UI installs it.
+///
+/// The plugin is added here, not to the builder, where its failing keeps Duolo from starting: a build of somebody's own
+/// may have no `plugins.updater` in its configuration, or an address that isn't HTTPS. It runs without updates.
 pub fn init(app: &AppHandle) {
     let dir = app.state::<AppState>().paths().updates();
-    app.manage(Pending { dir, ..Default::default() });
-    if cfg!(debug_assertions) {
+    let added = app.plugin(tauri_plugin_updater::Builder::new().build());
+    if let Err(err) = &added {
+        eprintln!("update: turned off, as this build isn't set up for it: {err}");
+        duolo_core::errors::failure("update.start", "internal", Some("plugin.updater"));
+    }
+    app.manage(Pending { dir, off: added.is_err(), ..Default::default() });
+    if cfg!(debug_assertions) || added.is_err() {
         return;
     }
     let pending = app.state::<Pending>();
@@ -173,13 +189,16 @@ pub fn init(app: &AppHandle) {
     // Checks the signature first. Windows exits here into its installer, which starts the new version.
     match update.install(bytes) {
         Ok(()) => app.restart(),
-        Err(err) => eprintln!("update: cannot install {}: {err:#}", update.version),
+        Err(err) => {
+            eprintln!("update: cannot install {}: {err:#}", update.version);
+            duolo_core::errors::failed("update.install", &err.into());
+        }
     }
 }
 
 /// 开始在后台定期检查。
 pub fn start(app: &AppHandle) {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || app.state::<Pending>().off {
         return;
     }
     let app = app.clone();
@@ -252,6 +271,19 @@ async fn download(app: AppHandle, update: Update) {
     }
 }
 
+/// Whether `err` is a download cut short by the network—a reset, an early EOF, a stalled read—that a
+/// retry may get past, as opposed to a 404 or a signature mismatch that will fail the same way again.
+/// The manifest is matched the same way (`duolo_core::errors::cause`), which is how these surface as
+/// `io.ConnectionReset` / `io.UnexpectedEof` in the error reports.
+fn transient(err: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, TimedOut, UnexpectedEof};
+    err.chain().any(|e| {
+        e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+            matches!(io.kind(), UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe | TimedOut)
+        })
+    })
+}
+
 /// The package of `update`: the one on disk, or downloaded (its signature checked) and saved. A second caller
 /// waits for the download under way and takes what it saved.
 async fn fetch(app: &AppHandle, update: &Update) -> Result<Vec<u8>> {
@@ -264,9 +296,26 @@ async fn fetch(app: &AppHandle, update: &Update) -> Result<Vec<u8>> {
             return Ok(bytes);
         }
     }
-    let bytes = update.download(|_, _| {}, || {}).await.context("cannot download the update")?;
+    // A download from the mirror or GitHub can be cut short mid-stream; retry the transient ones before
+    // giving up, so a single network hiccup doesn't fail the update or get reported as an error.
+    let mut tries = 0;
+    let bytes = loop {
+        match update.download(|_, _| {}, || {}).await {
+            Ok(bytes) => break bytes,
+            Err(err) => {
+                tries += 1;
+                let err = anyhow::Error::new(err).context("cannot download the update");
+                if tries >= DOWNLOAD_TRIES || !transient(&err) {
+                    return Err(err);
+                }
+                eprintln!("update: download attempt {tries} failed, retrying: {err:#}");
+                tokio::time::sleep(RETRY_BACKOFF).await;
+            }
+        }
+    };
     if let Err(err) = pending.save(update, &bytes) {
         eprintln!("update: cannot save the package: {err:#}");
+        duolo_core::errors::failed("update.save", &err);
     }
     Ok(bytes)
 }
@@ -345,6 +394,7 @@ pub fn end_agents(state: &AppState, stop: bool) {
         } else {
             if let Err(err) = engine.prepare_restart() {
                 eprintln!("quit: agents won't resume by themselves: {err:#}");
+                duolo_core::errors::failed("agent.resume", &err);
             }
             Box::new(engine.take_leave())
         }
@@ -374,9 +424,11 @@ pub fn install_on_quit(app: &AppHandle, stop: bool) {
     *lock(&pending.handoff) = Some(InstallExit::Quit);
     if let Err(err) = update.restart_after_install(false).install(bytes) {
         eprintln!("update on quit: {err:#}");
+        duolo_core::errors::failed("update.install", &err.into());
     }
     if lock(&pending.handoff).take().is_none() {
         // A failed Windows installer launch after Tauri cleanup still completes an explicit full quit.
+        duolo_core::errors::settle();
         std::process::exit(0);
     }
 }
@@ -390,6 +442,7 @@ fn stop_for_exit(app: &AppHandle, reason: Kind, staged: Option<RestartMarks>) {
             // transaction immediately before detaching the processes; the preflight marks survive an I/O error.
             if let Err(err) = engine.stage_restart(staged) {
                 eprintln!("update: cannot refresh restart marks: {err:#}");
+                duolo_core::errors::failed("agent.resume", &err);
             }
         }
         // The new version picks up those that go on.
@@ -404,6 +457,8 @@ fn stop_for_exit(app: &AppHandle, reason: Kind, staged: Option<RestartMarks>) {
 }
 
 fn updater(app: &AppHandle) -> Result<Updater> {
+    // Asking the plugin for one panics when it wasn't added.
+    anyhow::ensure!(!app.state::<Pending>().off, "this build cannot update itself");
     let handle = app.clone();
     Ok(app
         .updater_builder()
@@ -429,6 +484,19 @@ fn view(update: &Update, ready: bool) -> AppUpdateView {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn transient_tells_network_hiccups_from_hard_failures() {
+        // Cut-short downloads, even wrapped the way the real error is, are worth another try.
+        let reset = anyhow::Error::new(Error::from(ErrorKind::ConnectionReset)).context("cannot download the update");
+        assert!(transient(&reset));
+        assert!(transient(&anyhow::Error::new(Error::from(ErrorKind::UnexpectedEof))));
+        assert!(transient(&anyhow::Error::new(Error::from(ErrorKind::TimedOut))));
+        // A denied read or a plain message (a 404) will fail the same way again.
+        assert!(!transient(&anyhow::Error::new(Error::from(ErrorKind::PermissionDenied))));
+        assert!(!transient(&anyhow::anyhow!("HTTP status 404")));
+    }
 
     #[test]
     fn a_forgotten_package_leaves_nothing_behind() {

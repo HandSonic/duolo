@@ -91,7 +91,7 @@ export function ShellPanel({
             aria-selected={shell === current}
             className={`shell-tab ${shell === current ? "is-on" : ""}`}
             onClick={() => onPick(shell.id)}
-            onKeyDown={(e) => e.key === "Enter" && onPick(shell.id)}
+            onKeyDown={(e) => e.currentTarget === e.target && e.key === "Enter" && onPick(shell.id)}
           >
             <StatusIcon status={shell.status} size={12} />
             <span>{shell.setup ? t("shell.setupTab") : t("shell.tab", { n: i + 1 })}</span>

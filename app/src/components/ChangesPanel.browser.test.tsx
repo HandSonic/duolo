@@ -21,7 +21,7 @@ const task = {
   ],
 } as unknown as Task;
 
-const file = (path: string) => ({ path, oldPath: null, kind: "modified", insertions: 1, deletions: 0, binary: false });
+const file = (path: string) => ({ path, oldPath: null, kind: "modified" as const, insertions: 1, deletions: 0, binary: false });
 const changes = {
   from: "multi:{}",
   to: "multi:{}",
@@ -60,6 +60,50 @@ afterEach(() => {
 
 const chip = (text: string) => [...host.querySelectorAll<HTMLButtonElement>(".chip")].find((c) => c.textContent?.includes(text))!;
 const listed = () => [...host.querySelectorAll(".changes-files li")].map((li) => li.textContent);
+
+it("keeps a draft on the same review when CI finishes and resets files when accepting a new base", async () => {
+  const pr = { ...prs[0].pr!, head: "aaaa1111", base: "main", checks: "pending" as const };
+  vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], pr }]);
+  const diff = { binary: false, tooLarge: false, truncated: false, hunks: [{ oldStart: 0, newStart: 1, section: "", lines: [
+    { kind: "added" as const, old: null, new: 1, text: "const id = 1;" },
+  ] }] };
+  const action = vi.spyOn(api, "hostedReview").mockImplementation(async (_task, _repo, _pr, what) => ({
+    people: [], below: [], above: [], retargeted: [], watching: null, reviewers: [], autoMerge: false, body: "", merged: null,
+    log: null, errors: [], threads: [], checks: [],
+    files: what.kind === "files" ? { files: [{ file: file("form.ts"), diff, viewed: false }], more: false } : null,
+  }));
+  await act(async () => root.render(<ChangesPanel task={task} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={vi.fn()} />));
+  act(() => chip("1/1").click());
+  await act(async () => host.querySelector<HTMLButtonElement>(".pr-row button")!.click());
+  const dialog = () => document.querySelector<HTMLElement>(".dialog")!;
+  const files = [...dialog().querySelectorAll("details")].find((d) => d.querySelector("summary")!.textContent === "Files changed")!;
+  await act(async () => {
+    const toggled = new Promise<void>((resolve) => files.addEventListener("toggle", () => resolve(), { once: true }));
+    files.querySelector("summary")!.click();
+    await toggled;
+  });
+  act(() => files.querySelector<HTMLButtonElement>(".changes-file")!.click());
+  act(() => files.querySelector<HTMLElement>(".diff-num.is-new")!.click());
+  const field = () => dialog().querySelector<HTMLTextAreaElement>(".diff-compose textarea");
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(), "Use a stable id");
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const poll = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  const passed = { ...pr, checks: "success" as const };
+  vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], pr: passed }]);
+  await poll();
+  expect(action).toHaveBeenLastCalledWith(task.id, "api", passed, { kind: "details" });
+  expect(field()?.value).toBe("Use a stable id");
+
+  const retargeted = { ...passed, base: "develop" };
+  vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], pr: retargeted }]);
+  await poll();
+  expect(field()?.value).toBe("Use a stable id");
+  await act(async () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Load new commits")!.click());
+  expect(action).toHaveBeenLastCalledWith(task.id, "api", retargeted, { kind: "details" });
+  expect(dialog().querySelector(".changes-file")).toBeNull();
+});
 
 it("shows one repository's files and rolls its pull requests up", async () => {
   await act(async () =>
@@ -128,6 +172,22 @@ it("opens one GitLab MR, sends only selected feedback and confirms a merge again
   expect(action).toHaveBeenLastCalledWith(3, "", pr, { kind: "merge", how: "merge", auto: false });
 });
 
+it("keeps the new branch list when an earlier opening of the base picker finishes late", async () => {
+  let finish!: (names: string[]) => void;
+  vi.mocked(api.taskBranches)
+    .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+    .mockResolvedValue(["main", "release"]);
+  await act(async () => root.render(<ChangesPanel task={task} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={vi.fn()} />));
+  const toggle = () => act(async () => chip("main").click());
+  const names = () => [...host.querySelectorAll(".changes-base .menu-item")].map((item) => item.textContent);
+  await toggle();
+  await toggle();
+  await toggle();
+  expect(names()).toEqual(["main", "release"]);
+  await act(async () => finish(["main", "removed"]));
+  expect(names()).toEqual(["main", "release"]);
+});
+
 it("watches a review in the background, and sends its failed checks to the agent only when asked", async () => {
   const pr = { ...prs[0].pr!, forge: "github" as const, head: "abcd012345", base: "main" };
   vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], pr }]);
@@ -150,6 +210,48 @@ it("watches a review in the background, and sends its failed checks to the agent
   expect(action).toHaveBeenCalledWith(3, "api", pr, { kind: "watch", on: true, fixCi: true });
   // Nothing is sent from the panel itself: the background watch does it, once per commit.
   expect(action.mock.calls.some((c) => c[3].kind === "fix")).toBe(false);
+});
+
+it("keeps an unsaved line comment across a diff error and retry for the same file", async () => {
+  vi.mocked(api.fileDiff).mockResolvedValue({
+    binary: false, tooLarge: false, truncated: false,
+    hunks: [{ section: "", oldStart: 0, newStart: 1, lines: [{ kind: "added", old: null, new: 1, text: "CREATE TABLE items;" }] }],
+  });
+  const draw = (stamp: string) => act(async () => root.render(
+    <ChangesPanel task={task} stamp={stamp} width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={vi.fn()} />,
+  ));
+  await draw("first");
+  act(() => host.querySelector<HTMLElement>(".diff-num.is-new")!.click());
+  const editor = () => host.querySelector<HTMLTextAreaElement>(".diff-compose textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), "unsaved");
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  vi.mocked(api.taskChanges).mockResolvedValueOnce({ ...changes });
+  vi.mocked(api.fileDiff).mockRejectedValueOnce("could not refresh the diff");
+  await draw("reload");
+  expect(host.querySelector(".changes-diff [role=alert]")?.textContent).toContain("could not refresh the diff");
+  await draw("retry");
+  expect(editor().value).toBe("unsaved");
+  expect(host.querySelector(".changes-diff [role=alert]")).toBeNull();
+});
+
+it("ignores late diff errors and replaces loading with the selected file's error", async () => {
+  let reject!: (err: unknown) => void;
+  const onError = vi.fn();
+  vi.mocked(api.fileDiff).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await act(async () => root.render(<ChangesPanel task={task} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={onError} />));
+  const pick = (i: number) => act(async () => host.querySelectorAll<HTMLButtonElement>(".changes-file")[i].click());
+  await pick(1);
+  await act(async () => reject("obsolete diff"));
+  expect(onError).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain("obsolete diff");
+  vi.mocked(api.fileDiff).mockRejectedValueOnce("current diff failed");
+  await pick(2);
+  expect(host.querySelector(".changes-diff [role=alert]")?.textContent).toContain("current diff failed");
+  expect(host.querySelector(".changes-diff")?.textContent).not.toContain("Loading");
+  await pick(0);
+  expect(host.querySelector(".changes-diff [role=alert]")).toBeNull();
 });
 
 it("keeps an open review on the commit shown, and takes a newer push only when asked", async () => {
@@ -191,4 +293,75 @@ it("shows no review chip for a repository with nowhere to open one", async () =>
   vi.mocked(api.taskPullRequests).mockResolvedValue([{ name: "", branch: "x", pr: null, error: "gh failed", unhosted: false }]);
   await act(async () => render());
   expect(chip("PR").querySelector(".warn")).not.toBeNull();
+});
+
+const draftKey = "duolo.lineCommentDrafts";
+const renderPanel = (id: number, onError = vi.fn()) => act(async () => root.render(
+  <ChangesPanel key={id} task={{ ...task, id }} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={onError} />,
+));
+const submit = () => host.querySelector<HTMLButtonElement>(".changes-foot .primary")!;
+const bodies = () => [...host.querySelectorAll(".diff-comment-body")].map((el) => el.textContent);
+const add = (body: string) => {
+  act(() => host.querySelector<HTMLElement>(".diff-num.is-new")!.click());
+  const field = host.querySelector<HTMLTextAreaElement>(".diff-compose textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, body);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => host.querySelector<HTMLButtonElement>(".diff-compose .primary")!.click());
+};
+
+function delaySend() {
+  vi.mocked(api.fileDiff).mockResolvedValue({
+    binary: false, tooLarge: false, truncated: false,
+    hunks: [{ section: "", oldStart: 0, newStart: 1, lines: [{ kind: "added", old: null, new: 1, text: "CREATE TABLE items;" }] }],
+  });
+  let finish!: () => void;
+  const sent = vi.spyOn(api, "sendComments").mockResolvedValue(undefined)
+    .mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  return { finish, sent };
+}
+
+afterEach(() => localStorage.removeItem(draftKey));
+
+it("only removes the sent comments, even if the panel reopened and the same text was added again", async () => {
+  const { finish, sent } = delaySend();
+  await renderPanel(301);
+  add("Check this");
+  act(() => submit().click());
+  await act(async () => root.render(null));
+  await renderPanel(301);
+  add("Check this");
+  expect(bodies()).toEqual(["Check this", "Check this"]);
+  expect(sent.mock.calls[0][1]).toHaveLength(1);
+  await act(async () => finish());
+  expect(bodies()).toEqual(["Check this"]);
+  expect(JSON.parse(localStorage.getItem(draftKey)!)["301"]).toHaveLength(1);
+  await act(async () => submit().click());
+  expect(sent.mock.calls[1][1]).toHaveLength(1);
+  expect(bodies()).toEqual([]);
+});
+
+it("blocks repeat sends for that task only, and lets a failed batch be retried", async () => {
+  const { finish, sent } = delaySend();
+  await renderPanel(302);
+  add("First");
+  act(() => submit().click());
+  act(() => submit().click());
+  expect(sent).toHaveBeenCalledTimes(1);
+  const onError = vi.fn();
+  await renderPanel(303, onError);
+  add("Second");
+  sent.mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => submit().click());
+  expect(onError).toHaveBeenCalledOnce();
+  await renderPanel(302);
+  expect(submit().disabled).toBe(true);
+  await act(async () => finish());
+  expect(bodies()).toEqual([]);
+  await renderPanel(303);
+  expect(bodies()).toEqual(["Second"]);
+  await act(async () => submit().click());
+  expect(sent.mock.calls.map(([id]) => id)).toEqual([302, 303, 303]);
+  expect(bodies()).toEqual([]);
 });

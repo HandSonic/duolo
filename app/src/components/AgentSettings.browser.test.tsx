@@ -226,8 +226,10 @@ it("says which agents are installed and offers to install, update or sign in, fo
     ...missing.map((id) => builtin(id, `Missing ${id}`)),
     builtin("app", "From App"),
     builtin("old", "Old One"),
+    builtin("lost", "Lost One"),
     builtin("out", "Signed Out"),
     builtin("ready", "Ready One"),
+    builtin("half", "Chat Half"),
   ]);
   const check = (id: string, name: string, over: Partial<Check>): Check => ({
     kind: "agent",
@@ -249,7 +251,9 @@ it("says which agents are installed and offers to install, update or sign in, fo
   const env = [
     check("ready", "Ready One", { updatable: true }),
     check("out", "Signed Out", { signedIn: false }),
+    check("half", "Chat Half", { signedIn: null, command: "half-tui", part: "half" }),
     check("old", "Old One", { ok: false, version: "0.1.0", minimum: "0.2.0", canUpdate: true }),
+    check("lost", "Lost One", { ok: false, version: "", signedIn: null, broken: true }),
     check("app", "From App", { ok: false, version: "", signedIn: null, app: "From App Desktop" }),
     ...missing.map((id) => check(id, `Missing ${id}`, { ok: false, version: "", signedIn: null })),
   ];
@@ -270,7 +274,12 @@ it("says which agents are installed and offers to install, update or sign in, fo
     expect(names()[1]).toContain("Ready One");
     expect(names()[1]).toContain("1.0.0 · 1.2.0 available");
     expect(names().some((n) => n.includes("Old One") && n.includes("0.1.0, too old (needs 0.2.0 or later)"))).toBe(true);
-    expect(names().some((n) => n.includes("From App") && n.includes("You have From App Desktop"))).toBe(true);
+    // Its chat program alone is installed: it can be used, and its terminal interface installed.
+    expect(names().some((n) => n.includes("Chat Half") && n.includes("Chat only: the terminal needs half-tui"))).toBe(true);
+    await click(page.getByRole("button", { name: "Install half-tui" }).element());
+    expect(requests.pop()).toEqual({ agent: "half", step: "install" });
+    expect(names().some((n) => n.includes("From App") && n.includes("You have From App Desktop, but not its command line"))).toBe(true);
+    expect(names().some((n) => n.includes("Lost One") && n.includes("lost is installed but can't be run"))).toBe(true);
     expect(div.textContent).not.toContain("Missing m1");
     expect(div.textContent).toContain("5 more not installed");
     // Not signed in comes before its update (it has none here anyway); one too old is updated in the setup window,
@@ -283,8 +292,8 @@ it("says which agents are installed and offers to install, update or sign in, fo
 
     await click(page.getByRole("button", { name: "5 more not installed" }).element());
     expect(div.textContent).toContain("Missing m1");
-    // From App and the five not installed.
-    expect(page.getByRole("button", { name: /^Install / }).elements()).toHaveLength(6);
+    // From App, the one that can't run, the five not installed and Chat Half's terminal interface.
+    expect(page.getByRole("button", { name: /^Install / }).elements()).toHaveLength(8);
     await click(page.getByRole("button", { name: "Install Missing m5" }).element());
     expect(requests[requests.length - 1]).toEqual({ agent: "m5" });
     // Opened, one not installed shows its install command to copy.
@@ -405,6 +414,38 @@ it("takes the program the user chooses for an agent not found, says when it is a
     await click(page.getByRole("button", { name: "Stop using this file" }).element());
     expect(set).toHaveBeenLastCalledWith("half", null);
     expect(refresh).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    div.remove();
+    vi.restoreAllMocks();
+  }
+});
+
+it.each(["edit", "reopen"])("keeps the custom agent draft if users %s the form while adding an agent", async (change) => {
+  const div = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(div);
+  vi.spyOn(api, "launchSettings").mockResolvedValue(settings);
+  const plugins = vi.spyOn(api, "agentPlugins").mockResolvedValue([]);
+  let finish!: (id: string) => void;
+  vi.spyOn(api, "addAgent").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const button = (name: string) => page.getByRole("button", { name, exact: true }).element();
+  try {
+    await loadPlugins();
+    await act(async () => root.render(<AgentSettings env={null} onRefreshEnv={() => {}} onError={(err) => { throw err; }} />));
+    await click(button("Add agent"));
+    await act(async () => userEvent.fill(page.getByPlaceholder("My Agent"), "My Agent"));
+    await act(async () => userEvent.fill(page.getByPlaceholder("my-agent --tui"), "my-agent --tui"));
+    await click(button("Add"));
+    if (change === "reopen") {
+      await click(button("Cancel"));
+      await click(button("Add agent"));
+    }
+    await act(async () => userEvent.fill(page.getByPlaceholder("My Agent"), "Next agent"));
+    plugins.mockResolvedValue([mine]);
+    await act(async () => finish(mine.id));
+    expect(div.textContent).toContain("My Agent");
+    expect(div.querySelector(".settings-fold-head")?.getAttribute("aria-expanded")).toBe("false");
+    expect(div.querySelector<HTMLInputElement>('[placeholder="My Agent"]')?.value).toBe("Next agent");
   } finally {
     act(() => root.unmount());
     div.remove();

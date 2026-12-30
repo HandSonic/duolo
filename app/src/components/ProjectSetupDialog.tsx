@@ -43,10 +43,12 @@ export function ProjectSetupDialog({
   }, [onDone]);
 
   const save = async () => {
+    if (saving) return;
     setSaving(true);
     try {
       await api.setProjectSetup(project.id, command.trim() || null);
-      onDone();
+      // A dismissed dialog must not close a later one when this write finishes.
+      if (input.current) onDone();
     } catch (err) {
       onError(err);
       setSaving(false);
@@ -70,6 +72,7 @@ export function ProjectSetupDialog({
             ref={input}
             className="text-input"
             value={command}
+            readOnly={saving}
             spellCheck={false}
             placeholder={t("projectSetup.placeholder")}
             onChange={(e) => setCommand(e.target.value)}

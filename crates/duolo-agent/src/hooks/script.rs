@@ -90,6 +90,17 @@ impl Format for Script {
         })?;
         Ok(Vec::new())
     }
+
+    /// Deletes the script, only when it is Duolo's.
+    fn leave_out(&self, file: &Path) -> Result<()> {
+        let first = PRELUDE.lines().next().unwrap_or_default();
+        match std::fs::read_to_string(file) {
+            Ok(text) if text.starts_with(first) => {
+                std::fs::remove_file(file).with_context(|| format!("cannot delete {}", file.display()))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -120,12 +131,13 @@ mod tests {
         let install =
             |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, None, dir.path()).unwrap();
         assert!(!install("1.18.28"));
-        assert!(install("2.6.6"));
+        std::fs::write(dir.path().join(".config/opencode/package-lock.json"), OPENCODE_LOCK).unwrap();
+        assert!(install("1.19.6"));
         let installed = std::fs::read_to_string(&file).unwrap();
         assert!(installed.contains("export default"));
         assert!(installed.contains("async setup(ctx)"));
         assert!(!installed.contains("export const DuoloHooks"));
-        assert!(install("1.19.6"));
+        assert!(install("2.6.6"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), installed);
 
         let Some(node) = process::find("node") else { return };
@@ -153,6 +165,38 @@ mod tests {
         v1.insert(3, json!({"hook_event_name":"StopFailure", "session_id":"s", "error":"account_rate_limit"}));
         v1.insert(4, json!({"hook_event_name":"UsageBack", "session_id":"s"}));
         assert_eq!(events, [expected.as_slice(), v1.as_slice()].concat());
+    }
+
+    const OPENCODE_LOCK: &str = r#"{"packages": {"node_modules/@opencode-ai/plugin": {"version": "1.19.6"}}}"#;
+
+    /// V1 shows nothing until its download is done when any plugin is there: Duolo's is never why it waits.
+    #[test]
+    fn opencodes_plugin_waits_for_its_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join(".config/opencode");
+        let file = config.join("plugins/duolo-hooks.js");
+        let registry = crate::Registry::builtin();
+        let plugin = registry.get(&duolo_core::AgentKind("opencode".into())).unwrap();
+        let home = crate::Home::At(dir.path().into());
+        let install =
+            |version| plugin.install_hooks(Path::new("duolo"), Some(version), &home, None, dir.path()).unwrap();
+        let pending = |version| plugin.first_start_pending(Some(version), &home, dir.path());
+
+        assert!(pending("1.19.6") && !install("1.19.6") && !file.exists());
+        // V2 doesn't wait for it.
+        assert!(!pending("2.6.6") && install("2.6.6"));
+        // Placed before, and there is something to download again: every start would wait for it.
+        std::fs::create_dir_all(config.join("node_modules")).unwrap();
+        assert!(!install("1.19.6") && !file.exists());
+        std::fs::write(&file, "// the user's own\n").unwrap();
+        assert!(!install("1.19.6"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "// the user's own\n", "left alone");
+        std::fs::remove_file(&file).unwrap();
+        // The user's own packages, without the one it installs.
+        std::fs::write(config.join("package-lock.json"), r#"{"packages":{"node_modules/left-pad":{}}}"#).unwrap();
+        assert!(pending("1.19.6") && !install("1.19.6"));
+        std::fs::write(config.join("package-lock.json"), OPENCODE_LOCK).unwrap();
+        assert!(!pending("1.19.6") && install("1.19.6") && file.exists());
     }
 
     #[test]

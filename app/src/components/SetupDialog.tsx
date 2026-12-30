@@ -6,7 +6,7 @@ import { CircleCheck, Copy, ExternalLink, Sparkles, TriangleAlert } from "lucide
 
 import { errorMessage, useT } from "../i18n";
 import { api, type Check, type SetupExit, type SetupStep } from "../lib/api";
-import { agentOptions, firstSetupStep, type AgentOption } from "../lib/agents";
+import { agentIssue, agentOptions, firstSetupStep, type AgentOption } from "../lib/agents";
 import { pluginOf } from "../lib/plugins";
 import { notifySetupReady } from "../lib/setup";
 import { terminalFamily, terminalTheme } from "../lib/terminals";
@@ -33,6 +33,7 @@ const CAUSE = {
   nodeNeeded: "setup.cause.nodeNeeded",
   nodeMissing: "setup.cause.nodeMissing",
   nodeTooOld: "setup.cause.nodeTooOld",
+  toolTooOld: "setup.cause.toolTooOld",
   permission: "setup.cause.permission",
   network: "setup.cause.network",
 } as const satisfies Record<NonNullable<SetupExit["cause"]>, string>;
@@ -96,6 +97,8 @@ export function SetupDialog({
   const [aiPrompt, setAiPrompt] = useState<string | null>(null);
   /** Helpers asked already: each is offered once, so two can't take turns. */
   const asked = useRef(new Set<string>());
+  /** The account being signed in to: with none given, the one new tasks used when it started. */
+  const signsIn = useRef<string | undefined>(undefined);
   const host = useRef<HTMLDivElement>(null);
   const done = useRef<HTMLButtonElement>(null);
 
@@ -124,6 +127,7 @@ export function SetupDialog({
       void api.setupResize(term.rows, term.cols).catch(() => {});
     });
     resize.observe(host.current);
+    signsIn.current = undefined;
     let current = true;
     let finished = false;
     let startedSignedOut = account === "new";
@@ -162,6 +166,7 @@ export function SetupDialog({
           run.helper,
         );
         runId = started.run;
+        signsIn.current = started.signsIn;
         if (started.account) target.current = added.current = started.account;
         const ended = early.find((exit) => exit.run === started.run);
         if (ended) finish(ended);
@@ -176,8 +181,9 @@ export function SetupDialog({
     const watch = () => {
       if (!current) return;
       poll = window.setInterval(() => {
-        if (finished || target.current === "new") return;
-        void api.setupSignedIn(agent.id, target.current).then((ok) => {
+        // Not before it is known which account that is: with none given, another may be chosen while this one signs in.
+        if (finished || signsIn.current === undefined) return;
+        void api.setupSignedIn(agent.id, signsIn.current).then((ok) => {
           if (ok !== true || !current || finished) return;
           void api.setupStop().catch(() => {});
           finish({ success: true });
@@ -202,6 +208,12 @@ export function SetupDialog({
       term.dispose();
     };
   }, [run]);
+
+  /** Switching accounts may use this one again. The agent's own check doesn't tell: it says signed in once expired too. */
+  const signedIn = async () => {
+    if (signsIn.current === undefined) return;
+    await api.accountSignedIn(agent.id, signsIn.current).catch((err) => console.error(err));
+  };
 
   /** A step ended: checks the environment again and picks the next step. */
   const next = async (finished: SetupStep, exit: Omit<SetupExit, "run">, startedSignedOut = false) => {
@@ -229,28 +241,40 @@ export function SetupDialog({
     setEnv(env);
     const fresh = env && agentOptions(env).find((a) => a.id === agent.id);
     if (finished === "login" && (account !== undefined || loginCommand)) {
-      const ok = await api.setupSignedIn(agent.id, target.current).catch(() => null);
+      const ok = await api.setupSignedIn(agent.id, signsIn.current ?? target.current).catch(() => null);
       if (ok === false || (!success && !(startedSignedOut && ok === true))) {
         return setPhase({ kind: "failed", why: t("setup.failed") });
       }
       added.current = null;
+      await signedIn();
       setPhase({ kind: "done" });
       notifySetupReady(agent.id);
       return;
     }
     // Another agent may have installed it, whatever it ended with; one still too old (a failed update) isn't.
     const installing = finished === "install" || finished === "update" || finished === "fix";
-    if (!success && !(finished === "fix" && fresh?.installed && !fresh.tooOld)) {
+    // Nor is one that still only chats: what was to be installed is its terminal interface.
+    if (!success && !(finished === "fix" && fresh?.installed && !fresh.tooOld && !fresh.part)) {
       const why = exit.cause ? t(CAUSE[exit.cause], { agent: agent.name, need: exit.detail ?? "" }) : t("setup.failed");
       return setPhase({ kind: "failed", why, helpers: installing ? (exit.helpers ?? []) : undefined });
     }
-    if (!fresh?.installed || (installing && fresh.tooOld)) {
-      const why = fresh?.tooOld ? t("newTask.tooOld", fresh.tooOld) : t("setup.notFound", { agent: agent.name });
+    if (!fresh?.installed || (installing && (fresh.tooOld || fresh.part))) {
+      // There, but too old or unable to run: restarting Duolo wouldn't help.
+      const unusable = fresh && (fresh.tooOld || fresh.broken);
+      const missing = fresh?.installed && fresh.part ? fresh.part.command : agent.name;
+      const why = unusable ? agentIssue(t, fresh) : t("setup.notFound", { agent: missing });
       return setPhase({ kind: "failed", why, helpers: installing ? (exit.helpers ?? []) : undefined });
     }
     const needsSignIn = initialStep === "install" && installing && fresh.canSignIn && fresh.signedIn !== true;
     if (needsSignIn) return setRun((r) => ({ step: "login", n: r.n + 1 }));
-    if (finished === "login" && fresh.signedIn === false) return setPhase({ kind: "failed", why: t("setup.failed") });
+    if (finished === "login") {
+      // `fresh` is about the account chosen by now.
+      const ok = signsIn.current === undefined
+        ? fresh.signedIn
+        : await api.setupSignedIn(agent.id, signsIn.current).catch(() => null);
+      if (ok === false) return setPhase({ kind: "failed", why: t("setup.failed") });
+      await signedIn();
+    }
     setPhase({ kind: "done" });
     notifySetupReady(agent.id, env?.find((c) => c.kind === "agent" && c.agent === agent.id));
   };
@@ -350,7 +374,7 @@ export function SetupDialog({
             {phase.why}
           </p>
         )}
-        {phase.kind === "failed" && phase.helpers && !agent.installed && !agent.tooOld && (
+        {phase.kind === "failed" && phase.helpers && (!agent.installed || agent.part) && !agent.tooOld && (
           // Installed after all, where Duolo doesn't look: goes on as after an install that worked.
           <div className="setup-help">
             <span className="settings-hint">{t("agentLocate.hint")}</span>

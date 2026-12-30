@@ -232,14 +232,8 @@ impl Engine {
     /// One account's usage target, by its id (`Account::id`), or by the one phones know it by when `token` is set
     /// (`account_token`).
     pub fn usage_target_of(&self, kind: &AgentKind, id: &str, token: bool) -> Option<UsageTarget> {
-        let matches = |account: &Account| {
-            if token {
-                crate::accounts::account_token(&account.id()) == id
-            } else {
-                account.id() == id
-            }
-        };
-        let account = self.accounts_of(kind).ok()?.into_iter().find(matches)?;
+        let id = if token { self.account_by_token(kind, id)? } else { id.to_string() };
+        let account = self.account_at(kind, &id)?;
         self.account_usage_target(kind, account)
     }
 }

@@ -69,3 +69,15 @@ it("closes on Escape and on a click outside the picture", async () => {
   await act(async () => corner.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
   expect(document.querySelector(".image-viewer")).toBeNull();
 });
+
+it("keeps keyboard focus away from the chat beneath a picture and restores it on Escape", async () => {
+  const input = document.body.appendChild(document.createElement("textarea"));
+  input.focus();
+  const { viewer } = await open(picture(400, 300));
+  expect(document.activeElement).toBe(viewer);
+  const behind = document.body.appendChild(document.createElement("button"));
+  behind.focus();
+  expect(document.activeElement).toBe(viewer);
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(document.activeElement).toBe(input);
+});

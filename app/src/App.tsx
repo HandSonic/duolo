@@ -38,6 +38,7 @@ import { Empty } from "./components/Empty";
 import { Onboarding } from "./components/Onboarding";
 import { TaskView } from "./components/TaskView";
 import { Confirm, type ConfirmSpec } from "./components/Confirm";
+import { MoveTasks } from "./components/MoveTasks";
 import { AccessDialog, remindForTask } from "./components/SystemAccess";
 import { enqueueAccess, hasSeenAccess, receivedFirstPrompt, type AccessPrompt } from "./lib/systemAccess";
 import { DesktopPrompts } from "./components/DesktopPrompts";
@@ -303,8 +304,10 @@ export function App() {
     const [v, g] = [viewRef.current, gridRef.current];
     if (v.kind === "task" && v.task !== task) lastTask.current = v.task;
     // 并排时打开不在格子里的任务：换掉正在操作的那一格，其他格不动。
-    if (g.length >= 2 && !g.includes(task) && v.kind === "task") setGrid(g.map((id) => (id === v.task ? task : id)));
-    if (g.includes(task)) setZoom((z) => (z != null && z !== task ? task : z));
+    if (g.length >= 2 && v.kind === "task") {
+      if (!g.includes(task)) setGrid(g.map((id) => (id === v.task ? task : id)));
+      setZoom((z) => (z === null ? null : task));
+    }
     setView({ kind: "task", task });
   }, []);
 
@@ -1345,6 +1348,7 @@ export function App() {
                 <ErrorBoundary key={task.id} scope="pane">
                   <TaskView
                     project={project.id}
+                    root={project.root}
                     task={task}
                     bot={
                       snap && task.id === snap.bot
@@ -1546,6 +1550,7 @@ export function App() {
         />
       )}
       <HostQuestions onError={fail} />
+      <MoveTasks snap={snap} onError={fail} />
       {confirm && <Confirm spec={confirm} onDone={() => setConfirm(null)} onError={fail} />}
       {access && snap && !notices.length && !confirm && !quitAsk && (
         <AccessDialog key={typeof access === "string" ? access : access.folderError} prompt={access}

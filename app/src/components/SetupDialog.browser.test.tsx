@@ -162,6 +162,51 @@ describe("SetupDialog", () => {
       stop();
     }
   });
+  // It could chat before the install already: that it still can doesn't mean its terminal interface is there now.
+  it("isn't done while the terminal interface it was to install is missing", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const start = vi.spyOn(api, "setupStart").mockResolvedValue({ run: 9, account: null });
+    vi.spyOn(api, "setupStop").mockResolvedValue();
+    vi.spyOn(api, "setupResize").mockResolvedValue();
+    vi.spyOn(api, "setupAiPrompt").mockResolvedValue("");
+    const half: Check = { ...agent("half", "Half", true), command: "half-tui", part: "half" };
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() =>
+      root!.render(<SetupDialog agent={agentOptions([half])[0]} step="install" checkEnv={async () => [half]} onClose={() => {}} />),
+    );
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await act(() => emit("setup-exit", { run: 9, success: true, helpers: [] }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("can't find half-tui's command yet"));
+    expect(document.querySelector(".setup-help"), "it can be shown where it is").not.toBeNull();
+    act(() => root!.unmount());
+    root = null;
+    await settle();
+  });
+
+  it("isn't fixed while the terminal interface is still missing", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const start = vi.spyOn(api, "setupStart").mockResolvedValueOnce({ run: 5, account: null });
+    vi.spyOn(api, "setupStop").mockResolvedValue();
+    vi.spyOn(api, "setupResize").mockResolvedValue();
+    vi.spyOn(api, "setupAiPrompt").mockResolvedValue("help");
+    const half: Check = { ...agent("half", "Half", true), command: "half-tui", part: "half" };
+    const env = [agent("writer-agent", "Writer", true), half];
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(<SetupDialog agent={agentOptions(env)[1]} step="install" checkEnv={async () => env} onClose={() => {}} />));
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await act(() => emit("setup-exit", { run: 5, success: false, cause: "network", helpers: ["writer-agent"] }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't reach the download server."));
+    start.mockResolvedValueOnce({ run: 6, account: null });
+    const help = [...document.querySelectorAll<HTMLButtonElement>(".setup-help button")].find((b) => b.textContent === "Let Writer install it");
+    act(() => help!.click());
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    await act(() => emit("setup-exit", { run: 6, success: false, cause: "network", helpers: ["writer-agent"] }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't reach the download server."));
+    act(() => root!.unmount());
+    root = null;
+    await settle();
+  });
+
   it("goes on once the user shows where it is, after an install Duolo doesn't find", async () => {
     mockIPC(() => undefined, { shouldMockEvents: true });
     const start = vi.spyOn(api, "setupStart").mockResolvedValue({ run: 8, account: null });
@@ -198,6 +243,23 @@ describe("SetupDialog", () => {
     root = null;
     await settle();
   });
+  it("says which other command is too old for the agent", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const start = vi.spyOn(api, "setupStart").mockResolvedValueOnce({ run: 5, account: null });
+    vi.spyOn(api, "setupStop").mockResolvedValue();
+    vi.spyOn(api, "setupResize").mockResolvedValue();
+    vi.spyOn(api, "setupAiPrompt").mockResolvedValue("");
+    const env = [agent("reviewer-a", "Reviewer A", false)];
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(<SetupDialog agent={agentOptions(env)[0]} step="install" checkEnv={async () => env} onClose={() => {}} />));
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await act(() => emit("setup-exit", { run: 5, success: false, cause: "toolTooOld", detail: "pnpm 10.0.0", helpers: [] }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Reviewer A needs pnpm 10.0.0 or later"));
+    act(() => root!.unmount());
+    root = null;
+    await settle();
+  });
+
   // An npm agent the user's Node is too old for: the dialog says which Node it needs, and another agent on this
   // computer installs it in the same window, or the user copies what happened for their own AI.
   it("hands a failed install to another agent, or to the user's AI", async () => {
@@ -295,6 +357,25 @@ describe("SetupDialog", () => {
     }
   });
 
+  // The installer ended well, but the copy found first still has no Node to run with: restarting Duolo wouldn't help.
+  it("says the command can't be run when it is there but broken", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const start = vi.spyOn(api, "setupStart").mockResolvedValue({ run: 8, account: null });
+    vi.spyOn(api, "setupStop").mockResolvedValue();
+    vi.spyOn(api, "setupResize").mockResolvedValue();
+    vi.spyOn(api, "setupAiPrompt").mockResolvedValue("help");
+    const env = [{ ...agent("reviewer-a", "Reviewer A", false), broken: true }];
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(<SetupDialog agent={agentOptions(env)[0]} step="install" checkEnv={async () => env} onClose={() => {}} />));
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    await act(() => emit("setup-exit", { run: 8, success: true }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("reviewer-a is installed but can't be run"));
+    expect(document.body.textContent).not.toContain("Restart Duolo");
+    act(() => root!.unmount());
+    root = null;
+    await settle();
+  });
+
   // The old version still runs: an update that failed, and a helper that failed too, didn't make it ready.
   it("doesn't call a failed update done while the old version is there", async () => {
     mockIPC(() => undefined, { shouldMockEvents: true });
@@ -357,10 +438,11 @@ it("adds an account to an agent that signs in from its own interface, and sees b
   ]);
   await loadPlugins();
   const checks = [agent("inside", "Inside", true)];
-  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: "/accounts/2" });
+  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: "/accounts/2", signsIn: "/accounts/2" });
   vi.spyOn(api, "setupStop").mockResolvedValue(undefined);
   const removed = vi.spyOn(api, "removeAccount").mockResolvedValue(undefined);
   const signedIn = vi.spyOn(api, "setupSignedIn").mockResolvedValue(true);
+  const told = vi.spyOn(api, "accountSignedIn").mockResolvedValue(undefined);
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () =>
     root!.render(<SetupDialog agent={agentOptions(checks)[0]} account="new" checkEnv={async () => checks} onClose={() => {}} />),
@@ -369,6 +451,7 @@ it("adds an account to an agent that signs in from its own interface, and sees b
   expect(document.body.textContent).toContain("Type /login in it");
   await vi.waitFor(() => expect(document.querySelector(".setup-result")).not.toBeNull(), { timeout: 5000 });
   expect(signedIn).toHaveBeenCalledWith("inside", "/accounts/2");
+  expect(told.mock.calls, "switching may use it again").toEqual([["inside", "/accounts/2"]]);
   expect(document.querySelector(".setup-result")?.textContent).toContain("Click it in the list");
   expect(removed).not.toHaveBeenCalled();
   await act(async () => root!.unmount());
@@ -511,4 +594,52 @@ it("says so when an agent that signs in from its own interface can't start", asy
   await act(async () => root!.unmount());
   root = null;
   await settle();
+});
+
+// Switching by itself may choose another account while the browser is open.
+it("says which account was signed in when none was given", async () => {
+  mockIPC(() => undefined, { shouldMockEvents: true });
+  const signedOut = { ...agent("toy", "Toy", true), canSignIn: true, signedIn: false };
+  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: null, signsIn: "/accounts/1" });
+  vi.spyOn(api, "setupStop").mockResolvedValue(undefined);
+  const asked = vi.spyOn(api, "setupSignedIn").mockResolvedValue(false);
+  const told = vi.spyOn(api, "accountSignedIn").mockResolvedValue(undefined);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () =>
+    root!.render(<SetupDialog agent={agentOptions([signedOut])[0]} checkEnv={async () => [{ ...signedOut, signedIn: true }]} onClose={() => {}} />),
+  );
+  await settle();
+  asked.mockResolvedValue(true);
+  await act(async () => { await emit("setup-exit", { run: 1, success: true }); });
+  await vi.waitFor(() => expect(told.mock.calls).toEqual([["toy", "/accounts/1"]]));
+  await act(async () => root!.unmount());
+  root = null;
+});
+
+it("follows the account it signs in to when another is chosen meanwhile", async () => {
+  mockIPC(() => undefined, { shouldMockEvents: true });
+  const signedOut = { ...agent("toy", "Toy", true), canSignIn: true, signedIn: false };
+  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: null, signsIn: "/accounts/1" });
+  const stop = vi.spyOn(api, "setupStop").mockResolvedValue(undefined);
+  // The one new tasks use by now is signed in; this one isn't yet.
+  let another = false;
+  const asked = vi.spyOn(api, "setupSignedIn").mockImplementation(async (_, id) => (id === "/accounts/1" ? false : another));
+  const told = vi.spyOn(api, "accountSignedIn").mockResolvedValue(undefined);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () =>
+    root!.render(<SetupDialog agent={agentOptions([signedOut])[0]} checkEnv={async () => [{ ...signedOut, signedIn: true }]} onClose={() => {}} />),
+  );
+  await settle();
+  another = true;
+  asked.mockClear();
+  await vi.waitFor(() => expect(asked).toHaveBeenCalled(), 10_000);
+  await settle();
+  expect(stop).not.toHaveBeenCalled();
+  // Ended without signing in: the other account being signed in doesn't make it look done.
+  await act(async () => { await emit("setup-exit", { run: 1, success: true }); });
+  await settle();
+  expect(asked.mock.calls.every(([, id]) => id === "/accounts/1")).toBe(true);
+  expect(told).not.toHaveBeenCalled();
+  await act(async () => root!.unmount());
+  root = null;
 });

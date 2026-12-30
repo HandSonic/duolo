@@ -102,3 +102,20 @@ describe("useImageDraft", () => {
     expect(chat.draft.current.images).toHaveLength(1);
   });
 });
+
+it("doesn't report a failed save for an image removed or left behind", async () => {
+  const failures: (() => void)[] = [];
+  vi.spyOn(api, "saveImageFile").mockImplementation((path) =>
+    new Promise((_, reject) => { failures.push(() => reject(new Error(path))); }));
+  const { draft, unmount } = mount();
+  act(() => draft.current.addPaths(["/a.png", "/b.png", "/c.png"]));
+  act(() => draft.current.remove(draft.current.images[0].key));
+  await act(async () => failures[0]());
+  expect(errors).toEqual([]);
+  await act(async () => failures[1]());
+  expect(errors).toEqual([new Error("/b.png")]);
+  expect(draft.current.images).toHaveLength(1);
+  unmount();
+  await act(async () => failures[2]());
+  expect(errors).toHaveLength(1);
+});

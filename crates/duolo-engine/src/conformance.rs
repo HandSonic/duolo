@@ -205,7 +205,8 @@ fn background_prompts_are_kept_apart_from_options() {
             // A prompt joined to its flag (`--prompt=…`) is one argument: nothing can swallow it.
             let apart = command.separator.is_some() || command.prompt_flag.is_some();
             assert!(apart, "{}: {:?}", p.id(), command.argv);
-            assert_eq!(command.argv[0], p.command());
+            // Or the product's program for chat mode, which may run headless too (`dsh`).
+            assert!([p.command(), p.chat_command()].contains(&command.argv[0].as_str()), "{:?}", command.argv);
         }
     }
 }
@@ -321,6 +322,8 @@ fn only_plugins_know_product_names() {
         }
     }
     assert!(sources.len() > 60);
+    // Read once: that parses every agent's declaration.
+    let quoted: Vec<String> = builtin().iter().map(|plugin| format!("\"{}\"", plugin.id())).collect();
     for path in sources {
         let name = path.display().to_string().replace('\\', "/");
         if allowed.iter().any(|a| name.contains(a)) {
@@ -335,9 +338,8 @@ fn only_plugins_know_product_names() {
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect();
         let code = code.join("\n");
-        for plugin in builtin().iter() {
-            let quoted = format!("\"{}\"", plugin.id());
-            assert!(!code.contains(&quoted), "{name} 里写了 {quoted}");
+        for quoted in &quoted {
+            assert!(!code.contains(quoted), "{name} has {quoted}");
         }
     }
 }
