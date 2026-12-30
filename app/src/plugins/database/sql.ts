@@ -270,6 +270,11 @@ function statements(kind: string, sql: string): [number, number][] {
   return found.filter(([a, b]) => sql.slice(a, b).trim());
 }
 
+/** Drop comments for display without removing comment markers inside SQL strings and quoted names. */
+export function withoutComments(sql: string) {
+  return sql.replace(TOKENS, (token) => token.startsWith("--") || token.startsWith("/*") ? " " : token);
+}
+
 /** What "Run" runs: the selected text, or the statement the cursor is in or right after. */
 export function statementAt(kind: string, sql: string, start: number, end: number) {
   if (start !== end) return sql.slice(start, end).trim();

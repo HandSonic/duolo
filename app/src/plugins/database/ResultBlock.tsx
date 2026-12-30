@@ -1,14 +1,16 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { BarChart3, ChevronRight, Table2 } from "lucide-react";
 import { useT } from "../../i18n";
-import { alignsNumbers, type Report } from "./analysis";
+import { alignsNumbers, clip, type Report } from "./analysis";
 import { shapeOf } from "./shape";
 import { Figure } from "./Figure";
+import { withoutComments } from "./sql";
 
 /** What a statement is about when nobody said: its beginning, without the comments. */
 export function titleOf(sql: string, title?: string) {
-  const plain = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ").replace(/\s+/g, " ").trim();
-  return title || (plain.length > 72 ? plain.slice(0, 71) + "…" : plain);
+  if (title) return title;
+  const plain = withoutComments(sql).replace(/\s+/g, " ").trim();
+  return plain.length > 72 ? clip(plain, 71) + "…" : plain;
 }
 
 /** One result, drawn the same in the chat and on the analysis page: a chart where its shape makes one, the rows
