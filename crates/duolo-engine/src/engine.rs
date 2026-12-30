@@ -4298,6 +4298,7 @@ pub(crate) mod tests {
 
     /// config.toml for a test that asks every agent something (its version, its sessions): `agents` as they are given
     /// there, and none of those installed on this computer. Running these takes seconds, and longer the more there are.
+    #[cfg(unix)]
     pub(crate) fn only_these_agents(agents: &str) -> String {
         let given: toml::Table = agents.parse().unwrap();
         let given = |id: &str| given["agents"].get(id).is_some();
