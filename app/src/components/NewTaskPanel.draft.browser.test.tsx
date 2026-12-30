@@ -189,6 +189,14 @@ async function draftPanel() {
 }
 
 describe("new task panel draft", () => {
+  it("quotes file mentions containing spaces when attaching several files", async () => {
+    const host = await open();
+    type(host, "Read");
+    mockIPC((cmd) => cmd === "plugin:dialog|open" ? ["/work/my docs/report.txt", "/work/next.ts"] : undefined);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Attach files"]')!.click());
+    expect(input(host).value).toBe('Read @"/work/my docs/report.txt" @/work/next.ts ');
+  });
+
   it("uses the new Auto account even when sign-in checks are slow", async () => {
     const { host, create, draw, changeAuto, click } = await draftPanel();
     await click(".model-picker .chip");

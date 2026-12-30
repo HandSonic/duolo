@@ -24,6 +24,7 @@ import {
   Zap,
 } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { mention } from "../lib/filePaths";
 import { isImagePath, pastedImages, useImageDraft } from "../lib/images";
 import { DraftImages } from "./Images";
 
@@ -521,8 +522,8 @@ export function NewTaskPanel(props: Props) {
     if (images.length > 0) pics.addPaths(images);
     const others = list.filter((f) => !images.includes(f));
     if (others.length > 0) {
-      const refs = others.map((f) => `@${f}`).join(" ");
-      setPrompt((p) => (p && !/\s$/.test(p) ? `${p} ${refs} ` : `${p}${refs} `));
+      const refs = others.map(mention).join("");
+      setPrompt((p) => (p && !/\s$/.test(p) ? `${p} ${refs}` : `${p}${refs}`));
     }
     input.current?.focus();
   };
