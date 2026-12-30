@@ -103,6 +103,21 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
   const starts = page?.starts ?? [0];
   const first = starts[starts.length - 1];
   const shown = useMemo(() => (columns && page ? page.result.columns.map((c, index) => ({ index, column: columns.find((x) => x.name === c) ?? { name: c, type: "", nullable: false, key: false } })).filter(({ column }) => !hidden.includes(column.name)) : []), [columns, page, hidden]);
+  const toggleColumn = (name: string) => {
+    const next = hidden.includes(name) ? hidden.filter((h) => h !== name) : [...hidden, name];
+    // Grid positions count only visible columns. Keep pointing at the same field, or close it.
+    const names = page?.result.columns.filter((c) => !next.includes(c)) ?? [];
+    const move = (cell: Cell) => {
+      const column = names.indexOf(shown[cell.column]?.column.name);
+      return column < 0 ? null : { row: cell.row, column };
+    };
+    if (cursor) setCursor(move(cursor));
+    if (value) {
+      const cell = move(value.cell);
+      setValue(cell && { result: value.result, cell });
+    }
+    update({ hidden: next });
+  };
   /** Rows as read, with the changes over them; those added come last. */
   const rows = useMemo(() => {
     if (!page) return [];
@@ -175,7 +190,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
     if (!editable) return;
     change({ ...edits, added: [...edits.added, { id: crypto.randomUUID(), values: {} }] });
     setSelected([rows.length]);
-    setCursor({ row: rows.length, column: 0 });
+    setCursor(shown.length ? { row: rows.length, column: 0 } : null);
     requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(".db-grid")?.focus());
   };
   const statements = useMemo(() => {
@@ -309,7 +324,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
                       {columns?.map((c) => (
                         <label key={c.name} className="menu-item">
                           <input type="checkbox" className="db-check" checked={!hidden.includes(c.name)}
-                            onChange={() => update({ hidden: hidden.includes(c.name) ? hidden.filter((h) => h !== c.name) : [...hidden, c.name] })} />
+                            onChange={() => toggleColumn(c.name)} />
                           <span className="ellipsis mono">{c.name}</span>
                           <span className="meta">{c.type}</span>
                         </label>
@@ -395,7 +410,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
       )}
       {cell && page && shown[cell.column] && !doc.structure && (
         <CellValue
-          key={`${cell.row}/${cell.column}`}
+          key={`${cell.row}/${shown[cell.column].index}`}
           name={shown[cell.column].column.name}
           beginning={page.result.rows[cell.row]?.[shown[cell.column].index] ?? ""}
           cut={!!rows[cell.row]?.cut?.has(cell.column)}

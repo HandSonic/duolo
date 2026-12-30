@@ -485,6 +485,61 @@ it("forgets a selection on a discarded row before extending it again", async () 
   }
 });
 
+it("keeps the expanded value with its column and closes it when that column is hidden", async () => {
+  const w = await open({
+    library: [entry("a", "A", { target: postgres })],
+    run: (op) => {
+      if (op.action === "schema" && op.table) return answer([], [["id", "integer", "0", "1"], ["body", "text", "1", "0"], ["status", "text", "1", "0"]]);
+      if (op.cell !== undefined) return answer(["body"], [["the whole text"]]);
+      if (op.sql?.startsWith("SELECT *")) return answer(["id", "body", "status"], [["1", "the", "done"]], { cut: [[0, 1]] });
+      return null;
+    },
+  });
+  try {
+    await w.click(w.all(".db-item.is-table button")[0]);
+    const bodyCell = w.box.querySelector('tr[data-row="0"] td:nth-child(3)')!;
+    await act(async () => void bodyCell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    const release = w.hold("run");
+    await w.press("Show the whole value");
+    await w.press("Columns");
+    const [id, body] = w.all<HTMLInputElement>(".db-check");
+    await w.click(id);
+    await release();
+    expect(w.box.querySelector(".db-value strong")!.textContent).toBe("body");
+    expect(w.box.querySelector("td.is-cursor")!.textContent).toBe("the");
+    expect(w.box.querySelector(".db-value pre")!.textContent).toBe("the whole text");
+    expect(w.ran().filter((op) => op.cell !== undefined).map((op) => op.cell)).toEqual([1]);
+    await w.click(body);
+    expect(w.box.querySelector("td.is-cursor")).toBeNull();
+    expect(w.box.querySelector(".db-value")).toBeNull();
+    await w.click(body);
+    expect(w.box.querySelector(".db-value")).toBeNull();
+  } finally {
+    await w.close();
+  }
+});
+
+it("does not open or edit a nonexistent cell when all columns are hidden", async () => {
+  const { w } = await table(() => 1);
+  try {
+    await w.press("Columns");
+    for (const check of w.all<HTMLInputElement>(".db-check")) await w.click(check);
+    const number = w.box.querySelector('tr[data-row="0"] .db-rownum')!;
+    const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    await act(async () => {
+      number.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      number.dispatchEvent(menu);
+    });
+    await w.press("Add row");
+    await act(async () => void w.box.querySelector(".db-grid")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(menu.defaultPrevented).toBe(false);
+    expect(w.box.querySelector(".db-cell-box")).toBeNull();
+    expect(w.box.querySelector(".db-value")).toBeNull();
+  } finally {
+    await w.close();
+  }
+});
+
 it("keeps changes to a table in the grid until they are saved, by key", async () => {
   const { w, cell, edit } = await table(() => 1);
   try {
