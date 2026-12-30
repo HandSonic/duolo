@@ -46,3 +46,34 @@ it("comments on, closes and reopens the task's issue, and stays inside its popov
   act(() => root.unmount());
   host.remove();
 });
+
+it("keeps the next comment typed while the previous one is being posted", async () => {
+  let finish!: () => void;
+  const run = vi.fn().mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <IssueActions ctx={{ run } as unknown as PanelContext} repo="/shop" issue={issue} onOpen={vi.fn()} />,
+    ));
+    act(() => host.querySelector<HTMLButtonElement>("[aria-label]")!.click());
+    const box = host.querySelector("textarea")!;
+    const send = host.querySelector<HTMLButtonElement>(".primary")!;
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    type("First");
+    act(() => send.click());
+    expect(run).toHaveBeenCalledWith("comment", ["/shop", issue.url, "First"]);
+    type("Follow-up");
+    await act(async () => finish());
+    expect(box.value).toBe("Follow-up");
+    await act(async () => send.click());
+    expect(run).toHaveBeenLastCalledWith("comment", ["/shop", issue.url, "Follow-up"]);
+    expect(box.value).toBe("");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

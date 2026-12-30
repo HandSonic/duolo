@@ -54,3 +54,20 @@ it("keeps a host's latest checks when an older one comes back later", async () =
   await Promise.resolve();
   expect(checksOn("wsl:Debian", null)?.map((c) => c.agent)).toEqual(["new"]);
 });
+
+it.each(["success", "failure"])("ignores an older agent listing's late %s after a host reload", async (outcome) => {
+  const host = `wsl:Reload-${outcome}`;
+  let finish!: () => void;
+  vi.mocked(api.agentPlugins).mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finish = () => outcome === "success" ? resolve([]) : reject(new Error("disconnected"));
+  }));
+  const first = loadHostAgents(host);
+  await loadHostAgents(host);
+  await vi.waitFor(() => expect(checksOn(host, null)?.map((c) => c.agent)).toEqual(["far"]));
+  const before = vi.mocked(api.agentChecks).mock.calls.length;
+  finish();
+  await first;
+  expect(pluginsOn(host).map((p) => p.id)).toEqual(["far"]);
+  expect(checksOn(host, null)?.map((c) => c.agent)).toEqual(["far"]);
+  expect(api.agentChecks).toHaveBeenCalledTimes(before);
+});

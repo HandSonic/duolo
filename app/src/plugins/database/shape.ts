@@ -14,9 +14,16 @@ export function shapeOf(result: DatabaseResult, measure?: string): Shape | null 
   const { columns, rows } = result;
   if (rows.length < 2 || columns.length < 2) return null;
   const metrics = measures(result);
-  const asked = metrics.find((m) => columns[m.i].toLowerCase() === measure?.toLowerCase());
-  // Not asked for one: a name and its numbers. With other text between them the rows are records, to be read.
-  const chosen = asked ?? (metrics.length === columns.length - 1 ? metrics[0] : undefined);
+  // Without a request, chart a name followed only by numbers.
+  let chosen = metrics.length === columns.length - 1 ? metrics[0] : undefined;
+  if (measure) {
+    // Resolve the name before checking its values. A different numeric column could tell a different story.
+    const exact = columns.includes(measure);
+    const matches = columns.map((name) => exact ? name === measure : name.toLowerCase() === measure.toLowerCase());
+    const index = matches.indexOf(true);
+    if (index < 0 || index !== matches.lastIndexOf(true)) return null;
+    chosen = metrics.find((m) => m.i === index);
+  }
   if (!chosen) return null;
   // Several rows of one name are told apart by another column, which no chart here shows.
   if (new Set(rows.map((r) => r[0])).size < rows.length) return null;

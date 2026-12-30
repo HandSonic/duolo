@@ -159,6 +159,24 @@ it("leaves an automation's page for the list when another project is picked from
   expect(text(".automation-row .automation-name")).toEqual(["Flaky tests"]);
 });
 
+it("keeps a new draft open when a previous editor's save finishes", async () => {
+  await render();
+  let finish!: () => void;
+  mockIPC((cmd) => cmd === "save_automation" ? new Promise<number>((resolve) => { finish = () => resolve(5); }) : null);
+  const start = () => click(document.querySelector(".automations-head .btn"));
+  await start();
+  await click(document.querySelector(".handoff-agents .chip"));
+  await click(document.querySelector(".dialog-actions .primary"));
+  await click(document.querySelector(".dialog-actions .btn:not(.primary)"));
+  await start();
+  await click(document.querySelectorAll(".handoff-agents .chip")[1]);
+  const prompt = () => document.querySelector<HTMLTextAreaElement>(".automation-prompt")?.value;
+  const draft = prompt();
+  expect(draft).toBeTruthy();
+  await act(async () => finish());
+  expect(prompt()).toBe(draft);
+});
+
 it("keeps the name and the switch in view in a narrow window", async () => {
   await render();
   const table = document.querySelector<HTMLElement>(".automation-table")!;

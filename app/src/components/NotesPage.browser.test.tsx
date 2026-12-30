@@ -50,6 +50,16 @@ const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[
 const byText = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!;
 const titles = () => [...host.querySelectorAll(".notes-row-title")].map((row) => row.textContent);
 
+function holdSave() {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => (finish = resolve));
+  vi.mocked(api.saveDocument).mockImplementationOnce(async (path, place, content) => {
+    await pending;
+    return (disk[full(path, place)] = content);
+  });
+  return finish;
+}
+
 beforeEach(async () => {
   mockWindows("main");
   mockIPC(() => []);
@@ -132,6 +142,32 @@ it("saves what was just typed when the page is left", async () => {
   expect(disk[`${DIR}/ideas.md`]).toBe("# Ideas\nfirst\nsecond");
 });
 
+it("keeps the note opened while a different note is being renamed", async () => {
+  disk[`${DIR}/other.md`] = "# Other\n";
+  let finish!: () => void;
+  vi.spyOn(api, "renameDocument").mockImplementation(async (path, to, place) => {
+    await new Promise<void>((resolve) => { finish = resolve; });
+    disk[full(to, place)] = disk[full(path, place)];
+    delete disk[full(path, place)];
+  });
+  await act(async () => root.render(<Page />));
+  const open = (index: number) => act(async () => host.querySelectorAll<HTMLButtonElement>(".notes-row-open")[index].click());
+  await open(0);
+  await shows("# Ideas\nfirst\n");
+  await act(async () => button("More").click());
+  await act(async () => byText("Rename").click());
+  const name = host.querySelector<HTMLInputElement>(".files-name-input")!;
+  name.value = "plan";
+  await act(async () => name.blur());
+  await open(1);
+  await shows("# Other\n");
+  await act(async () => finish());
+  expect(disk[`${DIR}/plan.md`]).toBe("# Ideas\nfirst\n");
+  expect(editor().state.doc.toString()).toBe("# Other\n");
+  expect(JSON.parse(localStorage.getItem("duolo.notes.last")!).path).toBe("other.md");
+  expect(errors).toEqual([]);
+});
+
 it("deletes a note for good, with what was typed last", async () => {
   await act(async () => root.render(<Page />));
   await act(async () => host.querySelector<HTMLButtonElement>(".notes-row-open")!.click());
@@ -144,6 +180,28 @@ it("deletes a note for good, with what was typed last", async () => {
   expect(disk[`${DIR}/ideas.md`]).toBeUndefined();
   expect(titles()).toEqual([]);
   expect(errors).toEqual([]);
+});
+
+it("keeps an older file in the list when first edited after it fell out of the latest twenty", async () => {
+  const paths = Array.from({ length: 20 }, (_, i) => `/etc/item-${i}.conf`);
+  const last = paths[19];
+  disk[last] = "old file";
+  localStorage.setItem("duolo.notes.files", JSON.stringify(paths));
+  requestNotes({ do: "open", path: "/etc/app.conf" });
+  await act(async () => root.render(<Page />));
+  await shows("port=1\n");
+  const older = () => host.querySelector<HTMLButtonElement>(`.notes-file-open[title="${last}"]`);
+  await act(async () => older()!.click());
+  await shows("old file");
+  await type(" draft");
+  await act(async () => host.querySelector<HTMLButtonElement>(".notes-row-open")!.click());
+  await shows("# Ideas\nfirst\n");
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Page />));
+  expect(older()).not.toBeNull();
+  await act(async () => older()!.click());
+  await shows("old file draft");
+  expect(disk[last]).toBe("old file");
 });
 
 it("opens any other file, which is saved only when asked", async () => {
@@ -180,6 +238,30 @@ it("sends a note to a task as a mention of its file, saved first", async () => {
   expect(onNewTask).toHaveBeenCalledWith(`@${DIR}/ideas.md `);
 });
 
+it("refreshes the current search when an earlier autosave finishes", async () => {
+  disk[`${DIR}/other.md`] = "# Other\n";
+  await act(async () => root.render(<Page />));
+  await until(() => titles().length === 2);
+  await act(async () => host.querySelector<HTMLButtonElement>(".notes-row-open")!.click());
+  await shows("# Ideas\nfirst\n");
+  const finish = holdSave();
+  await type("second");
+  await until(() => vi.mocked(api.saveDocument).mock.calls.length > 0);
+
+  const input = host.querySelector<HTMLInputElement>(".files-filter")!;
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "second");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await until(() => !titles().includes("Other"));
+  // The edit now matches the search, but the unrelated note must stay out.
+  await act(async () => finish());
+  expect(titles()).toEqual(["Ideas"]);
+  expect(document.activeElement).toBe(input);
+  expect(errors).toEqual([]);
+});
+
 it("shows a note again that is opened while it is still being saved", async () => {
   disk[`${DIR}/other.md`] = "# Other\n";
   await act(async () => root.render(<Page />));
@@ -187,11 +269,7 @@ it("shows a note again that is opened while it is still being saved", async () =
     act(async () => [...host.querySelectorAll<HTMLButtonElement>(".notes-row-open")].find((r) => r.textContent?.includes(title))!.click());
   await open("Ideas");
   await shows("# Ideas\nfirst\n");
-  let finish!: () => void;
-  vi.mocked(api.saveDocument).mockImplementationOnce(async (path, place, content) => {
-    await new Promise<void>((resolve) => (finish = resolve));
-    return (disk[full(path, place)] = content);
-  });
+  const finish = holdSave();
   await type("second");
   await open("Other");
   await open("Ideas");
@@ -200,18 +278,32 @@ it("shows a note again that is opened while it is still being saved", async () =
   expect(host.querySelector(".files-conflict")).toBeNull();
 });
 
-it("keeps what was typed when a note can't be deleted", async () => {
+it.each(["before", "after"])("keeps the text when deletion fails %s autosave", async (when) => {
   await act(async () => root.render(<Page />));
   await act(async () => host.querySelector<HTMLButtonElement>(".notes-row-open")!.click());
   await shows("# Ideas\nfirst\n");
-  await type("second");
-  vi.mocked(api.trashDocument).mockRejectedValue(new Error("no trash"));
-  await act(async () => button("More").click());
-  await act(async () => byText("Delete").click());
-  await act(async () => document.querySelector<HTMLButtonElement>(".btn.primary.danger")!.click());
-  expect(errors).toHaveLength(1);
-  expect(editor().state.doc.toString()).toBe("# Ideas\nfirst\nsecond");
-  expect(unsavedOf({ worktree: DIR }, "ideas.md")?.content).toBe("# Ideas\nfirst\nsecond");
+  // Opening the menu and confirming can take longer than the autosave delay on a busy runner.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await type("second");
+    const text = "# Ideas\nfirst\nsecond";
+    const draft = () => unsavedOf({ worktree: DIR }, "ideas.md")?.content;
+    const autosave = () => act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    if (when === "after") await autosave();
+    expect(draft()).toBe(when === "before" ? text : undefined);
+    vi.mocked(api.trashDocument).mockRejectedValue(new Error("no trash"));
+    await act(async () => button("More").click());
+    await act(async () => byText("Delete").click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".btn.primary.danger")!.click());
+    expect(errors).toHaveLength(1);
+    expect(editor().state.doc.toString()).toBe(text);
+    expect(draft()).toBe(when === "before" ? text : undefined);
+    if (when === "before") await autosave();
+    expect(disk[`${DIR}/ideas.md`]).toBe(text);
+    expect(draft()).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("marks a note whose changes were refused when it was left", async () => {
@@ -230,6 +322,23 @@ it("marks a note whose changes were refused when it was left", async () => {
   delete disk[`${DIR}/ideas.md`];
   await act(async () => void window.dispatchEvent(new Event("focus")));
   expect(rows().some((r) => r.querySelector(".notes-unsaved"))).toBe(true);
+});
+
+it("uses the selected preview mode when returning to a note created here", async () => {
+  await act(async () => root.render(<Page />));
+  await act(async () => button("New note").click());
+  await shows("");
+  await type("# Shopping");
+  await act(async () => button("Preview").click());
+  const heading = () => host.querySelector(".files-doc h1")?.textContent;
+  await until(() => heading() === "Shopping" && titles().includes("Shopping"));
+  const open = (title: string) =>
+    act(async () => [...host.querySelectorAll<HTMLButtonElement>(".notes-row-open")].find((r) => r.textContent?.includes(title))!.click());
+  await open("Ideas");
+  await until(() => heading() === "Ideas");
+  await open("Shopping");
+  await until(() => heading() === "Shopping");
+  expect(host.querySelector(".cm-editor")).toBeNull();
 });
 
 it("follows a link in a note's preview to another note", async () => {

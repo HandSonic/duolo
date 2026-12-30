@@ -40,6 +40,10 @@ export function PluginDiscover({
       try {
         const next = await api.pluginCatalog(query, refresh);
         if (request === revision) setView(next);
+        else if (refresh) {
+          // A newer search may have read the old index while the refresh was downloading.
+          await read.current?.();
+        }
       } catch (err) {
         if (request === revision) onError(err);
       }

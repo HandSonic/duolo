@@ -241,6 +241,11 @@ const NO_AGENT: CustomAgent = { name: "", command: "", prompt: "paste", promptFl
 function AddAgent({ host, onAdded, onError }: { host?: string; onAdded(id: string): void; onError(err: unknown): void }) {
   const t = useT();
   const [draft, setDraft] = useState<CustomAgent | null>(null);
+  const active = useRef<CustomAgent | null>(null);
+  useEffect(() => {
+    active.current = draft;
+    return () => { active.current = null; };
+  }, [draft]);
   const [busy, setBusy] = useState(false);
   if (!draft) {
     return (
@@ -264,6 +269,8 @@ function AddAgent({ host, onAdded, onError }: { host?: string; onAdded(id: strin
     try {
       const id = await api.addAgent(draft, host);
       await reload(host);
+      // Reload the list even if the user edited, closed or replaced the form during the add.
+      if (active.current !== draft) return;
       setDraft(null);
       onAdded(id);
     } catch (err) {

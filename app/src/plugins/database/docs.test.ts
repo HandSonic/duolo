@@ -18,3 +18,15 @@ it("doesn't fetch again what a full page gave up", () => {
   expect(page(full).blocks).toHaveLength(40);
   expect(page(full).gone).toEqual(["0", "1"]);
 });
+
+it("restores an older result requested on a full analysis page", () => {
+  forget();
+  const mine = Array.from({ length: 40 }, (_, i) => ({ ...block(`mine:${i}`, i + 1), mine: true }));
+  const full = addBlocks(kept, 7, [block("a", 0), ...mine]);
+  expect(page(full).gone).toEqual(["a"]);
+  const requested = addBlocks(full, 7, [], "a");
+  const restored = addBlocks(requested, 7, [block("a", 0)]);
+  expect(page(restored).blocks).toEqual([block("a", 0), ...mine.slice(1)]);
+  expect(page(restored).gone).toEqual(["mine:0"]);
+  expect(page(addBlocks(restored, 7, [block("b", 41)])).gone).toEqual(["mine:0", "a"]);
+});

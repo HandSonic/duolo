@@ -1,3 +1,4 @@
-• Opening a task's terminal is more reliable, also after the computer was away for a moment.
-• Android: the send button stays visible after you answer an agent's questions.
-• Crash reports without your content help us fix problems. You can turn them off in Settings.
+• Tapping a notification while another task is open now opens the right task.
+• Switch the account Duolo Bot uses from the message box, with your account names and order from the desktop.
+• Pairing works on the first scan.
+• Review findings are a plain list, and you can select them all at once.

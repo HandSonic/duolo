@@ -83,3 +83,23 @@ it("keeps a manual refresh ahead of a previous read for the same query", async (
   await search("New");
   expect(shown()).toBeUndefined();
 });
+
+it("shows refreshed catalog data for a search made during the download", async () => {
+  let version = "cached";
+  let finish!: () => void;
+  vi.mocked(api.pluginCatalog).mockImplementation(async (query) => view(query + " " + version));
+  await debounce();
+  vi.mocked(api.pluginCatalog).mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => {
+      version = "fresh";
+      resolve(view("All fresh"));
+    };
+  }));
+  await act(async () => document.querySelector<HTMLButtonElement>(".plugin-toolbar .icon-btn")!.click());
+  await search("New");
+  await debounce();
+  expect(shown()).toBe("New cached");
+  await act(async () => finish());
+  expect(api.pluginCatalog).toHaveBeenLastCalledWith("New", false);
+  expect(shown()).toBe("New fresh");
+});
