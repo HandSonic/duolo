@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { BarChart3, ChevronRight, Table2 } from "lucide-react";
 import { useT } from "../../i18n";
 import { alignsNumbers, type Report } from "./analysis";
@@ -31,7 +31,7 @@ export function ResultBlock({ id, title, measure, source, report, most, hot, too
 }) {
   const t = useT();
   const { result, sql } = report;
-  const shape = shapeOf(result, measure);
+  const shape = useMemo(() => shapeOf(result, measure), [result, measure]);
   const [table, setTable] = useState(false);
   const [open, setOpen] = useState(false);
   const right = alignsNumbers(result);

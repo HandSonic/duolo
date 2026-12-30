@@ -43,7 +43,8 @@ function round(v: number) {
 function Plot({ names, values, line, label, exact, short }: { names: string[]; values: number[]; line: boolean; label: string; exact(v: number): string; short(v: number): string }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  const [hover, setHover] = useState<number | null>(null);
+  const [point, setPoint] = useState<{ values: number[]; index: number } | null>(null);
+  const hover = point?.values === values ? point.index : null;
   useLayoutEffect(() => {
     const el = box.current!;
     setWidth(el.clientWidth);
@@ -77,9 +78,10 @@ function Plot({ names, values, line, label, exact, short }: { names: string[]; v
         <svg width={width} height={HEIGHT} role="img" aria-label={label}
           onPointerMove={(e) => {
             const at = e.clientX - e.currentTarget.getBoundingClientRect().left - left;
-            setHover(Math.max(0, Math.min(values.length - 1, line ? Math.round(at / step) : Math.floor(at / step))));
+            const index = Math.max(0, Math.min(values.length - 1, line ? Math.round(at / step) : Math.floor(at / step)));
+            if (index !== hover) setPoint({ values, index });
           }}
-          onPointerLeave={() => setHover(null)}
+          onPointerLeave={() => setPoint(null)}
         >
           {[max, (max + min) / 2, min].map((v, i) => (
             <g key={i}>
