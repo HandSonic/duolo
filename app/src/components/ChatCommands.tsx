@@ -10,12 +10,16 @@ export function commandAt(text: string, caret: number): string | null {
   return /^[/$]\S*$/.test(start) ? start : null;
 }
 
-/** Those whose name starts with what was written, then those that have it elsewhere in their name. */
+/** The exact command first so Enter sends it, then other prefixes and substring matches. */
 export function matching(commands: ChatCommand[], typed: string): ChatCommand[] {
   const word = typed.slice(1).toLowerCase();
   const same = commands.filter((c) => c.name[0] === typed[0]);
   const at = (c: ChatCommand) => c.name.slice(1).toLowerCase().indexOf(word);
-  return [...same.filter((c) => at(c) === 0), ...same.filter((c) => at(c) > 0)];
+  return [
+    ...same.filter((c) => c.name === typed),
+    ...same.filter((c) => c.name !== typed && at(c) === 0),
+    ...same.filter((c) => at(c) > 0),
+  ];
 }
 
 /** The agent's own commands and skills, asked for when first needed: they can be many and don't change in a chat. */

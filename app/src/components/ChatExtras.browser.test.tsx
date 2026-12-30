@@ -147,6 +147,22 @@ it("opens a call into what it gave back, and a turn into the files it changed", 
   expect(rows).toEqual(["44 same", "5-old", "5+new"]);
 });
 
+it("sends the exact slash command even when a longer one was listed first", async () => {
+  vi.spyOn(api, "chatCommands").mockResolvedValue(
+    ["/review-all", "/review", "/pr-review"].map((name) => ({ name, description: "", hint: "" })),
+  );
+  const execute = vi.spyOn(api, "execute").mockResolvedValue({ ok: true });
+  await show([]);
+  await type("/review");
+  await press(one(".chat-input textarea"), "Enter");
+  expect(execute).toHaveBeenCalledWith({ type: "send_message", task: 7, text: "/review" });
+  await type("/review");
+  await press(one(".chat-input textarea"), "ArrowDown");
+  await press(one(".chat-input textarea"), "Enter");
+  expect((one(".chat-input textarea") as HTMLTextAreaElement).value).toBe("/review-all ");
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
 it("offers the agent's commands while the first word is one", async () => {
   const ask = vi.spyOn(api, "chatCommands").mockResolvedValue([
     { name: "/compact", description: "Make room", hint: "" },
