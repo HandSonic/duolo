@@ -270,6 +270,29 @@ it("renames a file found by filtering inside a collapsed folder", async () => {
   expect(row("main.ts").title).toBe("src/main.ts");
 });
 
+it("keeps editing the file picked while another file was being renamed", async () => {
+  await render();
+  await open("notes.txt");
+  await type("draft");
+  let finish!: () => void;
+  vi.mocked(api.renameDocument).mockImplementationOnce(async (path, to) => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    disk[to] = disk[path];
+    delete disk[path];
+  });
+  await menu("notes.txt", "Rename");
+  await giveName("list.txt");
+  await act(async () => row("src").click());
+  await open("app.ts");
+  await act(async () => finish());
+
+  expect(state.file?.path).toBe("src/app.ts");
+  expect(host.querySelector(".files-tab.is-on")?.textContent).toBe("app.ts");
+  await type("more");
+  expect(unsavedOf(task, "src/app.ts")?.content).toBe("const a = 1;\nmore");
+  expect(unsavedOf(task, "list.txt")?.content).toBe("one\ndraft");
+});
+
 it("makes, renames and deletes files in the tree", async () => {
   await render();
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="New file"]')!.click());
