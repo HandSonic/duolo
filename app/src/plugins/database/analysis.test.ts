@@ -47,3 +47,15 @@ it("keeps a usable first row even with very wide fields and clips at Unicode bou
   expect(data.rows[0][0]).toBe("x".repeat(255) + "…");
   expect(JSON.stringify(data.rows).length).toBeLessThanOrEqual(6000);
 });
+
+it.each([5998, 5999, 6000])("counts the outer array for a first row of length %i", (size) => {
+  const columns = Array.from({ length: 24 }, (_, i) => String(i));
+  const row = columns.map(() => "x".repeat(250));
+  row[23] = "x".repeat(size - JSON.stringify([...row.slice(0, 23), ""]).length);
+  const data = sample(connection, { ...report, result: { ...result, columns, rows: [row] } }, []);
+  const count = size + 2 <= 6000 ? 24 : 23;
+  expect(JSON.stringify(data.rows).length).toBeLessThanOrEqual(6000);
+  expect(data.rows).toEqual([row.slice(0, count)]);
+  expect(data.columns).toEqual(columns.slice(0, count));
+  expect(data.truncated).toBe(count < 24);
+});
