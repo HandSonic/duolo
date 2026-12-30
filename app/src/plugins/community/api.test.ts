@@ -31,3 +31,15 @@ it("makes ids ReadmeX takes", () => {
   expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   expect(newClientId()).not.toBe(id);
 });
+
+it("keeps balanced parentheses and brackets inside a link but leaves enclosing punctuation out", () => {
+  const article = "https://example.org/wiki/Thing_(part_(one))/more";
+  const query = "https://example.org/find?tags[]=chat";
+  expect(linkify(`(${article}), [${query}].`)).toEqual([
+    ["(", null], [article, article], ["), [", null], [query, query], ["].", null],
+  ]);
+  expect(linkify("[https://]")).toEqual([["[https://]", null]]);
+  expect(linkify("https://example.org/x)then https://example.org/y")).toEqual([
+    ["https://example.org/x", "https://example.org/x"], [")then ", null], ["https://example.org/y", "https://example.org/y"],
+  ]);
+});

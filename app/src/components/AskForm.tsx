@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useT } from "../i18n";
 import type { FormAnswer, Question } from "../lib/api";
 
@@ -34,6 +34,7 @@ export function written(question: Question, answer: FormAnswer, text: string): F
  */
 export function AskForm({ questions, onSend }: { questions: Question[]; onSend: (answers: FormAnswer[]) => Promise<boolean> }) {
   const t = useT();
+  const form = useId();
   const [answers, setAnswers] = useState<FormAnswer[]>(() => questions.map((q) => ({ text: q.textInput?.prefill ?? "" })));
   const [sending, setSending] = useState(false);
   const set = (n: number, answer: FormAnswer) => setAnswers((all) => all.map((a, i) => (i === n ? answer : a)));
@@ -56,7 +57,7 @@ export function AskForm({ questions, onSend }: { questions: Question[]; onSend: 
               <label key={i} className="ask-form-option">
                 <input
                   type={q.multi ? "checkbox" : "radio"}
-                  name={`ask-form-${n}`}
+                  name={`ask-form-${form}-${n}`}
                   checked={(answer.picked ?? []).includes(i)}
                   onChange={() => set(n, toggled(q, answer, i))}
                 />

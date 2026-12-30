@@ -310,12 +310,10 @@ mod tests {
     /// npm updates the installed package only: an older copy the program runs from is updated after it, once.
     #[test]
     fn an_older_copy_is_updated_after_an_install() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         let program = |name: &str, script: &str| {
-            std::fs::write(at(name), format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::engine::tests::write_script(at(name), format!("#!/bin/sh\n{script}\n"));
         };
         let copy = at("copy.json");
         let put = |version: &str| std::fs::write(&copy, format!("{{\"version\": \"{version}\"}}")).unwrap();
@@ -457,14 +455,22 @@ mod tests {
         )
         .unwrap();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while session.poll_exit().is_none() {
-            assert!(std::time::Instant::now() < end, "still running");
+        // The helper can exit before the PTY reader has delivered all of pwd's output.
+        loop {
+            if let Some(exit) = session.poll_exit() {
+                let output = String::from_utf8_lossy(&printed.lock().unwrap()).into_owned();
+                assert!(exit.success, "helper exited with {}: {output}", exit.code);
+                if output.contains("duolo/setup-help") {
+                    break;
+                }
+                assert!(std::time::Instant::now() < end, "runs there: {output}");
+            } else {
+                assert!(std::time::Instant::now() < end, "still running");
+            }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let trusted = std::fs::read_to_string(config.join("toy.json")).unwrap();
         let real = help.canonicalize().unwrap();
         assert!(trusted.contains(&*real.to_string_lossy()), "{trusted}");
-        let printed = String::from_utf8_lossy(&printed.lock().unwrap()).to_string();
-        assert!(printed.contains("duolo/setup-help"), "runs there: {printed}");
     }
 }

@@ -19,7 +19,7 @@ import { isMac, modKey } from "./platform";
 export type VoiceTarget =
   | { kind: "agent"; ref: AgentRef }
   /** 普通输入框（新建任务面板、聊天页）：插入（`submit` 时顺便发出去），以及把刚插入的文字换成另一段。 */
-  | { kind: "text"; insert(text: string, submit: boolean): void; replace(old: string, next: string): void };
+  | { kind: "text"; begin?(): void; insert(text: string, submit: boolean): void; replace(old: string, next: string): void };
 
 export type VoicePhase =
   | { kind: "idle" }
@@ -119,6 +119,7 @@ export function useVoice(opts: Options): Voice {
     }
     const to = target();
     if (!to) return onNoTarget();
+    if (to.kind === "text") to.begin?.();
     const session = ++generation.current;
     targetRef.current = to;
     setTargetKind(to.kind);

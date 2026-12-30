@@ -1330,11 +1330,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_version_is_known_before_an_agent_with_accounts_starts() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("opencode");
-        std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.19.6 && exit\nexec cat\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(
+            &program,
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.19.6 && exit\nexec cat\n",
+        );
         let config = format!("[agents.opencode]\ncommand = {:?}\n", program.display().to_string());
         let (repo, engine, project) = crate::engine::tests::engine_with_repo();
         drop(engine);
@@ -1436,8 +1437,10 @@ mod tests {
         let paths = duolo_core::Paths::at(dir.path().join("home"));
         let (plugin, program, log) = (paths.agents().join("toy"), dir.path().join("toy"), dir.path().join("log"));
         std::fs::create_dir_all(&plugin).unwrap();
-        std::fs::write(&program, format!("#!/bin/sh\necho out >> {:?}\n", log.display().to_string())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(
+            &program,
+            format!("#!/bin/sh\necho out >> {:?}\n", log.display().to_string()),
+        );
         let manifest = format!(
             "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\nhome = '~/.toy'\n\
              logout_args = ['logout']\n",
@@ -1474,7 +1477,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_removed_account_is_signed_out_by_its_agent() {
-        use std::os::unix::fs::PermissionsExt;
         for exit in [0, 1] {
             let dir = tempfile::tempdir().unwrap();
             let paths = duolo_core::Paths::at(dir.path().join("home"));
@@ -1483,8 +1485,7 @@ mod tests {
                 "#!/bin/sh\n[ -f \"$TOY_HOME/auth.json\" ] && echo \"$* $TOY_SITE $TOY_HOME\" >> {:?}\nexit {exit}\n",
                 log.display().to_string()
             );
-            std::fs::write(&program, script).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::engine::tests::write_script(&program, script);
             std::fs::create_dir_all(&plugin).unwrap();
             let manifest = format!(
                 "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\n\
@@ -1644,7 +1645,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_review_moves_on_from_an_expired_sign_in_without_anything_slow_under_the_lock() {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, engine, project) = crate::engine::tests::engine_with_repo();
         drop(engine);
         let (home, reviewer) = (dir.path().join("home"), dir.path().join("reviewer"));
@@ -1661,8 +1661,7 @@ case "$*" in *"$(git rev-parse HEAD~1)"*"explain {{commit}} in"*) told=yes ;; *)
 echo '{{"type":"result","is_error":false,"result":"[PASS] fork told: '$told'"}}'
 "#
         );
-        std::fs::write(&reviewer, script).unwrap();
-        std::fs::set_permissions(&reviewer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&reviewer, script);
         let command = reviewer.display().to_string();
         std::fs::write(home.join("config.toml"), format!("[agents.claude]\ncommand = {command:?}\n")).unwrap();
         duolo_core::process::remember(&command, &["--version".to_string()], "2.1.300 (Claude Code)");

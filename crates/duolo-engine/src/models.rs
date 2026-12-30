@@ -1108,8 +1108,6 @@ mod tests {
     /// A task whose writer reports itself idle and writes what is typed into it down in the file returned.
     #[cfg(unix)]
     fn listening_agent(switch: &str) -> (tempfile::TempDir, Engine, AgentKey, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
-
         let (dir, engine, project) = crate::engine::tests::engine_with_repo();
         drop(engine);
         let (toy, heard) = (dir.path().join("toy"), dir.path().join("heard"));
@@ -1117,8 +1115,7 @@ mod tests {
             "#!/bin/sh\nstty raw -echo; printf '\\033]7501;state=idle\\033\\\\> '; exec cat > '{}'\n",
             heard.display()
         );
-        std::fs::write(&toy, script).unwrap();
-        std::fs::set_permissions(&toy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&toy, script);
         duolo_core::process::remember(toy.to_str().unwrap(), &["--version".into()], "toy 2.0.0");
         let plugin = dir.path().join("home/agents/toy");
         std::fs::create_dir_all(&plugin).unwrap();
@@ -1147,6 +1144,10 @@ mod tests {
         until(&mut engine, "ready", |engine| engine.takes_command(key));
         (dir, engine, key, heard)
     }
+
+    /// What isn't typed by then waits for something else than time.
+    #[cfg(unix)]
+    const LONG_ENOUGH: Duration = crate::live::SWITCH_SETTLES.saturating_add(crate::live::TYPING_PAUSE);
 
     #[cfg(unix)]
     fn until(engine: &mut Engine, what: &str, mut done: impl FnMut(&mut Engine) -> bool) {
@@ -1231,7 +1232,7 @@ mod tests {
         let click = |engine: &mut Engine| {
             engine.write(key, b"\x1b[<0;5;5M").unwrap();
             engine.write(key, b"\x1b[<0;5;5m").unwrap();
-            let end = Instant::now() + Duration::from_millis(2500);
+            let end = Instant::now() + LONG_ENOUGH;
             while Instant::now() < end {
                 engine.poll_events();
                 std::thread::sleep(Duration::from_millis(50));
@@ -1346,6 +1347,7 @@ mod tests {
             listening_agent("model_menu = \"/models\"\nmenus = [\"select level esc\"]");
         choose_fast(&mut engine, key);
         let open = |engine: &mut Engine| {
+            engine.stop_awaiting_reports(key);
             until(engine, "ready", |engine| engine.takes_command(key));
             engine.open_model_menu(key, false).unwrap();
             until(engine, "the menu", |engine| engine.live.typing.is_empty() && !engine.takes_command(key));
@@ -1376,7 +1378,7 @@ mod tests {
         engine.submit(key, "after both").unwrap();
         show(&engine, key, "\x1b[2J\x1b[H  Select level     esc\r\n  Search\r\n");
         engine.write(key, b"\x1b").unwrap();
-        let end = Instant::now() + Duration::from_millis(2500);
+        let end = Instant::now() + LONG_ENOUGH;
         while Instant::now() < end {
             engine.poll_events();
             std::thread::sleep(Duration::from_millis(50));
@@ -1405,7 +1407,7 @@ mod tests {
         let (_dir, mut engine, key, heard) =
             listening_agent("model = \"/model {model}\"\neffort = \"/effort {effort}\"\ndefault_effort = \"auto\"");
         let settle = |engine: &mut Engine| {
-            let end = Instant::now() + Duration::from_millis(2500);
+            let end = Instant::now() + LONG_ENOUGH;
             while Instant::now() < end {
                 engine.poll_events();
                 std::thread::sleep(Duration::from_millis(50));

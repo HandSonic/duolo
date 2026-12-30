@@ -258,14 +258,21 @@ fn a_silent_server_doesnt_hold_up_the_list() {
     assert_eq!(said.matches("timed out").count(), 2, "{said}");
 }
 
+// A parallel test can fork while a script is open for writing and keep it busy at exec (ETXTBSY).
+// Write it in a separate process so other tests never inherit the writable descriptor.
+fn script(path: PathBuf, text: &str) {
+    let status = Command::new("sh").args(["-c", r#"printf %s "$1" > "$0""#]).arg(&path).arg(text).status().unwrap();
+    assert!(status.success());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// `ssh` can lose its connection in the middle of an answer without a word: half of it must not pass for all.
 #[test]
 fn says_that_the_connection_ended_when_ssh_doesnt() {
     let home = tempfile::tempdir().unwrap();
     let at = |name: &str| home.path().join(name);
     // Runs what it is given, then ends as `ssh` does when it fails.
-    std::fs::write(at("ssh"), "#!/bin/sh\nfor command; do :; done\nsh -c \"$command\"\nexit 255\n").unwrap();
-    std::fs::set_permissions(at("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    script(at("ssh"), "#!/bin/sh\nfor command; do :; done\nsh -c \"$command\"\nexit 255\n");
     let launch = serde_json::json!({ "kind": "ssh", "target": "box", "mode": "system" });
     let hosts = serde_json::json!({ "hosts": [{ "id": "ssh:box", "name": "box", "launch": launch }] });
     std::fs::write(at("hosts.json"), hosts.to_string()).unwrap();
@@ -290,10 +297,6 @@ fn a_diff_nobody_reads_on_ends() {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join(".duolo/bin").join(duolo_host::rpc::build());
     std::fs::create_dir_all(&bin).unwrap();
-    let script = |path: PathBuf, text: &str| {
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
     script(home.path().join("ssh"), "#!/bin/sh\nfor command; do :; done\nexec sh -c \"$command\"\n");
     script(bin.join("duolo"), "#!/bin/sh\nexec yes\n");
     let launch = serde_json::json!({ "kind": "ssh", "target": "box", "mode": "system" });

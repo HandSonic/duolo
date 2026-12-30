@@ -31,8 +31,8 @@ export interface Block {
   report: Report;
 }
 /** Everything read in one conversation, by its agent or put there by the user, as one page. `gone`: results taken out
- *  again, which aren't fetched a second time. */
-export interface AnalysisDoc { id: string; kind: "analysis"; connection: null; task: number; blocks: Block[]; gone: string[] }
+ *  again, which aren't fetched a second time. `requested`: a result asked for but not yet fetched. */
+export interface AnalysisDoc { id: string; kind: "analysis"; connection: null; task: number; blocks: Block[]; gone: string[]; requested?: string }
 /** What a write waiting for the user would change. */
 export interface PreviewDoc { id: string; kind: "preview"; connection: string; task: number; request: string; sql: string }
 export interface SettingsDoc { id: string; kind: "settings"; connection: string }
@@ -66,11 +66,14 @@ const BLOCKS = 40;
 /** Adds results to the conversation's page, making it when there is none. `back`: one asked for, even if taken out. */
 export function addBlocks(state: Open, task: number, blocks: Block[], back?: string): Open {
   const id = analysisId(task);
-  const doc = state.docs.find((d): d is AnalysisDoc => d.id === id) ?? { id, kind: "analysis", connection: null, task, blocks: [], gone: [] };
+  const doc: AnalysisDoc = state.docs.find((d): d is AnalysisDoc => d.id === id) ?? { id, kind: "analysis", connection: null, task, blocks: [], gone: [] };
   const fresh = blocks.filter((b) => !doc.blocks.some((x) => x.id === b.id));
   const all = [...doc.blocks, ...fresh].sort((a, b) => a.at - b.at);
-  const gone = [...doc.gone.filter((x) => x !== back), ...all.slice(0, -BLOCKS).map((b) => b.id)];
-  const next = { ...doc, blocks: all.slice(-BLOCKS), gone };
+  // An older result explicitly opened from history shouldn't be evicted as soon as it arrives.
+  const requested = back ?? doc.requested;
+  const drop = new Set(all.filter((b) => b.id !== requested).slice(0, Math.max(0, all.length - BLOCKS)).map((b) => b.id));
+  const gone = [...doc.gone.filter((x) => x !== back), ...drop];
+  const next = { ...doc, blocks: all.filter((b) => !drop.has(b.id)), gone, requested: all.some((b) => b.id === requested) ? undefined : requested };
   return { ...state, docs: state.docs.some((d) => d.id === id) ? state.docs.map((d) => (d.id === id ? next : d)) : [...state.docs, next] };
 }
 

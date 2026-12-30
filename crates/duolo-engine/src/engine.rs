@@ -4123,7 +4123,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("shop");
         std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
         git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
 
         let home = dir.path().join("home");
@@ -4214,7 +4214,7 @@ pub(crate) mod tests {
         // 只 `git init` 过、还没有提交的仓库：建不了分支，也直接在里面运行。
         let fresh = dir.path().join("fresh");
         std::fs::create_dir(&fresh).unwrap();
-        git(&fresh, &["init", "-q"]);
+        git(&fresh, &["init", "-q", "--template="]);
         let project = engine.add_project(&fresh).unwrap();
         let id = engine.create_task(&project, "First steps").unwrap();
         assert!(engine.state().task(id).unwrap().in_place);
@@ -4259,6 +4259,52 @@ pub(crate) mod tests {
         let third = engine.state().task(third).unwrap().clone();
         assert!(!third.in_place && third.worktree.exists() && third.branch.starts_with(AUTO_BRANCH_PREFIX));
         engine.shutdown();
+    }
+
+    /// Writes a program for a test: `script` starts with `#!/bin/sh`. macOS checks each new executable the first time
+    /// it runs, for half a second and one after another, so there the file is a link to one it has seen, which reads
+    /// the script from the file beside it (`<file>.sh`). These links are all as old as each other, and Duolo goes by a
+    /// program's age to notice that it changed: one written over another is a file of its own.
+    #[cfg(unix)]
+    pub(crate) fn write_script(file: impl AsRef<Path>, script: impl AsRef<str>) {
+        let (file, script) = (file.as_ref(), script.as_ref());
+        assert!(script.starts_with("#!/bin/sh\n"), "{script}");
+        let executable = |file: &Path, text: &str| {
+            std::fs::write(file, text).unwrap();
+            std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        // Never into the file: it may be a link to the one all share.
+        let changed = std::fs::remove_file(file).is_ok();
+        if changed || !cfg!(target_os = "macos") {
+            return executable(file, script);
+        }
+        // Stays for the next run: seen already then.
+        static SEEN: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+            let seen = std::env::temp_dir().join("duolo-test-script-2");
+            if !seen.exists() {
+                let new = seen.with_extension(std::process::id().to_string());
+                std::fs::write(&new, "#!/bin/sh\n. \"$0.sh\"\n").unwrap();
+                // Can't be written to: a test that changes its program in place would change everyone's.
+                std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+                std::fs::rename(&new, &seen).unwrap();
+            }
+            seen
+        });
+        let mut beside = file.as_os_str().to_os_string();
+        beside.push(".sh");
+        std::fs::write(beside, script).unwrap();
+        std::fs::hard_link(&*SEEN, file).unwrap();
+    }
+
+    /// config.toml for a test that asks every agent something (its version, its sessions): `agents` as they are given
+    /// there, and none of those installed on this computer. Running these takes seconds, and longer the more there are.
+    pub(crate) fn only_these_agents(agents: &str) -> String {
+        let given: toml::Table = agents.parse().unwrap();
+        let given = |id: &str| given["agents"].get(id).is_some();
+        let builtin = duolo_agent::Registry::builtin();
+        let others = builtin.iter().map(|plugin| plugin.id()).filter(|id| !given(id));
+        let hidden: String = others.map(|id| format!("[agents.{id}]\ncommand = \"duolo-test-no-{id}\"\n")).collect();
+        format!("{agents}{hidden}")
     }
 
     /// 测试里的假 Agent 按位置看参数：不加权限参数（默认是都不问，会多一个参数）。
@@ -5279,7 +5325,7 @@ fi"#;
         let bare = |name: &str| dir.path().join(format!("{name}.git"));
         for (repo, name) in [(&api, "api"), (&web, "web")] {
             git(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-            git(dir.path(), &["init", "-q", "--bare", bare(name).to_str().unwrap()]);
+            git(dir.path(), &["init", "-q", "--template=", "--bare", bare(name).to_str().unwrap()]);
             git(repo, &["remote", "add", "origin", bare(name).to_str().unwrap()]);
             git(repo, &["push", "-q", "origin", "HEAD"]);
         }
@@ -5290,8 +5336,8 @@ fi"#;
         std::fs::write(task.companions[0].worktree.join("form.ts"), "y\n").unwrap();
         // web's remote refuses the push of its base.
         let hook = bare("web").join("hooks/pre-receive");
-        std::fs::write(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        crate::engine::tests::write_script(&hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
         let engine = std::sync::Mutex::new(engine);
 
         let (_, check) = crate::changes::merge_check(&engine, id).unwrap();
@@ -5432,7 +5478,7 @@ fi"#;
         assert_eq!(clone_to.parent().unwrap().canonicalize().unwrap(), dir.path().canonicalize().unwrap());
         let web = dir.path().join("web");
         std::fs::create_dir(&web).unwrap();
-        git(&web, &["init", "-q", "-b", "main"]);
+        git(&web, &["init", "-q", "--template=", "-b", "main"]);
         git(&web, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
         assert!(engine.add_existing_repo(&project, &dir.path().join("nope")).is_err());
         let added = engine.add_existing_repo(&project, &web).unwrap();
@@ -5463,7 +5509,7 @@ fi"#;
         let shop = engine.state().project(&project).unwrap().root.clone();
         let web = shop.join("web");
         std::fs::create_dir(&web).unwrap();
-        git(&web, &["init", "-q", "-b", "main"]);
+        git(&web, &["init", "-q", "--template=", "-b", "main"]);
         git(&web, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
         // A submodule's `.git` is a file: it belongs to the project's repository.
         std::fs::create_dir_all(shop.join("vendor")).unwrap();

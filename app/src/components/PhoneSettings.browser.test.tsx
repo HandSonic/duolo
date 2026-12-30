@@ -60,3 +60,27 @@ describe("PhoneSettings", () => {
     }
   });
 });
+
+it.each(["setLinkLocalhost", "setLinkTerminal"] as const)("keeps the saved value when %s fails and lets the user retry", async (setter) => {
+  mockPhoneSettings();
+  const error = new Error("write failed");
+  const onError = vi.fn();
+  let finish!: () => void;
+  const save = vi.spyOn(api, setter).mockRejectedValueOnce(error)
+    .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<PhoneSettings onError={onError} />));
+  const inputs = document.querySelectorAll<HTMLInputElement>("input.switch");
+  const toggle = inputs[setter === "setLinkLocalhost" ? 0 : 1];
+  await act(async () => toggle.click());
+  expect(onError).toHaveBeenCalledWith(error);
+  expect(toggle.checked).toBe(true);
+  expect(toggle.disabled).toBe(false);
+  await act(async () => toggle.click());
+  expect(toggle.disabled).toBe(true);
+  expect(document.querySelectorAll("input.switch:disabled")).toHaveLength(1);
+  await act(async () => finish());
+  expect(save.mock.calls).toEqual([[false], [false]]);
+  expect(toggle.disabled).toBe(false);
+  expect(toggle.checked).toBe(false);
+});

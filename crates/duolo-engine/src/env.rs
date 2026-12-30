@@ -353,19 +353,16 @@ mod tests {
     fn version_probe_uses_the_release_that_will_run() {
         // macOS checks a file the first time it runs, longer than a version is waited for while others run new ones.
         let run_once = |file: &Path| drop(std::process::Command::new(file).output());
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("copilot");
-        std::fs::write(
+        crate::engine::tests::write_script(
             &file,
             r#"#!/bin/sh
 if [ "$1" != --no-auto-update ]; then echo 1.0.99; exit; fi
 test "$2" = --version || exit 2
 cat "${0%/*}/version" || exit 1
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         run_once(&file);
         let config = toml::from_str(&format!("[agents.copilot]\ncommand = {:?}", file.display().to_string())).unwrap();
         let (agents, _) = Registry::load(&config, dir.path());
@@ -391,8 +388,10 @@ cat "${0%/*}/version" || exit 1
 
         // Another program in its place isn't asked with Copilot's own flags.
         let wrapper = dir.path().join("gh");
-        std::fs::write(&wrapper, "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho gh version 2.60.1\n").unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(
+            &wrapper,
+            "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho gh version 2.60.1\n",
+        );
         run_once(&wrapper);
         let config =
             toml::from_str(&format!("[agents.copilot]\ncommand = {:?}", wrapper.display().to_string())).unwrap();
@@ -501,12 +500,10 @@ cat "${0%/*}/version" || exit 1
     #[cfg(unix)]
     #[test]
     fn a_version_without_a_sign_in_check_is_not_asked() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (file, asked) = (dir.path().join("old-toy"), dir.path().join("asked"));
         let script = "#!/bin/sh\n[ \"$1\" = --version ] && echo 2.1.39 || touch \"${0%/*}/asked\"\n";
-        std::fs::write(&file, script).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(&file, script);
         let agent = dir.path().join("agents/toy");
         std::fs::create_dir_all(&agent).unwrap();
         let status = |since: &str| {
@@ -548,12 +545,10 @@ cat "${0%/*}/version" || exit 1
     #[cfg(unix)]
     #[test]
     fn a_chat_program_alone_is_enough_for_chat() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = |name: &str, script: &str| {
             let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::engine::tests::write_script(&path, format!("#!/bin/sh\n{script}\n"));
             path
         };
         let kind = AgentKind("lone".into());
@@ -619,13 +614,11 @@ cat "${0%/*}/version" || exit 1
 
     #[cfg(unix)]
     fn lone_agent(dir: &Path, chat: &str, tui: Option<&str>) -> (Registry, AgentKind) {
-        use std::os::unix::fs::PermissionsExt;
         let folder = dir.join("agents/lone");
         std::fs::create_dir_all(&folder).unwrap();
         for (name, script) in [("chat", Some(chat)), ("tui", tui)] {
             let Some(script) = script else { continue };
-            std::fs::write(dir.join(name), format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::engine::tests::write_script(dir.join(name), format!("#!/bin/sh\n{script}\n"));
         }
         let text = format!(
             "schema = 1\nid = \"lone\"\nname = \"Lone\"\ncommand = \"{0}/tui\"\n\
@@ -686,27 +679,23 @@ cat "${0%/*}/version" || exit 1
         let agent = agents.get(&AgentKind("ante".into())).unwrap();
         let ext = if cfg!(windows) { ".cmd" } else { "" };
         let name = |stem: &str| format!("{stem}{ext}");
-        let check = |stem: &str, says: &str, code: i32| {
+        let put = |stem: &str, says: &str, code: i32| {
             let path = tools.join(name(stem));
             let says = if says.is_empty() { String::new() } else { format!("echo {says}") };
             #[cfg(windows)]
             std::fs::write(&path, format!("@echo off\r\n{says}\r\nexit /b {code}\r\n")).unwrap();
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::write(&path, format!("#!/bin/sh\n{says}\nexit {code}\n")).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            check_location(agent, &path)
+            crate::engine::tests::write_script(&path, format!("#!/bin/sh\n{says}\nexit {code}\n"));
+            path
         };
+        let check = |stem: &str, says: &str, code: i32| check_location(agent, &put(stem, says, code));
         let failed = |stem: &str| UserError::AgentLocationFailed { file: name(stem), command: "ante".into() };
         let wrong = |stem: &str| UserError::AgentLocationWrong { file: name(stem), command: "ante".into() };
         assert_eq!(check("ante-x64", "ante 1.2.3", 0), Ok(()));
         assert_eq!(check("ante", "a newer release is out&& echo ante 1.2.3", 0), Ok(()));
         assert_eq!(check("ante-cli", "ante 1.2.3 1>&2", 0), Ok(()));
         // Runs another program kept beside it, which is on no PATH.
-        let beside = tools.join(name("duolo-test-beside"));
-        std::fs::copy(tools.join(name("ante-x64")), &beside).unwrap();
+        put("duolo-test-beside", "ante 1.2.3", 0);
         let runs_it = if cfg!(windows) { "ante& call duolo-test-beside" } else { "ante; duolo-test-beside || exit 1" };
         assert_eq!(check("ante-x86", runs_it, 0), Ok(()));
         assert_eq!(check("ante-2", "", 0), Err(failed("ante-2")));

@@ -64,5 +64,8 @@ fn output_that_cannot_be_written_is_an_error() {
     let out = duolo(&home, &["ls"]).stdout(full).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).starts_with("duolo: "), "{out:?}");
-    assert_no_panic(&home);
+    // Recorded as a command that failed, not as a panic.
+    let errors = std::fs::read_to_string(home.join("logs/errors.log")).unwrap();
+    assert_eq!(errors.lines().count(), 1, "{errors}");
+    assert!(errors.contains(r#""kind":"failure""#) && errors.contains("StorageFull"), "{errors}");
 }

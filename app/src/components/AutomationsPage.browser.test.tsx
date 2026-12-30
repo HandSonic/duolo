@@ -114,7 +114,10 @@ async function render(onOpenTask = vi.fn(), filter: string | null = null) {
 const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
 const text = (selector: string) => [...document.querySelectorAll(selector)].map((e) => e.textContent ?? "");
 
-it("requires a new destination when the chosen task disappears while editing", async () => {
+it.each([
+  ["t:31", "task was closed"],
+  ["p:shop", "project no longer exists"],
+])("requires a new destination when %s disappears while editing", async (destination, message) => {
   await render();
   await click(document.querySelector(".automations-head .btn"));
   await click(document.querySelector(".handoff-agents .chip"));
@@ -124,14 +127,18 @@ it("requires a new destination when the chosen task disappears while editing", a
     where.value = value;
     where.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  pick("t:31");
+  pick(destination);
   expect(submit.disabled).toBe(false);
-  const next = { ...snap, projects: snap.projects.map((p) => ({ ...p, tasks: p.tasks.filter((t) => t.id !== 31) })) };
+  const projects = destination === "p:shop" ? [] : snap.projects.map((p) => ({ ...p, tasks: p.tasks.filter((t) => t.id !== 31) }));
+  const next = { ...snap, projects };
   await act(async () => root!.render(
     <AutomationsPage snap={next} filter={null} currentProject={null} agents={[]} onFilter={vi.fn()} onOpenTask={vi.fn()} onError={vi.fn()} />,
   ));
-  expect(where.selectedOptions[0].textContent).toContain("task was closed");
+  expect(where.selectedOptions[0].textContent).toContain(message);
   expect(submit.disabled).toBe(true);
+  const prompt = document.querySelector(".automation-prompt")!;
+  await act(async () => void prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })));
+  expect(prompt.isConnected).toBe(true);
   pick("none");
   expect(submit.disabled).toBe(false);
 });
@@ -179,6 +186,24 @@ it("leaves an automation's page for the list when another project is picked from
   expect(document.querySelector(".automations-head h1")?.textContent).toBe("Dependency audit");
   await render(vi.fn(), "automations");
   expect(text(".automation-row .automation-name")).toEqual(["Flaky tests"]);
+});
+
+it("keeps a new draft open when a previous editor's save finishes", async () => {
+  await render();
+  let finish!: () => void;
+  mockIPC((cmd) => cmd === "save_automation" ? new Promise<number>((resolve) => { finish = () => resolve(5); }) : null);
+  const start = () => click(document.querySelector(".automations-head .btn"));
+  await start();
+  await click(document.querySelector(".handoff-agents .chip"));
+  await click(document.querySelector(".dialog-actions .primary"));
+  await click(document.querySelector(".dialog-actions .btn:not(.primary)"));
+  await start();
+  await click(document.querySelectorAll(".handoff-agents .chip")[1]);
+  const prompt = () => document.querySelector<HTMLTextAreaElement>(".automation-prompt")?.value;
+  const draft = prompt();
+  expect(draft).toBeTruthy();
+  await act(async () => finish());
+  expect(prompt()).toBe(draft);
 });
 
 it("keeps the name and the switch in view in a narrow window", async () => {
