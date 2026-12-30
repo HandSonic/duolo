@@ -106,11 +106,11 @@ async function open(options: { library: DatabaseLibraryEntry[]; project?: Projec
     },
     /** Holds a command's replies back until the returned function is called. */
     hold(name: string) {
-      let release = () => {};
-      held.set(name, new Promise((done) => (release = done)));
-      return async () => {
+      let release = (_error?: Error) => {};
+      held.set(name, new Promise((done, fail) => (release = (error) => error ? fail(error) : done())));
+      return async (error?: Error) => {
         held.delete(name);
-        await act(async () => release());
+        await act(async () => release(error));
         await settle();
       };
     },
@@ -316,6 +316,31 @@ it("adds a connection through an SSH server, leaving out what is empty", async (
     const tested = w.calls.filter(([name]) => name === "test").map(([, args]) => args);
     expect(JSON.parse(JSON.stringify(tested))).toEqual([{ id: null, target: { ...postgres, ssh: { host: "bastion" } }, password: "", ssh_password: "secret" }]);
     expect(w.box.querySelector(".db-form")!.textContent).toContain("This account is a superuser.");
+  } finally {
+    await w.close();
+  }
+});
+
+it("ignores a connection test that finishes after the account changed", async () => {
+  const w = await open({ library: [] });
+  try {
+    await w.click(w.all(".db-kinds button").find((b) => b.textContent!.endsWith("postgres"))!);
+    await act(async () => type(field(w, "Database name"), "shop"));
+    await act(async () => type(field(w, "Username"), "alice"));
+    const release = w.hold("test");
+    await w.press("Test connection");
+    expect(w.calls.some(([name]) => name === "test")).toBe(true);
+    await act(async () => type(field(w, "Username"), "bob"));
+    await release();
+    expect(w.box.querySelector(".db-checked")).toBeNull();
+    expect(w.box.querySelector(".db-superuser")).toBeNull();
+    const fail = w.hold("test");
+    await w.press("Test connection");
+    await act(async () => type(field(w, "Username"), "carol"));
+    await fail(new Error("Old account failed"));
+    expect(w.box.querySelector(".db-form .db-error")).toBeNull();
+    await w.press("Test connection");
+    expect(w.box.querySelector(".db-superuser")).not.toBeNull();
   } finally {
     await w.close();
   }
