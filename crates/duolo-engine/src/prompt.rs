@@ -134,12 +134,16 @@ pub fn is_choosing(screen: &str, spec: &duolo_agent::Screen) -> bool {
     (options >= 2 && marked) || lines.iter().any(|l| spec.choosing.iter().any(|m| l.to_lowercase().contains(m)))
 }
 
+/// The bottom `rows` of the screen.
+pub fn last_rows(screen: &str, rows: usize) -> String {
+    let lines: Vec<&str> = screen.lines().collect();
+    lines[lines.len().saturating_sub(rows)..].join("\n")
+}
+
 /// The words this agent shows while it waits for the user to choose (its `choosing`) are on the bottom of the
 /// screen, where its dialogs are (`rows`): an Enter there would choose for the user.
 pub fn shows_choosing_words(screen: &str, spec: &duolo_agent::Screen, rows: usize) -> bool {
-    let lines: Vec<&str> = screen.lines().collect();
-    let bottom = &lines[lines.len().saturating_sub(rows)..];
-    bottom.iter().any(|l| {
+    last_rows(screen, rows).lines().any(|l| {
         let l = clean(l).to_lowercase();
         spec.choosing.iter().any(|m| !m.is_empty() && l.contains(m.as_str()))
     })

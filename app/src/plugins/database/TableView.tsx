@@ -99,10 +99,26 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
   const keys = useMemo(() => columns?.filter((c) => c.key) ?? [], [columns]);
   const at = (column: string) => page?.result.columns.indexOf(column) ?? -1;
   /** Without a key a row can't be told from another like it. */
-  const editable = editsRows(driver.kind) && keys.length > 0 && !keys.some((c) => isBinary(c.type)) && !saving;
+  const hasKey = keys.length > 0 && !keys.some((c) => isBinary(c.type));
+  const editable = editsRows(driver.kind) && hasKey && !busy && !saving;
   const starts = page?.starts ?? [0];
   const first = starts[starts.length - 1];
   const shown = useMemo(() => (columns && page ? page.result.columns.map((c, index) => ({ index, column: columns.find((x) => x.name === c) ?? { name: c, type: "", nullable: false, key: false } })).filter(({ column }) => !hidden.includes(column.name)) : []), [columns, page, hidden]);
+  const toggleColumn = (name: string) => {
+    const next = hidden.includes(name) ? hidden.filter((h) => h !== name) : [...hidden, name];
+    // Grid positions count only visible columns. Keep pointing at the same field, or close it.
+    const names = page?.result.columns.filter((c) => !next.includes(c)) ?? [];
+    const move = (cell: Cell) => {
+      const column = names.indexOf(shown[cell.column]?.column.name);
+      return column < 0 ? null : { row: cell.row, column };
+    };
+    if (cursor) setCursor(move(cursor));
+    if (value) {
+      const cell = move(value.cell);
+      setValue(cell && { result: value.result, cell });
+    }
+    update({ hidden: next });
+  };
   /** Rows as read, with the changes over them; those added come last. */
   const rows = useMemo(() => {
     if (!page) return [];
@@ -144,7 +160,8 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
     if (state === "added") return change({ ...edits, added: edits.added.map((r) => (r.id === key ? { ...r, values: { ...r.values, [column]: to } } : r)) });
     const read = page!.result.rows[row][at(column)];
     const mine = { ...edits.changed[key], [column]: to };
-    const was = { ...edits.was[key], [column]: read };
+    // A refresh may have read somebody else's change underneath our draft.
+    const was = { [column]: read, ...edits.was[key] };
     // Back to what it was: nothing to save.
     if (read === to) {
       delete mine[column];
@@ -154,7 +171,20 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
     const { [key]: __, ...othersWas } = edits.was;
     change({ ...edits, ...(Object.keys(mine).length ? { changed: { ...others, [key]: mine }, was: { ...othersWas, [key]: was } } : { changed: others, was: othersWas }) });
   };
-  const typed = (row: number, column: Column, text: string) => set(row, column.name, text === "" && column.nullable && !isText(column.type) ? null : text);
+  const typed = ({ row, column }: Cell, text: string) => {
+    const before = rows[row].cells[column] ?? "";
+    // A textarea reads every line ending as LF. Keep the original breaks, even in a mixed value.
+    if (before.includes("\r")) {
+      const breaks = before.match(/\r\n?|\n/g)!;
+      let i = 0;
+      const restored = text.replace(/\n/g, () => breaks[i++] ?? breaks[0]);
+      // Deleting the text between a CR and an LF must not turn two breaks into one.
+      if (restored.replace(/\r\n?/g, "\n") === text) text = restored;
+    }
+    if (text === before) return;
+    const field = shown[column].column;
+    set(row, field.name, text === "" && field.nullable && !isText(field.type) ? null : text);
+  };
   const canEdit = ({ row, column }: Cell) => {
     const r = rows[row];
     return editable && !!r && r.key !== null && r.state !== "removed" && !r.cut?.has(column) && !isBinary(shown[column].column.type);
@@ -175,7 +205,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
     if (!editable) return;
     change({ ...edits, added: [...edits.added, { id: crypto.randomUUID(), values: {} }] });
     setSelected([rows.length]);
-    setCursor({ row: rows.length, column: 0 });
+    setCursor(shown.length ? { row: rows.length, column: 0 } : null);
     requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(".db-grid")?.focus());
   };
   const statements = useMemo(() => {
@@ -309,7 +339,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
                       {columns?.map((c) => (
                         <label key={c.name} className="menu-item">
                           <input type="checkbox" className="db-check" checked={!hidden.includes(c.name)}
-                            onChange={() => update({ hidden: hidden.includes(c.name) ? hidden.filter((h) => h !== c.name) : [...hidden, c.name] })} />
+                            onChange={() => toggleColumn(c.name)} />
                           <span className="ellipsis mono">{c.name}</span>
                           <span className="meta">{c.type}</span>
                         </label>
@@ -353,7 +383,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
                 sort={sort}
                 onSort={(column) => update({ sort: sort?.column !== column ? { column, down: false } : sort.down ? null : { column, down: true }, passing: false })}
                 editable={canEdit}
-                onEdit={({ row, column }, text) => typed(row, shown[column].column, text)}
+                onEdit={typed}
                 onRemove={editable ? () => remove() : undefined}
                 onInspect={() => setInspecting(!inspecting)}
                 onOpen={(c) => setValue({ result: page.result, cell: c })}
@@ -379,13 +409,13 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
                   readOnly: readonly,
                   spellCheck: false,
                   onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-                    if (!readonly && e.currentTarget.value !== (v ?? "")) typed(cursor.row, column, e.currentTarget.value);
+                    if (!readonly) typed({ row: cursor.row, column: i }, e.currentTarget.value);
                   },
                 };
                 return (
                   <label key={column.name}>
                     <span>{column.name}<small>{column.type}</small></span>
-                    {(v?.length ?? 0) > 40 || v?.includes("\n") ? <textarea key={box} {...props} /> : <input key={box} {...props} />}
+                    {(v?.length ?? 0) > 40 || /[\r\n]/.test(v ?? "") ? <textarea key={box} {...props} /> : <input key={box} {...props} />}
                   </label>
                 );
               })}
@@ -395,7 +425,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
       )}
       {cell && page && shown[cell.column] && !doc.structure && (
         <CellValue
-          key={`${cell.row}/${cell.column}`}
+          key={`${cell.row}/${shown[cell.column].index}`}
           name={shown[cell.column].column.name}
           beginning={page.result.rows[cell.row]?.[shown[cell.column].index] ?? ""}
           cut={!!rows[cell.row]?.cut?.has(cell.column)}
@@ -412,7 +442,7 @@ export function TableView({ doc, update, connection, catalog, active, tools, onO
         {!doc.structure && page && (
           <>
             {editsRows(driver.kind) && (
-              <button className="icon-btn" title={t(editable || saving ? "db.addRow" : "db.noKey")} aria-label={t("db.addRow")} disabled={!editable} onClick={add}>
+              <button className="icon-btn" title={t(hasKey ? "db.addRow" : "db.noKey")} aria-label={t("db.addRow")} disabled={!editable} onClick={add}>
                 <Plus size={14} />
               </button>
             )}

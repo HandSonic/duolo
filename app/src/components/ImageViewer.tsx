@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useT } from "../i18n";
+import { useModalFocus } from "../lib/modal";
 
 /**
  * A picture over the whole window: fitted to it, or at its own size after a click on it, to look at the detail.
@@ -11,6 +12,8 @@ import { useT } from "../i18n";
 export function ImageViewer({ src, alt, onClose }: { src: string; alt?: string; onClose(): void }) {
   const t = useT();
   const [zoomed, setZoomed] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  useModalFocus(dialog);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -22,7 +25,15 @@ export function ImageViewer({ src, alt, onClose }: { src: string; alt?: string; 
   }, [onClose]);
   const label = alt || t("chat.image");
   return createPortal(
-    <div className={`scrim image-viewer ${zoomed ? "is-zoomed" : ""}`} role="dialog" aria-label={label} onMouseDown={onClose}>
+    <div
+      ref={dialog}
+      tabIndex={-1}
+      className={`scrim image-viewer ${zoomed ? "is-zoomed" : ""}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+      onMouseDown={onClose}
+    >
       <img
         src={src}
         alt={label}

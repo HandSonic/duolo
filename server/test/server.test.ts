@@ -199,18 +199,23 @@ describe("Duolo server", () => {
 
   it("drops connections that stop answering pings and reports them offline", async () => {
     const instance = await startInstance({ heartbeatMs: 100 });
-    const mac = new Client(macToken, instance.ws);
-    await mac.waitFor((m) => m.type === "hello", "mac hello");
-    // 网络悄悄断了的手机：连接还在，但不再回应 ping。
-    const phone = new Client(phoneToken, instance.ws, undefined, false);
-    await phone.waitFor((m) => m.type === "hello", "phone hello");
-    await mac.waitFor((m) => m.type === "presence" && m.online === true, "phone online");
-    await mac.waitFor((m) => m.type === "presence" && m.online === false, "phone offline");
-    expect(phone.closed).not.toBeNull();
-    // 正常回应 ping 的一直连着。
-    expect(mac.closed).toBeNull();
-    await mac.closeAndWait();
-    await instance.close();
+    try {
+      const mac = new Client(macToken, instance.ws);
+      await mac.waitFor((m) => m.type === "hello", "mac hello");
+      // Heartbeats start before the server finishes looking up peers and sending hello.
+      const phone = new Client(phoneToken, instance.ws, undefined, false);
+      const pong = (data: Buffer) => phone.socket.pong(data);
+      phone.socket.on("ping", pong);
+      await phone.waitFor((m) => m.type === "hello", "phone hello");
+      await mac.waitFor((m) => m.type === "presence" && m.online === true, "phone online");
+      phone.socket.off("ping", pong);
+      await mac.waitFor((m) => m.type === "presence" && m.online === false, "phone offline");
+      await expect.poll(() => phone.closed).not.toBeNull();
+      expect(mac.closed).toBeNull();
+      await mac.closeAndWait();
+    } finally {
+      await instance.close();
+    }
   });
 
   it("relays transient messages only to online devices and never stores them", async () => {

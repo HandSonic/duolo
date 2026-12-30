@@ -23,6 +23,13 @@ export function addressOf(typed: string): string | null {
   }
 }
 
+/** A wildcard tells where the server listens. Both browsers need an address to reach it. */
+async function pageUrl(task: number, url: string): Promise<string> {
+  const link = new URL(await reachableUrl(task, url));
+  if (link.hostname === "0.0.0.0" || link.hostname === "[::]") link.hostname = "localhost";
+  return link.href;
+}
+
 const NOWHERE: Visited = { urls: [], at: -1, opened: 0 };
 
 type Shown = { state: "loading" | "refused" | "unreachable" } | { state: "page"; src: string };
@@ -74,15 +81,13 @@ export function BrowserPane({
     setShown({ state: "loading" });
     let current = true;
     const load = async () => {
-      const link = new URL(await reachableUrl(task, url));
-      // Where a server listens, not where it is reached.
-      if (link.hostname === "0.0.0.0" || link.hostname === "[::]") link.hostname = "localhost";
+      const link = await pageUrl(task, url);
       // A site elsewhere may answer only through the system's proxy, which the webview uses and this question doesn't.
-      const refused = await api.refusesFrames(link.href).catch((err) => {
-        if (localPort(link.href) !== null) throw err;
+      const refused = await api.refusesFrames(link).catch((err) => {
+        if (localPort(link) !== null) throw err;
         return false;
       });
-      if (current) setShown(refused ? { state: "refused" } : { state: "page", src: link.href });
+      if (current) setShown(refused ? { state: "refused" } : { state: "page", src: link });
     };
     load().catch(() => current && setShown({ state: "unreachable" }));
     return () => {
@@ -96,7 +101,7 @@ export function BrowserPane({
     if (address) go(address);
   };
   const move = (by: number) => onVisited({ ...visited, at: visited.at + by });
-  const outside = () => url && void reachableUrl(task, url).then(api.openUrl).catch(onError);
+  const outside = () => url && void pageUrl(task, url).then(api.openUrl).catch(onError);
   const site = url ? new URL(url).host : "";
 
   return (

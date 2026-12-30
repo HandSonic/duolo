@@ -1,10 +1,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import "../styles.css";
 import { api, type Agent, type AgentPlugin, type Task } from "../lib/api";
+import { dropImages } from "../lib/images";
 import { loadPlugins } from "../lib/plugins";
 import { onSetupRequest } from "../lib/setup";
 import type { Voice } from "../lib/voice";
@@ -59,6 +60,31 @@ async function show(account: string | null, kind = "toy", override: Partial<Task
     </TaskContext>,
   ));
 }
+
+it("sends a home shortcut without taking the message or images being drafted", async () => {
+  mockConvertFileSrc("macos");
+  vi.mocked(api.taskEvents).mockResolvedValue([]);
+  const image = { id: "sketch", mime: "image/png", width: 32, height: 24 };
+  vi.spyOn(api, "saveImageFile").mockResolvedValue(image);
+  const entry = { id: "check", icon: "eye", title: "Check", body: "", say: "Check progress", send: true };
+  vi.spyOn(api, "botHome").mockResolvedValue({
+    quick: [entry.id], groups: [{ id: "work", title: "Work", entries: [entry] }],
+    patrols: [], wakes: [], patrolledAt: null, askPatrols: false,
+  });
+  const execute = vi.spyOn(api, "execute").mockResolvedValue({ ok: true });
+  await show(null, "toy", {}, null);
+  const input = document.querySelector<HTMLTextAreaElement>(".chat-input textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "My draft");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    dropImages(["sketch.png"]);
+  });
+  await click(button(".bot-home-chip"));
+  expect(execute).toHaveBeenCalledWith({ type: "send_message", task: 7, text: entry.say });
+  expect(input.value).toBe("My draft");
+  await click(button(".chat-send"));
+  expect(execute).toHaveBeenLastCalledWith({ type: "send_message", task: 7, text: "My draft", images: [image] });
+});
 
 it("opens from the bot composer or its error, reads lazily and switches only the bot after confirmation", async () => {
   await show(null);

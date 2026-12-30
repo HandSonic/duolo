@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 import { afterEach, expect, it, vi } from "vitest";
 
 import "../styles.css";
@@ -370,4 +371,28 @@ it("puts the accounts in another order by dragging, or with the arrow keys", asy
   order.mockClear();
   await act(async () => void grips()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
   expect(order).not.toHaveBeenCalled();
+});
+
+it("withdraws the remove action when the account becomes the default while its menu is open", async () => {
+  mockIPC(() => undefined, { shouldMockEvents: true });
+  vi.spyOn(api, "agentPlugins").mockResolvedValue([
+    { id: "toy", name: "Toy", accounts: true } as Awaited<ReturnType<typeof api.agentPlugins>>[number],
+  ]);
+  await loadPlugins();
+  vi.spyOn(api, "autoSwitchAccount").mockResolvedValue(true);
+  vi.spyOn(api, "freshSessionOnSwitch").mockResolvedValue(false);
+  vi.spyOn(api, "agentUsage").mockResolvedValue([]);
+  const accounts = ["", "/b"].map((id) => ({ id, source: id ? "duolo" : "default", email: "", signedIn: true, chosen: !id }));
+  const list = vi.spyOn(api, "agentAccounts").mockResolvedValue(accounts);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<AccountSettings onError={vi.fn()} />));
+  const open = () => act(async () => document.querySelectorAll<HTMLElement>(".account-row > .icon-btn")[1].click());
+  await open();
+  expect(document.querySelector(".context-menu")?.textContent).toContain("Remove account");
+  list.mockResolvedValue(accounts.map((a) => ({ ...a, chosen: !a.chosen })));
+  await act(async () => emit("accounts-switched"));
+  expect(document.querySelectorAll(".account-row")[1].classList.contains("is-chosen")).toBe(true);
+  expect(document.querySelector(".context-menu")).toBeNull();
+  await open();
+  expect(document.querySelector(".context-menu")?.textContent).not.toContain("Remove account");
 });

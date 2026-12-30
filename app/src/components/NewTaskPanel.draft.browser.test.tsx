@@ -8,6 +8,7 @@ import { api, type Image, type IssueDraft, type Project, type Snapshot, type Sur
 import { dropImages } from "../lib/images";
 import { loadPlugins } from "../lib/plugins";
 import { loadBundledPlugins } from "../lib/bundledPlugins";
+import { loadPluginUi } from "../plugins/views";
 import { newTaskDraftKey, openTaskPanel, readNewTaskDraft, saveNewTaskDraft, type NewTaskDraft } from "../lib/newTaskDraft";
 import type { Voice } from "../lib/voice";
 import { NewTaskPanel } from "./NewTaskPanel";
@@ -189,6 +190,14 @@ async function draftPanel() {
 }
 
 describe("new task panel draft", () => {
+  it("quotes file mentions containing spaces when attaching several files", async () => {
+    const host = await open();
+    type(host, "Read");
+    mockIPC((cmd) => cmd === "plugin:dialog|open" ? ["/work/my docs/report.txt", "/work/next.ts"] : undefined);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Attach files"]')!.click());
+    expect(input(host).value).toBe('Read @"/work/my docs/report.txt" @/work/next.ts ');
+  });
+
   it("uses the new Auto account even when sign-in checks are slow", async () => {
     const { host, create, draw, changeAuto, click } = await draftPanel();
     await click(".model-picker .chip");
@@ -410,6 +419,44 @@ describe("new task panel draft", () => {
     expect(saved()).toMatchObject({ project: "a", text: "A request" });
   });
 
+  it("keeps the writer's instructions when replacing and removing a linked issue", async () => {
+    await loadPluginUi((View) => View, vi.fn());
+    const host = await open();
+    const own = "Use the staging database.";
+    type(host, own);
+    vi.spyOn(api, "pluginCall").mockResolvedValue([]);
+    vi.spyOn(api, "githubIssue").mockResolvedValueOnce(issue).mockResolvedValueOnce({
+      ...issue, prompt: "Fix logout (#43)", issue: { ...issue.issue, number: 43 },
+    });
+    const link = async (number: string) => {
+      act(() => host.querySelector<HTMLButtonElement>(".issue-anchor .tool-btn")!.click());
+      const box = host.querySelector<HTMLInputElement>(".issue-anchor input")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, number);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    };
+    await link("#42");
+    expect(input(host).value).toBe(issue.prompt + "\n\n" + own);
+    type(host, input(host).value + "\n");
+    await link("#43");
+    expect(input(host).value).toBe("Fix logout (#43)\n\n" + own + "\n");
+    type(host, input(host).value + "Check the logs.");
+    act(() => host.querySelector<HTMLButtonElement>(".issue-chip button")!.click());
+    expect(input(host).value).toBe(own + "\nCheck the logs.");
+    expect(chip(host)).toBeNull();
+  });
+
+  it("preserves changes to the issue description itself when unlinking", async () => {
+    const text = "Reproduce the login (#42)\n\nUse staging.";
+    save(a, { text, issue: { repo: "/work/a", draft: issue, filled: issue.prompt + "\n\nUse staging." } });
+    const host = await open();
+    act(() => host.querySelector<HTMLButtonElement>(".issue-chip button")!.click());
+    expect(input(host).value).toBe(text);
+    expect(chip(host)).toBeNull();
+  });
+
   it("keeps the issue it was filled from", async () => {
     save(a, { text: issue.prompt, issue: { repo: "/work/a", draft: issue, filled: issue.prompt } });
     const onCreate = vi.fn(async () => true);
@@ -419,6 +466,46 @@ describe("new task panel draft", () => {
     enter(host);
     await act(async () => {});
     expect(onCreate.mock.calls[0]).toMatchObject(["a", issue.prompt, { repo: "/work/a", issue: issue.issue }]);
+  });
+
+  it("waits for a pasted issue before starting the task", async () => {
+    const { loadPluginUi } = await import("../plugins/views");
+    await loadPluginUi((View) => View, vi.fn());
+    save(a, { text: issue.prompt, issue: { repo: "/work/a", draft: issue, filled: issue.prompt } });
+    vi.spyOn(api, "pluginCall").mockResolvedValue([]);
+    let stale!: (draft: IssueDraft) => void;
+    let resolve!: (draft: IssueDraft) => void;
+    const lookup = vi.spyOn(api, "githubIssue")
+      .mockReturnValueOnce(new Promise((done) => { stale = done; }))
+      .mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    const onCreate = vi.fn(async () => true);
+    const host = await open(onCreate);
+    act(() => host.querySelector<HTMLButtonElement>(".issue-anchor .tool-btn")!.click());
+    const box = host.querySelector<HTMLInputElement>(".issue-anchor input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "#43");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    act(() => host.querySelector<HTMLButtonElement>(".issue-chip button")!.click());
+    expect(input(host).value).toBe("");
+    const data = new DataTransfer();
+    data.setData("text/plain", issue.issue.url);
+    act(() => {
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      input(host).dispatchEvent(Object.assign(paste, { clipboardData: data }));
+    });
+    expect(lookup).toHaveBeenCalledTimes(2);
+    await act(async () => stale({ ...issue, prompt: "Stale request" }));
+    expect(input(host).value).toBe("");
+    enter(host);
+    await act(async () => {});
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(host.querySelector<HTMLButtonElement>(".send-btn")!.disabled).toBe(true);
+    await act(async () => resolve(issue));
+    enter(host);
+    await act(async () => {});
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", issue.prompt, { issue: issue.issue }]);
   });
 
   it("isn't another project's that had the same id", async () => {
@@ -530,6 +617,37 @@ describe("new task panel draft", () => {
     expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/web", repos: ["/work/a/api"], base: null, bases: {} }]);
   });
 
+  it("only changes the main repository on a completed drag", async () => {
+    reposA = ["/work/a/api", "/work/a/web"];
+    const host = await open();
+    const toggle = () => act(async () => host.querySelector<HTMLButtonElement>(".chip[title='Repositories to change']")!.click());
+    const primary = () => host.querySelector(".repo-pill")!.firstChild!.textContent;
+    const down = () => act(() => {
+      host.querySelector(".scope-grip")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    const move = () => act(() => { window.dispatchEvent(new MouseEvent("mousemove", { clientY: window.innerHeight })); });
+    const up = () => act(() => { window.dispatchEvent(new MouseEvent("mouseup")); });
+    await toggle();
+    down();
+    up();
+    expect(primary()).toBe("api");
+    down();
+    move();
+    act(() => { input(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    up();
+    expect(primary()).toBe("api");
+    await toggle();
+    down();
+    move();
+    act(() => { window.dispatchEvent(new Event("blur")); });
+    up();
+    expect(primary()).toBe("api");
+    down();
+    move();
+    up();
+    expect(primary()).toBe("web");
+  });
+
   it("keeps each repository's branch when the order changes", async () => {
     reposA = ["/work/a/api", "/work/a/web"];
     const onCreate = vi.fn(async () => true);
@@ -611,6 +729,19 @@ describe("new task panel draft", () => {
     expect(host.querySelector(".new-task-head .project-chip")?.textContent).toBe("b");
   });
 
+  it("restores a small project's default repositories after visiting Quick task", async () => {
+    reposA = ["/work/a/api", "/work/a/web"];
+    const onCreate = vi.fn(async () => true);
+    const host = await open(onCreate);
+    expect(host.querySelectorAll(".repo-pill")).toHaveLength(2);
+    await pick(host, "Quick task");
+    act(() => host.querySelector<HTMLButtonElement>(".project-chip")!.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>(".menu-item")].find((m) => m.textContent?.trim() === "a")!.click());
+    enter(host);
+    await act(async () => {});
+    expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/api", repos: ["/work/a/web"] }]);
+  });
+
   it("changes only the first of a folder of many repositories until more are chosen", async () => {
     reposA = ["/work/a/r1", "/work/a/r2", "/work/a/r3", "/work/a/r4", "/work/a/r5"];
     const onCreate = vi.fn(async () => true);
@@ -639,6 +770,30 @@ describe("new task panel draft", () => {
       expect(rect.right).toBeLessThanOrEqual(slotRect.right);
     }
     expect(slot.scrollWidth).toBeLessThanOrEqual(slot.clientWidth);
+  });
+
+  it("never submits the suggested branch of a previous request", async () => {
+    vi.spyOn(api, "plugins").mockResolvedValue({
+      ...await api.plugins(), natives: [{ point: "naming_providers", native: "branch_names", plugin: "naming" }],
+    });
+    await loadBundledPlugins();
+    vi.spyOn(api, "suggestBranch").mockResolvedValueOnce("fix/login").mockResolvedValue(null);
+    const onCreate = vi.fn(async () => true);
+    const host = await open(onCreate);
+    vi.useFakeTimers();
+    try {
+      type(host, "Fix login");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(host.querySelector(".branch-chip")!.textContent).toBe("fix/login");
+      type(host, "Export orders");
+      expect(host.querySelector(".branch-chip")!.textContent).not.toBe("fix/login");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      enter(host);
+      await act(async () => {});
+      expect(onCreate.mock.calls[0]).toMatchObject(["a", "Export orders", { branch: null }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("works right on the branch picked, or on a new one from it", async () => {

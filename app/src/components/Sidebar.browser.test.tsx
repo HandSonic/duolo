@@ -6,10 +6,12 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import "../styles.css";
 import { App } from "../App";
-import type { Snapshot, Task } from "../lib/api";
+import { api, type Snapshot, type Task } from "../lib/api";
 import { remoteTask, resetHosts, type HostInfo, type HostStatus } from "../lib/hosts";
 import { loadLayout, saveLayout } from "../lib/layout";
 import { isMac } from "../lib/platform";
+import { requestShell } from "../lib/shellPanel";
+import { forgetSidePanelState, loadSidePanelState, requestSidePanel } from "../lib/sidePanel";
 import { markAccessSeen } from "../lib/systemAccess";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -113,6 +115,7 @@ function mockApp(tasks: Task[], servers: HostInfo[] = [], theirs: Task[] = []) {
       if (cmd === "account_plugins") return { tokens: false, usage: false };
       if (cmd === "agent_defaults") return { writer: "writer", reviewer: "reader", permission: "own", surface: "terminal" };
       if (cmd === "task_toolbar") return { hidden: [], order: [] };
+      if (cmd === "task_files") return { entries: [], truncated: false };
       if (cmd === "bot_home") return { patrols: [], recent: [] };
       if (cmd === "system_locale") return "en";
       if (cmd === "settings" || cmd === "launch_settings") {
@@ -136,6 +139,32 @@ function shortcutEvent(code: string) {
     cancelable: true,
   });
 }
+
+it("reuses the opening terminal when switching tabs and docking before the shell arrives", async () => {
+  const task = makeTask(34, "Slow shell");
+  mockApp([task]);
+  let complete!: (id: number) => void;
+  const pending = new Promise<number>((resolve) => { complete = resolve; });
+  const open = vi.spyOn(api, "openShell").mockReturnValue(pending);
+  try {
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root!.render(<App />));
+    await vi.waitFor(() => expect(loadLayout().task).toBe(task.id));
+
+    await act(async () => requestShell(task.id, "toggle"));
+    await act(async () => requestSidePanel(task.id, { type: "open", tab: "files" }));
+    await act(async () => requestSidePanel(task.id, { type: "open", tab: "terminal" }));
+    await act(async () => document.querySelector<HTMLButtonElement>(".sp-head-actions button")!.click());
+    await act(async () => complete(42));
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(loadSidePanelState(task.id)).toMatchObject({ terminalDocked: true, tabs: ["files"], active: "files" });
+    expect(document.querySelector(".shell-panel")).not.toBeNull();
+  } finally {
+    open.mockRestore();
+    forgetSidePanelState(task.id);
+  }
+});
 
 it("toggles the sidebar via button and Cmd/Ctrl+Shift+B, persists state, and auto-expands on search", async () => {
   mockApp([makeTask(1, "First task", "needs_input")]);
@@ -211,6 +240,29 @@ it("keeps its icons inside a narrow sidebar, and lets the open search take their
   expect(buttons()).toHaveLength(count);
 });
 
+it("keeps the pane enlarged when replacing its task from the sidebar", async () => {
+  saveLayout({ task: 41, grid: [41, 42], ratio: 0.5, sizes: null });
+  mockApp([makeTask(41, "Original"), makeTask(42, "Neighbor"), makeTask(43, "Replacement")]);
+  const host = document.body.appendChild(document.createElement("div"));
+  host.style.cssText = "width: 1500px; height: 700px;";
+  root = createRoot(host);
+  await act(async () => root!.render(<App />));
+  const panes = () => [...host.querySelectorAll<HTMLElement>("[data-pane-task]")].map((p) => Number(p.dataset.paneTask));
+  await vi.waitFor(() => expect(panes()).toEqual([41, 42]));
+
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-pane-task="41"] button[title^="Enlarge this pane"]')!.click());
+  expect(panes()).toEqual([41]);
+  const row = (name: string) =>
+    [...host.querySelectorAll<HTMLElement>(".sidebar .task-row")].find((el) => el.textContent?.includes(name))!;
+  await act(async () => row("Replacement").click());
+  expect(loadLayout()).toMatchObject({ task: 43, grid: [43, 42] });
+  expect(panes()).toEqual([43]);
+  await act(async () => host.querySelector<HTMLButtonElement>('button[title^="Back to all panes"]')!.click());
+  expect(panes()).toEqual([43, 42]);
+  await act(async () => row("Original").click());
+  expect(panes()).toEqual([41, 42]);
+});
+
 it("clears macOS traffic lights when collapsed and only pads the top-left pane in split view", async () => {
   document.documentElement.classList.add("mac");
   localStorage.setItem("duolo.sidebarCollapsed", "1");
@@ -271,4 +323,47 @@ it("opens this computer's latest task when the server of the last one can't be r
   expect(back).toEqual({ opened: back.last, shown: true, last: back.last });
   expect(await start({ state: "failed", error }, [])).toMatchObject({ opened: 2, shown: true });
   expect(await start(connected, [makeTask(8, "Another")])).toMatchObject({ shown: true });
+});
+
+async function pressEnter(element: Element) {
+  await act(async () => {
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+}
+
+it("keeps the current task when Enter targets another row's menu or shell close button", async () => {
+  const other = makeTask(31, "Other task");
+  other.agents.push({ ...other.agents[0], id: 1, role: "shell" });
+  mockApp([other, makeTask(32, "Current task")]);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<App />));
+  await vi.waitFor(() => expect(loadLayout().task).toBe(32));
+
+  const row = document.querySelector('.sidebar [data-part="task-row"]:not(.is-current)')!;
+  await pressEnter(row.querySelector(".row-actions button")!);
+  expect(loadLayout().task).toBe(32);
+  await pressEnter(document.querySelector(".sidebar .shell-row button")!);
+  expect(loadLayout().task).toBe(32);
+  await pressEnter(row);
+  expect(loadLayout().task).toBe(31);
+});
+
+it("only selects a shell on Enter when the tab itself is the target, docked or undocked", async () => {
+  const task = makeTask(33, "Shells");
+  for (const id of [1, 2]) task.agents.push({ ...task.agents[0], id, role: "shell", status: "running" });
+  mockApp([task]);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<App />));
+  await vi.waitFor(() => expect(document.querySelectorAll(".shell-tab")).toHaveLength(2));
+
+  for (const selector of [".shell-tab", ".sp-tab"]) {
+    const background = document.querySelector(selector + '[aria-selected="false"]')!;
+    await pressEnter(background.querySelector("button")!);
+    expect(background.getAttribute("aria-selected")).toBe("false");
+    await pressEnter(background);
+    expect(background.getAttribute("aria-selected")).toBe("true");
+    if (selector === ".shell-tab") {
+      await act(async () => document.querySelector<HTMLButtonElement>(".shell-tabs .grow + button")!.click());
+    }
+  }
 });

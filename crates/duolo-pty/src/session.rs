@@ -215,6 +215,7 @@ impl SessionSpec {
     fn command(&self) -> Result<CommandBuilder> {
         let spec = self;
         let program = duolo_core::process::resolve(&spec.program);
+        let path = duolo_core::process::search_path_for(&program);
         let mut cmd = if let Some((program, script)) = duolo_core::process::npm_shim(&program) {
             // An npm shim only runs node on the package's script, or the package's native program: started directly,
             // arguments with line breaks (an agent's instructions) or quotes (JSON) get through, which cmd.exe
@@ -245,7 +246,7 @@ impl SessionSpec {
         cmd.env("COLORTERM", "truecolor");
         // Always given: on Windows portable-pty would otherwise put the registry's PATH in place of Duolo's, losing
         // what the one Duolo was started with has on top (a Node put first by the terminal it was started from).
-        if let Some(path) = duolo_core::process::search_path().or_else(|| std::env::var_os("PATH")) {
+        if let Some(path) = path.or_else(|| std::env::var_os("PATH")) {
             cmd.env("PATH", path);
         }
         // The login shell's variables read after startup (API keys, proxies); the spec's own still win.
@@ -438,6 +439,7 @@ impl Session {
                 }
                 Err(err) => {
                     eprintln!("the holder didn't start {program}: {err:#}");
+                    duolo_core::errors::failed("agent.hold", &err);
                     // At hand for `Session::start_here`, which is called under a lock.
                     duolo_core::process::find_before_start(&program);
                     link.give_up();
@@ -783,6 +785,12 @@ impl Session {
             Some(Reported::Working) if self.turn_over.load(Ordering::Relaxed) => Some(Reported::Done),
             _ => reported,
         }
+    }
+
+    /// Its turn is over ([`Session::reported`] says done) with commands left running in the background, which end with it.
+    pub fn commands_left(&self) -> bool {
+        let reported = self.reported.lock().unwrap_or_else(|p| p.into_inner());
+        *reported == Some(Reported::Working) && self.turn_over.load(Ordering::Relaxed)
     }
 
     /// Its hooks say the turn ended with only commands left running in the background (`true`), or that a turn
@@ -1197,6 +1205,7 @@ fn spawn_reader(mut reader: Box<dyn Read + Send>, output: Output) {
             let mut status = Scanner::default();
             loop {
                 match reader.read(&mut buf) {
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let mut bytes = std::borrow::Cow::Borrowed(&buf[..n]);
@@ -1361,9 +1370,10 @@ mod tests {
                       printf '\\033]7501;state=working\\007'; sleep 10";
         let mut session = Session::spawn(spec("sh", &["-c", script])).unwrap();
         wait_until(|| session.working_reports() == 1);
+        assert!(!session.commands_left());
         session.set_turn_over(true);
         assert_eq!(session.state(), AgentState::Idle);
-        assert!(session.is_ready_for_input());
+        assert!(session.is_ready_for_input() && session.commands_left());
         session.write(b"x").unwrap();
         wait_until(|| session.working_reports() == 2);
         assert_eq!(session.state(), AgentState::Idle, "still only the command: it says working again");
@@ -1374,6 +1384,7 @@ mod tests {
         session.write(b"x").unwrap();
         wait_until(|| *session.reported.lock().unwrap() == Some(Reported::Done));
         session.set_turn_over(true);
+        assert!(!session.commands_left(), "they ended");
         session.write(b"x").unwrap();
         wait_until(|| session.working_reports() == 3);
         assert_eq!(session.state(), AgentState::Running, "said late, it doesn't hide the next turn");
@@ -1509,6 +1520,43 @@ mod tests {
         assert!(s.with_screen(|scr| scr.contents().contains("bottom")));
         assert!(!s.with_view(|scr| scr.contents().contains("bottom")), "the user's view");
         assert_eq!(s.scrollback(), 20, "kept where they are");
+    }
+
+    #[test]
+    fn an_interrupted_read_does_not_end_the_output() {
+        struct InterruptedOnce {
+            interrupted: bool,
+            data: &'static [u8],
+        }
+        impl Read for InterruptedOnce {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                self.data.read(buf)
+            }
+        }
+
+        let output = Output {
+            writer: spawn_writer(Box::new(std::io::sink()), Arc::default()),
+            terminal: Arc::new(Mutex::new(new_parser(Size::new(10, 40), 0))),
+            activity: Arc::new(Activity {
+                origin: Instant::now(),
+                last_output_ms: AtomicU64::new(0),
+                reader_done: AtomicBool::new(false),
+            }),
+            tap: Arc::default(),
+            reported: Arc::default(),
+            working_reports: Arc::default(),
+            turn_over: Arc::default(),
+            hook: None,
+        };
+        let terminal = Arc::clone(&output.terminal);
+        let activity = Arc::clone(&output.activity);
+        spawn_reader(Box::new(InterruptedOnce { interrupted: false, data: b"last lines" }), output);
+        wait_until(|| activity.reader_done.load(Ordering::Acquire));
+        assert_eq!(terminal.lock().unwrap().screen().contents(), "last lines");
     }
 
     #[test]

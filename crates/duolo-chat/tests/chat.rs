@@ -36,10 +36,12 @@ fn bare(entry: Entry) -> Entry {
     }
 }
 
-/// Takes updates until `done`.
+/// Takes updates until `done`, and those that came before what it was waiting for: the last ones may come between taking
+/// the updates and looking at the status.
 fn until(chat: &mut Chat, what: &str, mut done: impl FnMut(&mut Chat, &[Update]) -> bool) -> Vec<Update> {
     let deadline = Instant::now() + Duration::from_secs(180);
     let mut all = Vec::new();
+    let mut is_done = false;
     loop {
         // What it thought, and what each call was given and gave back, have tests of their own (`src/`).
         let updates = chat.take_updates().into_iter().map(|update| match update {
@@ -48,8 +50,12 @@ fn until(chat: &mut Chat, what: &str, mut done: impl FnMut(&mut Chat, &[Update])
             other => other,
         });
         all.extend(updates.filter(|u| !matches!(u, Update::Entry(Entry::Thought(_)) | Update::Place { .. })));
-        if done(chat, &all) {
+        if is_done {
             return all;
+        }
+        is_done = done(chat, &all);
+        if is_done {
+            continue;
         }
         assert!(Instant::now() < deadline, "timed out waiting for {what}: {all:#?} {:?}", chat.status());
         std::thread::sleep(Duration::from_millis(20));
@@ -204,11 +210,15 @@ fn compacting_empties_the_context() {
     let mut c = chat("claude-compact.txt", Spec { protocol: Protocol::Claude, ..Spec::default() });
     until(&mut c, "the session", |c, _| c.status() == Status::Idle);
     c.send("Answer only OK.");
-    until(&mut c, "the first turn", |c, u| !u.is_empty() && c.status() == Status::Idle);
+    // The turn can finish between taking updates and checking the status.
+    until(&mut c, "the first turn", |c, u| u.contains(&agent("OK")) && c.status() == Status::Idle);
     assert_eq!(c.context().unwrap().tokens, 32_618);
     c.send("/compact");
-    let all = until(&mut c, "summing up", |c, u| !u.is_empty() && c.status() == Status::Idle);
-    assert_eq!(shown(&all)[1..], [Update::Entry(Entry::Compacted)]);
+    let compacted = Update::Entry(Entry::Compacted);
+    let mut all = until(&mut c, "summing up", |c, u| u.contains(&compacted) && c.status() == Status::Idle);
+    // Include anything published between the compact boundary and the idle check.
+    all.extend(c.take_updates());
+    assert_eq!(shown(&all), [sent("/compact", None), compacted]);
     let context = c.context().unwrap();
     assert_eq!((context.tokens, context.window), (11_597, 1_000_000));
 }
@@ -752,10 +762,8 @@ fn full_access_on_claude_and_codex() {
             assert_ne!(c.status(), Status::Asking, "不该问");
             c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
         });
-        assert!(
-            matches!(updates.last(), Some(Update::Entry(Entry::Agent(text))) if text.contains("README.md")),
-            "{updates:#?}"
-        );
+        let said = updates.iter().rfind(|u| **u != Update::Answered);
+        assert!(matches!(said, Some(Update::Entry(Entry::Agent(text))) if text.contains("README.md")), "{updates:#?}");
         c.stop();
     }
 }
@@ -769,11 +777,10 @@ fn codex_turn_and_resumed_thread() {
     assert_eq!((ask.tool.as_str(), ask.target.as_str()), ("Bash", "printf %s hi > hello.txt"));
     assert_eq!(ask.options.len(), 3);
     assert!(c.answer(ask.id, 0));
-    updates.extend(until(&mut c, "the reply", |c, u| {
-        c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
-    }));
+    updates.extend(until(&mut c, "the reply", |c, u| c.status() == Status::Idle && u.contains(&Update::Answered)));
     let thread = "01a212e4-ec52-77d3-a85f-f991647c34b2";
     assert_eq!(updates[0], Update::Session(thread.into()));
+    updates.retain(|u| *u != Update::Answered);
     assert!(
         matches!(updates.last(), Some(Update::Entry(Entry::Agent(text))) if text.contains("README.md")),
         "{updates:#?}"
@@ -1632,6 +1639,144 @@ fn a_chat_tells_the_model_it_works_with_after_it_changed() {
     }
 }
 
+/// The levels ACP sessions list are those of the model they are on; setting one waits for the running turn to end.
+#[test]
+fn acp_changes_model_and_effort_between_turns() {
+    let mut c = chat("models-acp-effort.txt", Spec { protocol: Protocol::Acp, ..Spec::default() });
+    let in_use = |model: &str, effort: Option<&str>| Some((model.to_string(), effort.map(String::from)));
+    let pick = |c: &mut Chat, model: Option<&str>, effort: Option<&str>, then| {
+        c.set_model(model.map(String::from), effort.map(String::from));
+        until(c, "the choice", |c, _| c.model_in_use() == then)
+    };
+    until(&mut c, "the session", |c, _| c.status() == Status::Idle && c.model_in_use().is_some());
+    assert!(c.can_set_model());
+    assert_eq!(c.model_in_use(), in_use("plain", None));
+    assert_eq!(c.model_defaults(), (Some("plain".into()), None));
+
+    let updates = pick(&mut c, Some("think"), Some("high"), in_use("think", Some("high")));
+    let levels = |id: &str| {
+        let mut lists = updates.iter().filter_map(|u| match u {
+            Update::Models(list) => Some(list),
+            _ => None,
+        });
+        lists.next_back().unwrap().iter().find(|m| m.id == id).unwrap().efforts.clone()
+    };
+    assert_eq!(levels("think"), ["low", "high", "max"], "not its default, nor the switch beside it");
+    assert!(levels("plain").is_empty());
+    // One the model doesn't have is not asked for, nor what it is on already.
+    pick(&mut c, Some("think"), Some("ultra"), in_use("think", Some("high")));
+    pick(&mut c, Some("think"), Some("high"), in_use("think", Some("high")));
+    pick(&mut c, Some("think"), None, in_use("think", None));
+    pick(&mut c, None, None, in_use("plain", None));
+    c.send("What was set?");
+    let updates = until(&mut c, "the turn", |c, u| {
+        c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
+    });
+    let set = "Set: model=think effort=high effort=default model=plain.";
+    assert!(updates.contains(&Update::Entry(Entry::Agent(set.into()))), "{updates:?}");
+    c.stop();
+}
+
+/// An agent that only confirms a choice, without the options it has now.
+#[test]
+fn acp_keeps_the_model_it_changed_to_when_only_told_it_is_set() {
+    let mut c = chat("models-acp-confirmed.txt", Spec { protocol: Protocol::Acp, ..Spec::default() });
+    let in_use = |model: &str, effort: Option<&str>| Some((model.to_string(), effort.map(String::from)));
+    until(&mut c, "the session", |c, _| c.status() == Status::Idle && c.model_in_use().is_some());
+    assert_eq!(c.model_in_use(), in_use("one", Some("low")));
+    c.set_model(Some("two".into()), Some("high".into()));
+    until(&mut c, "the model and its level", |c, _| c.model_in_use() == in_use("two", Some("high")));
+    c.set_model(Some("one".into()), None);
+    until(&mut c, "the first model again", |c, _| c.model_in_use() == in_use("one", None));
+    c.send("What was set?");
+    let updates = until(&mut c, "the turn", |c, u| {
+        c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
+    });
+    let set = "Set: model=two effort=high model=one.";
+    assert!(updates.contains(&Update::Entry(Entry::Agent(set.into()))), "{updates:?}");
+    c.stop();
+}
+
+/// An agent whose options name the level only: its models are set apart from them.
+#[test]
+fn acp_lists_the_levels_under_the_model_just_set() {
+    let mut c = chat("models-acp-apart.txt", Spec { protocol: Protocol::Acp, ..Spec::default() });
+    until(&mut c, "the session", |c, _| c.status() == Status::Idle && c.model_in_use().is_some());
+    c.set_model(Some("two".into()), None);
+    let on_two = Some(("two".to_string(), Some("medium".to_string())));
+    let updates = until(&mut c, "the model", |c, _| c.model_in_use() == on_two);
+    let list = updates.iter().rev().find_map(|u| match u {
+        Update::Models(list) => Some(list),
+        _ => None,
+    });
+    let levels: Vec<_> = list.unwrap().iter().map(|m| (m.id.as_str(), m.efforts.join(" "))).collect();
+    assert_eq!(levels, [("one", "low high".to_string()), ("two", "medium max".to_string())]);
+
+    // Only confirmed: the level is the last model's, so the same one is asked for again.
+    let on = |model: &str, level: Option<&str>| Some((model.to_string(), level.map(String::from)));
+    c.set_model(Some("one".into()), Some("medium".into()));
+    until(&mut c, "the first model and its level", |c, _| c.model_in_use() == on("one", Some("medium")));
+    // This one has no levels now, so none is set.
+    c.set_model(Some("two".into()), Some("max".into()));
+    let updates = until(&mut c, "a model without levels", |c, u| {
+        c.model_in_use() == on("two", None) && u.iter().any(|u| matches!(u, Update::Models(_)))
+    });
+    let Some(Update::Models(list)) = updates.last() else { panic!("{updates:?}") };
+    assert!(list[1].efforts.is_empty(), "{list:?}");
+    c.stop();
+}
+
+/// An agent whose models are listed once per level, and chosen apart from it in its options (Antigravity): they go by
+/// the list, also when it tells a change by its options, and no level is offered beside the one in the name.
+#[test]
+fn acp_takes_a_level_in_the_models_id_for_part_of_it() {
+    let spec = Spec { protocol: Protocol::Acp, effort: Some("low".into()), ..Spec::default() };
+    let mut c = chat("models-acp-leveled.txt", spec);
+    let on = |model: &str| Some((model.to_string(), None));
+    let mut updates = until(&mut c, "the session", |c, _| c.status() == Status::Idle && c.model_in_use().is_some());
+    assert_eq!(c.model_in_use(), on("neon-high"), "its level is not set apart");
+    for model in ["carbon-low", "orchestrator"] {
+        c.set_model(Some(model.into()), None);
+        updates.extend(until(&mut c, model, |c, _| c.model_in_use() == on(model)));
+        // The options may come after the reply.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(c.model_in_use(), on(model));
+    }
+    // Changed by a command of its own.
+    c.send("/model neon low");
+    updates.extend(until(&mut c, "the turn", |c, _| c.status() == Status::Idle && c.model_in_use() == on("neon-low")));
+    let lists: Vec<_> =
+        updates.iter().filter_map(|u| if let Update::Models(list) = u { Some(list) } else { None }).collect();
+    assert!(!lists.is_empty() && lists.iter().all(|list| list.len() == 5 && list.iter().all(|m| m.efforts.is_empty())));
+    assert!(refused(&updates).is_empty(), "{updates:?}");
+    c.stop();
+}
+
+#[test]
+fn acp_sets_the_effort_as_the_session_opens() {
+    let open = |spec: Spec| {
+        let mut c = chat("models-acp-effort.txt", Spec { protocol: Protocol::Acp, ..spec });
+        until(&mut c, "the session", |c, _| c.status() == Status::Idle && c.model_in_use().is_some());
+        c.send("What was set?");
+        let updates = until(&mut c, "the turn", |c, u| {
+            c.status() == Status::Idle && u.iter().any(|u| matches!(u, Update::Entry(Entry::Agent(_))))
+        });
+        c.stop();
+        updates.into_iter().find_map(|u| match u {
+            Update::Entry(Entry::Agent(text)) => Some(text),
+            _ => None,
+        })
+    };
+    let effort = |level: &str| Some(level.to_string());
+    let new = Spec { model: Some("think".into()), effort: effort("high"), ..Spec::default() };
+    assert_eq!(open(new).as_deref(), Some("Set: model=think effort=high."));
+    // The model it starts on has no levels.
+    let plain = Spec { effort: effort("high"), ..Spec::default() };
+    assert_eq!(open(plain).as_deref(), Some("Set: ."));
+    let earlier = Spec { session: Some("s-1".into()), require_session: true, ..Spec::default() };
+    assert_eq!(open(Spec { effort: effort("low"), ..earlier }).as_deref(), Some("Set: effort=low."));
+}
+
 #[test]
 fn pi_tells_the_model_it_works_with() {
     let open = |model: Option<&str>| {
@@ -1994,7 +2139,8 @@ fn pi_resumes_with_history_and_waits_through_retries() {
             ..Spec::default()
         },
     );
-    let history = until(&mut c, "the session", |c, _| c.status() == Status::Idle);
+    let refused = Update::ModelRefused("provider/missing".into());
+    let history = until(&mut c, "the session", |c, u| u.contains(&refused) && c.status() == Status::Idle);
     assert_eq!(
         history,
         [
@@ -2004,7 +2150,7 @@ fn pi_resumes_with_history_and_waits_through_retries() {
                 Entry::Tool { tool: "read".into(), target: "README.md".into(), detail: None }
             ]),
             Update::Session("session-1".into()),
-            Update::ModelRefused("provider/missing".into())
+            refused
         ]
     );
     c.send(Outgoing { delivery: Some(41), ..Outgoing::from("Choose") });

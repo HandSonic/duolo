@@ -24,6 +24,7 @@ import {
   Zap,
 } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { mention } from "../lib/filePaths";
 import { isImagePath, pastedImages, useImageDraft } from "../lib/images";
 import { DraftImages } from "./Images";
 
@@ -44,7 +45,9 @@ import {
   type Surface,
 } from "../lib/api";
 import {
+  agentIssue,
   agentOptions,
+  agentRank,
   canSetUp,
   defaultChoice,
   noAgentInstalled,
@@ -195,7 +198,11 @@ export function NewTaskPanel(props: Props) {
   const { repos, repo, setRepo, reload: reloadRepos } = useRepos(quick ? null : project, visible, props.onError);
   // The other repositories the task changes too (a multi-repo task): only those still in the project, not the main.
   const [extraChosen, setExtraChosen] = useState<string[]>(() => (project ? readLastExtra(project) ?? [] : []));
-  useEffect(() => setExtraChosen(project ? readLastExtra(project) ?? [] : []), [project]);
+  const defaulted = useRef(false);
+  useEffect(() => {
+    defaulted.current = false;
+    setExtraChosen(project ? readLastExtra(project) ?? [] : []);
+  }, [project]);
   const extra = quick ? [] : extraChosen.filter((p) => p !== repo && (repos ?? []).some((r) => r.path === p));
   // The repositories the task changes, in order: the first is the main one (issues, the title's repository).
   const chosen = repo ? [repo, ...extra] : [];
@@ -210,10 +217,9 @@ export function NewTaskPanel(props: Props) {
     chosen.includes(path) ? choose(chosen.filter((p) => p !== path)) : choose([...chosen, path]);
   // A project first used here: every repository of a multi-repo project, or of a small group found in its folder.
   // A folder of many unrelated repositories keeps only the first.
-  const defaulted = useRef<string | null>(null);
   useEffect(() => {
-    if (!project || quick || !repos || !repo || defaulted.current === project) return;
-    defaulted.current = project;
+    if (!project || quick || !repos || !repo || defaulted.current) return;
+    defaulted.current = true;
     if (readLastExtra(project) !== null) return;
     if (repos.some((r) => r.extra) || (repos.length >= 2 && repos.length <= ALL_REPOS_UP_TO)) {
       setExtraChosen(repos.map((r) => r.path).filter((p) => p !== repo));
@@ -255,16 +261,24 @@ export function NewTaskPanel(props: Props) {
     }
     return () => { issueRequest.current++; };
   }, [repo, issuesEnabled]);
+  // Strip only an intact issue description. The writer may have edited the request below it.
+  const withoutIssue = () => {
+    const text = promptRef.current;
+    if (!issue) return text;
+    if (text.trim() === issue.prompt.trim()) return "";
+    const prefix = issue.prompt.trimEnd() + "\n\n";
+    return text.startsWith(prefix) ? text.slice(prefix.length) : text;
+  };
   const applyIssue = (draft: IssueDraft) => {
-    const own = promptRef.current.trim() === filled.current?.trim() ? "" : promptRef.current.trim();
-    const text = own ? `${draft.prompt.trimEnd()}\n\n${own}` : draft.prompt;
+    const own = withoutIssue();
+    const text = own.trim() ? `${draft.prompt.trimEnd()}\n\n${own}` : draft.prompt;
     filled.current = text;
     setIssue(draft);
     setPrompt(text);
     refocus();
   };
   const dropIssue = () => {
-    if (promptRef.current === filled.current) setPrompt("");
+    setPrompt(withoutIssue());
     filled.current = null;
     setIssue(null);
     input.current?.focus();
@@ -459,7 +473,7 @@ export function NewTaskPanel(props: Props) {
   const pics = useImageDraft(props.onError, { modal: true, enabled: !shell, hidden: !visible });
   // 项目里没有 git 仓库时也能建：任务直接在项目文件夹里运行（git 是可选的）。
   const resolvingAuto = picksModel && !host && owner === null && automatic?.agent !== choice.writer;
-  const canStart = (!!current || project === QUICK) && (quick || repos !== null) && !resolvingAuto &&
+  const canStart = (!!current || project === QUICK) && (quick || repos !== null) && !resolvingAuto && !loadingIssue &&
     (shell || (!noAgent && !!choice.writer && writerEnabled)) && !creating;
   const submit = async () => {
     if (!canStart || !project || !pics.ready) return;
@@ -519,8 +533,8 @@ export function NewTaskPanel(props: Props) {
     if (images.length > 0) pics.addPaths(images);
     const others = list.filter((f) => !images.includes(f));
     if (others.length > 0) {
-      const refs = others.map((f) => `@${f}`).join(" ");
-      setPrompt((p) => (p && !/\s$/.test(p) ? `${p} ${refs} ` : `${p}${refs} `));
+      const refs = others.map(mention).join("");
+      setPrompt((p) => (p && !/\s$/.test(p) ? `${p} ${refs}` : `${p}${refs}`));
     }
     input.current?.focus();
   };
@@ -1112,38 +1126,31 @@ interface BranchNameState {
  * or for a task from an issue (`fixed`).
  */
 function useBranchName(prompt: string, fixed: boolean, visible: boolean): BranchNameState {
-  const suggestedFor = useRef<string | null>(null);
-  const [suggested, setSuggested] = useState<string | null>(null);
+  const [suggested, setSuggested] = useState<{ text: string; name: string } | null>(null);
+  const text = prompt.trim();
   const [edited, setEdited] = useState<string | null>(null);
   const [naming, setNaming] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    const text = prompt.trim();
     setNaming(false);
-    if (text.length < 4 || fixed) {
-      suggestedFor.current = null;
-      setSuggested(null);
-    }
-    if (!visible || edited !== null || fixed || text.length < 4 || suggestedFor.current === text) return;
+    if (text.length < 4 || fixed) setSuggested(null);
+    if (!visible || edited !== null || fixed || text.length < 4 || suggested?.text === text) return;
     const timer = window.setTimeout(() => {
       setNaming(true);
       api
         .suggestBranch(text)
         .then((name) => {
-          if (active && name) {
-            suggestedFor.current = text;
-            setSuggested(name);
-          }
+          if (active && name) setSuggested({ text, name });
         })
         .catch(() => {})
         .finally(() => active && setNaming(false));
     }, NAMING_DELAY_MS);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [prompt, edited, fixed, visible]);
+  }, [text, edited, fixed, visible, suggested]);
 
   return {
-    value: edited ?? (fixed ? null : suggested),
+    value: edited ?? (!fixed && suggested?.text === text ? suggested.name : null),
     naming: naming && edited === null,
     edited: edited !== null,
     editing,
@@ -1353,6 +1360,8 @@ function ScopeMenu({
   const t = useT();
   const { locale } = useI18n();
   const [dragging, setDragging] = useState<{ path: string; before: string | null } | null>(null);
+  const cancelDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelDrag.current?.(), []);
   const rows = [...chosen.flatMap((p) => repos.filter((r) => r.path === p)), ...repos.filter((r) => !chosen.includes(r.path))];
   const names = chosen.map((p) => repos.find((r) => r.path === p)).filter((r): r is Repo => !!r).map(label);
   const allChosen = repos.length > 0 && repos.every((r) => chosen.includes(r.path));
@@ -1360,8 +1369,12 @@ function ScopeMenu({
   const startDrag = (e: React.MouseEvent, path: string) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    let before: string | null = null;
+    cancelDrag.current?.();
+    const { clientX, clientY } = e;
+    // No movement means a click. Only an actual drag can target the end of the list (null).
+    let before: string | null | undefined;
     const move = (ev: MouseEvent) => {
+      if (before === undefined && Math.hypot(ev.clientX - clientX, ev.clientY - clientY) < 6) return;
       const heads = [...document.querySelectorAll<HTMLElement>("[data-chosen-repo]")];
       before = heads.find((row) => {
         const r = row.getBoundingClientRect();
@@ -1369,16 +1382,22 @@ function ScopeMenu({
       })?.dataset.chosenRepo ?? null;
       setDragging({ path, before });
     };
-    const up = () => {
+    const cancel = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
+      window.removeEventListener("blur", cancel);
+      cancelDrag.current = null;
       setDragging(null);
-      if (before === path) return;
+    };
+    const up = () => {
+      cancel();
+      if (before === undefined || before === path) return;
       const rest = chosen.filter((p) => p !== path);
       const at = before === null ? rest.length : rest.indexOf(before);
       onOrder([...rest.slice(0, at), path, ...rest.slice(at)]);
     };
-    setDragging({ path, before: null });
+    cancelDrag.current = cancel;
+    window.addEventListener("blur", cancel);
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
   };
@@ -1506,15 +1525,14 @@ function NoAgentNotice({ agents, onRecheck }: { agents: AgentOption[]; onRecheck
           {t("newTask.recheck")}
         </button>
       </div>
-      {/* 装了同一个账号的桌面客户端的排在前面：这些用户已经有账号，装上登录就能用。 */}
       {agents
         .filter((a) => a.install)
-        .sort((a, b) => Number(!!b.app) - Number(!!a.app))
+        .sort((a, b) => agentRank(a) - agentRank(b))
         .map((a) => (
           <div key={a.id} className="install-row">
             <AgentIcon kind={a.id} size={14} />
             <div className="grow install-what">
-              {a.app && <span className="install-app">{t("setup.appFound", { app: a.app, agent: a.name })}</span>}
+              {agentRank(a) === 1 && <span className="install-app">{agentIssue(t, a)}</span>}
               <code>{a.install}</code>
             </div>
             <CopyCommand command={a.install} />
@@ -1548,9 +1566,7 @@ function SetupHint({ agents, writer }: { agents: AgentOption[]; writer: string }
     <div className="panel-notice setup-hint" role="status">
       <AgentIcon kind={agent.id} size={14} />
       <span className="grow">
-        {selected
-          ? t("setup.notSignedInHint", { agent: agent.name })
-          : t("setup.appFound", { app: agent.app, agent: agent.name })}
+        {selected ? t("setup.notSignedInHint", { agent: agent.name }) : agentIssue(t, agent)}
       </span>
       <button className="btn small primary" onClick={() => requestSetup(agent.id)}>
         {t(selected ? "setup.signIn" : agent.canSignIn ? "setup.installAndSignIn" : "setup.install")}

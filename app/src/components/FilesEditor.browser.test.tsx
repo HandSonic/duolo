@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { clearMocks, mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { openSearchPanel } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
+import { userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import "../styles.css";
@@ -247,6 +248,25 @@ it("switches between tabs without losing changes, and asks before closing one wi
   expect(unsavedIn(task)).toEqual([]);
 });
 
+it("keeps the current file when closing a background tab with Enter", async () => {
+  for (const path of ["README.md", "src/app.ts", "notes.txt"]) state = keepFile(pickFile(state, path), path);
+  await render();
+  await editorShown();
+  const close = host.querySelector<HTMLButtonElement>(".files-tab-close")!;
+  await act(async () => {
+    close.focus();
+    await userEvent.keyboard("{Enter}");
+  });
+  expect(state.files).toEqual(["src/app.ts", "notes.txt"]);
+  expect(state.file?.path).toBe("notes.txt");
+  expect(editor().state.doc.toString()).toBe("one\n");
+  await act(async () => {
+    host.querySelector<HTMLElement>(".files-tab")!.focus();
+    await userEvent.keyboard("{Enter}");
+  });
+  expect(state.file?.path).toBe("src/app.ts");
+});
+
 it("shows Markdown beside its source, following the typing", async () => {
   await render();
   await act(async () => row("README.md").click());
@@ -268,6 +288,29 @@ it("renames a file found by filtering inside a collapsed folder", async () => {
   expect(input.value).toBe("");
   await giveName("main.ts");
   expect(row("main.ts").title).toBe("src/main.ts");
+});
+
+it("keeps editing the file picked while another file was being renamed", async () => {
+  await render();
+  await open("notes.txt");
+  await type("draft");
+  let finish!: () => void;
+  vi.mocked(api.renameDocument).mockImplementationOnce(async (path, to) => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    disk[to] = disk[path];
+    delete disk[path];
+  });
+  await menu("notes.txt", "Rename");
+  await giveName("list.txt");
+  await act(async () => row("src").click());
+  await open("app.ts");
+  await act(async () => finish());
+
+  expect(state.file?.path).toBe("src/app.ts");
+  expect(host.querySelector(".files-tab.is-on")?.textContent).toBe("app.ts");
+  await type("more");
+  expect(unsavedOf(task, "src/app.ts")?.content).toBe("const a = 1;\nmore");
+  expect(unsavedOf(task, "list.txt")?.content).toBe("one\ndraft");
 });
 
 it("makes, renames and deletes files in the tree", async () => {
@@ -316,6 +359,23 @@ it("shows the same text in two panes with one file, whichever is typed in", asyn
   // Back to what the first pane was last drawn with.
   await act(async () => two.dispatch({ changes: { from: 7, to: 8 } }));
   expect(one.state.doc.toString()).toBe("one\nabc");
+});
+
+it("doesn't replace another pane's edit with a pending preview", async () => {
+  localStorage.setItem("duolo.filesPanel.prefs", JSON.stringify({ asBoth: ["markdown"] }));
+  state = keepFile(pickFile(state, "README.md"), "README.md");
+  await act(async () => root.render(<><Panel stamp="1" /><Panel stamp="1" /></>));
+  await until(() => host.querySelectorAll(".cm-editor").length === 2 && host.querySelectorAll(".files-doc h1").length === 2);
+  const [one, two] = [...host.querySelectorAll<HTMLElement>(".cm-editor")].map((el) => EditorView.findFromDOM(el)!);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => one.dispatch({ changes: { from: one.state.doc.line(1).to, insert: " a" } }));
+    await act(async () => two.dispatch({ changes: { from: two.state.doc.line(1).to, insert: " b" } }));
+    await act(async () => void vi.advanceTimersByTime(250));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect([...host.querySelectorAll(".files-doc h1")].map((heading) => heading.textContent)).toEqual(["Hello a b", "Hello a b"]);
 });
 
 it("saves with ⌘S from the preview and the find box too, but not from elsewhere", async () => {
@@ -377,6 +437,28 @@ it("shows what an agent wrote though the task's line counts stay as they were", 
   expect(vi.mocked(api.viewDocument).mock.calls.length).toBe(reads + 1);
 });
 
+it("detects a second removal after a refresh found the file again between polls", async () => {
+  await render();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    await open("notes.txt");
+    await type("mine");
+    const poll = () => act(async () => void vi.advanceTimersByTime(2000));
+    delete disk["notes.txt"];
+    await poll();
+    expect(host.querySelector(".files-conflict")?.textContent).toContain("removed");
+    disk["notes.txt"] = "one\n";
+    await render("2");
+    expect(host.querySelector(".files-conflict")).toBeNull();
+    delete disk["notes.txt"];
+    await poll();
+    expect(host.querySelector(".files-conflict")?.textContent).toContain("removed");
+    expect(editor().state.doc.toString()).toBe("one\nmine");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("says once that a file is gone, and in its place", async () => {
   await render();
   await open("notes.txt");
@@ -384,6 +466,21 @@ it("says once that a file is gone, and in its place", async () => {
   for (let i = 0; i < 3; i++) await act(async () => void window.dispatchEvent(new Event("focus")));
   expect(errors).toHaveLength(1);
   expect(host.querySelector(".files-viewer")?.textContent).toContain("notes.txt");
+});
+
+it("uses the selected preview mode when returning to a file created here", async () => {
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="New file"]')!.click());
+  await giveName("plan.md");
+  await editorShown();
+  await type("# Plan");
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Preview"]')!.click());
+  await until(() => host.querySelector(".files-doc h1")?.textContent === "Plan");
+  await open("notes.txt");
+  await act(async () => row("plan.md").click());
+  await until(() => host.querySelector(".files-doc h1")?.textContent === "Plan");
+  expect(host.querySelector(".cm-editor")).toBeNull();
+  expect(unsavedOf(task, "plan.md")?.content).toBe("# Plan");
 });
 
 it("draws only the beginning of a long Markdown file", async () => {
@@ -401,4 +498,16 @@ it("opens a new Markdown file to write in, not its empty preview", async () => {
   await giveName("plan.md");
   await editorShown();
   await until(() => !!document.activeElement?.closest(".cm-editor"));
+});
+
+it("ignores a read failure after the file panel is closed", async () => {
+  await render();
+  let fail!: () => void;
+  vi.mocked(api.viewDocument).mockImplementationOnce(() => new Promise((_, reject) => {
+    fail = () => reject(new Error("removed"));
+  }));
+  await act(async () => row("notes.txt").click());
+  await act(async () => root.render(null));
+  await act(async () => fail());
+  expect(errors).toEqual([]);
 });

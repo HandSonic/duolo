@@ -90,6 +90,47 @@ it("closes on Escape, a branch menu open in it first", async () => {
   expect(done).toHaveBeenCalledOnce();
 });
 
+it("keeps a removed repository out when an earlier reload finishes last", async () => {
+  const docs: Repo = { name: "docs", path: "/work/docs", extra: true, base: "main" };
+  repos = [...repos, docs];
+  await act(async () =>
+    root.render(<ProjectReposDialog key="more" project={{ id: "app", name: "app" }} onDone={done} onError={onError} />),
+  );
+  let finish!: (list: Repo[]) => void;
+  const first = new Promise<Repo[]>((resolve) => { finish = resolve; });
+  let reads = 0;
+  const apiOnly = repos.slice(0, 1);
+  mockIPC((cmd) => {
+    if (cmd === "project_repos") return ++reads === 1 ? first : apiOnly;
+    if (cmd === "remove_project_repo") return null;
+    throw new Error(cmd);
+  });
+  await act(async () => rows()[1].querySelector<HTMLElement>(".btn")!.click());
+  await act(async () => rows()[2].querySelector<HTMLElement>(".btn")!.click());
+  expect(rows()).toHaveLength(1);
+  await act(async () => finish([...apiOnly, docs]));
+  expect(rows()).toHaveLength(1);
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it("keeps a base change saved while a removal is refreshing the list", async () => {
+  let finish!: (list: Repo[]) => void;
+  const before = new Promise<Repo[]>((resolve) => { finish = resolve; });
+  let reads = 0;
+  mockIPC((cmd) => {
+    if (cmd === "remove_project_repo" || cmd === "set_repo_base") return null;
+    if (cmd === "branches" || cmd === "fetch_branches") return [{ name: "main" }];
+    if (cmd === "project_repos") return ++reads === 1 ? before : [{ ...repos[0], base: undefined }];
+    throw new Error(cmd);
+  });
+  await act(async () => rows()[1].querySelector<HTMLElement>(".btn")!.click());
+  await act(async () => rows()[0].querySelector<HTMLElement>(".icon-btn")!.click());
+  await act(async () => finish(repos.slice(0, 1)));
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0].querySelector(".icon-btn")).toBeNull();
+  expect(onError).not.toHaveBeenCalled();
+});
+
 it("names the project folder's own repository after the project", async () => {
   repos = [{ name: "", path: "/work/app" }, ...repos];
   act(() => root.unmount());

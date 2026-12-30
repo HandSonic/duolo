@@ -70,6 +70,17 @@ export function gridColumns(count: number, width: number): number {
   return Math.max(1, Math.min(count, fit, 3));
 }
 
+function validWeights(weights: number[]): boolean {
+  return Array.isArray(weights) && weights.every((v) => Number.isFinite(v) && v > 0)
+    && Math.abs(weights.reduce((sum, v) => sum + v, 0) - 1) < 1e-6;
+}
+
+function validSizes(sizes: PaneSizes | null | undefined): sizes is PaneSizes {
+  return !!sizes && validWeights(sizes.rows) && Array.isArray(sizes.cols)
+    && sizes.cols.length === sizes.rows.length && sizes.cols.every(validWeights)
+    && sizes.key === sizes.cols.map((row) => row.length).join("-");
+}
+
 export function loadLayout(): Layout {
   const fallback: Layout = { task: null, grid: [], ratio: 0.5, sizes: null };
   try {
@@ -84,11 +95,9 @@ export function loadLayout(): Layout {
       grid = saved.beside.left ? [saved.beside.task, task] : [task, saved.beside.task];
     }
     const ratio = typeof saved.ratio === "number" ? clampRatio(saved.ratio) : 0.5;
-    const ok = (s: unknown): s is PaneSizes =>
-      !!s && typeof (s as PaneSizes).key === "string" && Array.isArray((s as PaneSizes).rows) && Array.isArray((s as PaneSizes).cols);
     // 旧版只记了两格的比例。
-    const sizes = ok(saved.sizes) ? saved.sizes : ratio !== 0.5 ? { key: "2", rows: [1], cols: [[ratio, 1 - ratio]] } : null;
-    return { task, grid: grid.slice(0, MAX_PANES), ratio, sizes };
+    const sizes = validSizes(saved.sizes) ? saved.sizes : ratio !== 0.5 ? { key: "2", rows: [1], cols: [[ratio, 1 - ratio]] } : null;
+    return { task, grid: [...new Set(grid)].slice(0, MAX_PANES), ratio, sizes };
   } catch {
     return fallback;
   }

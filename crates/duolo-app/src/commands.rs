@@ -206,6 +206,25 @@ pub async fn import_session(
 }
 
 #[tauri::command]
+pub async fn orca_found(app: AppHandle) -> Res<bool> {
+    blocking(app, |state| host::orca_found(state)).await
+}
+
+#[tauri::command]
+pub async fn orca_scan(app: AppHandle) -> Res<view::OrcaScanView> {
+    blocking(app, |state| host::orca_scan(state)).await
+}
+
+#[tauri::command]
+pub async fn orca_import(
+    app: AppHandle,
+    projects: Vec<view::OrcaProjectArg>,
+    sessions: Vec<view::OrcaPickArg>,
+) -> Res<view::OrcaImportedView> {
+    blocking(app, move |state| host::orca_import(state, projects, sessions)).await
+}
+
+#[tauri::command]
 pub async fn session_preview(
     app: AppHandle,
     folder: String,
@@ -1013,6 +1032,11 @@ pub async fn set_task_model(
     blocking(app, move |state| host::set_task_model(state, task, agent, model, effort, restart)).await
 }
 
+#[tauri::command]
+pub async fn open_model_menu(app: AppHandle, task: u64, agent: u32, effort: bool) -> Res<()> {
+    blocking(app, move |state| host::open_model_menu(state, task, agent, effort)).await
+}
+
 /// 设置里的权限和每种 Agent 多带的参数、环境变量。
 #[tauri::command]
 pub fn launch_settings(state: State<'_, AppState>) -> view::LaunchSettingsView {
@@ -1064,6 +1088,17 @@ pub fn chat_new_session(state: State<'_, AppState>, task: u64) -> Res<()> {
 #[tauri::command]
 pub fn set_task_account(state: State<'_, AppState>, task: u64, account: Option<String>, restart: bool) -> Res<()> {
     Ok(host::set_task_account(&state.host, task, account, restart)?)
+}
+
+#[tauri::command]
+pub fn follow_chosen_account(
+    state: State<'_, AppState>,
+    task: u64,
+    agent: u32,
+    account: String,
+    drop_draft: bool,
+) -> Res<()> {
+    Ok(host::follow_chosen_account(&state.host, task, agent, account, drop_draft)?)
 }
 
 #[tauri::command]
@@ -1193,7 +1228,7 @@ pub fn bot_agent(state: State<'_, AppState>) -> String {
 
 #[tauri::command]
 pub fn set_bot_agent(state: State<'_, AppState>, kind: String) -> Res<()> {
-    Ok(state.engine().set_bot_agent(duolo_core::AgentKind(kind))?)
+    Ok(duolo_engine::ops::set_bot_agent(&state.engine, duolo_core::AgentKind(kind))?)
 }
 
 #[tauri::command]
@@ -1262,6 +1297,16 @@ pub async fn withdraw_waiting(app: AppHandle, task: u64, agent: u32, message: u6
 #[tauri::command]
 pub fn move_waiting(state: State<'_, AppState>, task: u64, agent: u32, message: u64, before: Option<u64>) -> Res<bool> {
     Ok(host::move_waiting(&state.host, task, agent, message, before)?)
+}
+
+#[tauri::command]
+pub async fn first_start_pending(app: AppHandle, task: u64, agent: u32) -> Res<bool> {
+    blocking(app, move |state| host::first_start_pending(&state.host, task, agent)).await
+}
+
+#[tauri::command]
+pub async fn unrecorded_turns(app: AppHandle, task: u64, agent: u32) -> Res<Option<Vec<view::TurnView>>> {
+    blocking(app, move |state| host::unrecorded_turns(&state.host, task, agent)).await
 }
 
 /// Async: it may wait for the agent to tell.
@@ -1765,9 +1810,8 @@ pub async fn refuses_frames(url: String) -> Res<bool> {
 #[tauri::command]
 pub async fn open_agent_app(app: AppHandle, agent: String) -> Res<()> {
     blocking(app, move |state| {
-        let engine = state.engine();
-        let agents = engine.agents();
-        let plugin = agents.get(&AgentKind(agent))?;
+        // The engine is let go at once: starting the app can take a while.
+        let plugin = state.engine().agents().get(&AgentKind(agent))?.clone();
         // Gone since it was found (uninstalled): named by the agent, as it has no path any more.
         let path = plugin.installed_app_path().ok_or(UserError::CannotOpenFile { path: plugin.name().to_string() })?;
         if crate::platform::open_app(&path) {
@@ -2326,6 +2370,12 @@ pub fn removed_accounts(state: State<'_, AppState>, agent: String) -> Res<usize>
 #[tauri::command]
 pub fn restore_accounts(state: State<'_, AppState>, agent: String) -> Res<()> {
     Ok(host::restore_accounts(&state.host, agent)?)
+}
+
+/// The user signed an account in with the setup dialog: switching may use it again.
+#[tauri::command]
+pub fn account_signed_in(state: State<'_, AppState>, agent: String, id: String) -> Res<()> {
+    Ok(host::account_signed_in(&state.host, agent, id)?)
 }
 
 /// A usage-limit reset may have been used in the agent itself: reads the account's usage, so what waits for it goes on.

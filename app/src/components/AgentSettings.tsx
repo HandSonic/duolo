@@ -12,7 +12,7 @@ import {
   type LaunchSettings,
   type Permission,
 } from "../lib/api";
-import { agentOptions, canSetUp, type AgentOption } from "../lib/agents";
+import { agentIssue, agentOptions, agentRank, canSetUp, type AgentOption } from "../lib/agents";
 import { isOlder, offeredRelease, requestAgentUpdate } from "../lib/agentUpdates";
 import { useFreshEnv } from "../lib/useEnvironment";
 import {
@@ -27,7 +27,7 @@ import {
 } from "../lib/permissions";
 import { useHosts } from "../lib/hosts";
 import { agentEnabled, allPlugins, loadHostAgents, loadPlugins, pluginsOn, usePluginsRevision } from "../lib/plugins";
-import { requestSetup } from "../lib/setup";
+import { requestInstall, requestSetup } from "../lib/setup";
 import { AgentIcon } from "./AgentIcon";
 import { CopyCommand, FOLD_MISSING } from "./AgentMenu";
 import { LocateAgent } from "./LocateAgent";
@@ -61,11 +61,11 @@ export function AgentSettings({
   // What the environment check found for each one; none while it runs, or for an agent it doesn't list.
   const options = new Map(agentOptions(env).map((a) => [a.id, a]));
   const checks = new Map((env ?? []).filter((c) => c.kind === "agent").map((c) => [c.agent, c]));
-  const rank = (o: AgentOption | undefined) => (!o || o.installed ? 0 : o.app || o.part || o.tooOld ? 1 : 2);
+  const rank = (o: AgentOption | undefined) => (o ? agentRank(o) : 0);
   const agents = allPlugins()
     .filter((p) => p.id !== "shell" && agentEnabled(p.id))
     .sort((a, b) => rank(options.get(a.id)) - rank(options.get(b.id)));
-  // Folded: those not installed, except one too old, one whose desktop app or another part is installed, and the one opened.
+  // Folded: those not installed, except one too old, one that can't run, one whose desktop app or another part is installed, and the one opened.
   const kept = (id: string) => rank(options.get(id)) < 2 || id === open;
   const folded = agents.filter((p) => !kept(p.id)).length;
   const showMissing = expanded || folded < FOLD_MISSING || agents.every((p) => options.get(p.id)?.installed === false);
@@ -241,6 +241,11 @@ const NO_AGENT: CustomAgent = { name: "", command: "", prompt: "paste", promptFl
 function AddAgent({ host, onAdded, onError }: { host?: string; onAdded(id: string): void; onError(err: unknown): void }) {
   const t = useT();
   const [draft, setDraft] = useState<CustomAgent | null>(null);
+  const active = useRef<CustomAgent | null>(null);
+  useEffect(() => {
+    active.current = draft;
+    return () => { active.current = null; };
+  }, [draft]);
   const [busy, setBusy] = useState(false);
   if (!draft) {
     return (
@@ -264,6 +269,8 @@ function AddAgent({ host, onAdded, onError }: { host?: string; onAdded(id: strin
     try {
       const id = await api.addAgent(draft, host);
       await reload(host);
+      // Reload the list even if the user edited, closed or replaced the form during the add.
+      if (active.current !== draft) return;
       setDraft(null);
       onAdded(id);
     } catch (err) {
@@ -511,22 +518,18 @@ function AgentLaunch({
   const newer = !!version && !!newest && isOlder(version, newest);
   const status = !option
     ? summary
-    : option.tooOld
-      ? t("newTask.tooOld", option.tooOld)
-      : !option.installed
-        ? option.app
-          ? t("newTask.appInstalled", { app: option.app })
-          : option.part
-            ? t("env.partInstalled", option.part)
-            : t("newTask.notInstalled")
-        : [
-            option.signedIn === false && t("setup.notSignedIn"),
-            newer ? t("settings.agentNewer", { version, latest: newest! }) : version,
-            summary,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-  // One thing to do, the most needed first: install or update one too old, sign in, then update to a newer release.
+    : !option.installed
+      ? agentIssue(t, option, "settings")
+      : [
+          option.signedIn === false && t("setup.notSignedIn"),
+          newer ? t("settings.agentNewer", { version, latest: newest! }) : version,
+          option.part && t("env.chatOnly", option.part),
+          summary,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+  // One thing to do, the most needed first: install or update one too old, sign in, update to a newer release, then
+  // install the terminal interface of one that only chats.
   const action = !option
     ? null
     : canSetUp(option)
@@ -537,7 +540,9 @@ function AgentLaunch({
         ? { label: t("setup.signIn"), title: t("setup.signInTitle", { agent: name }), run: () => requestSetup(agent) }
         : newer && check?.updatable
           ? { label: t("setup.update"), title: t("setup.updateTitle", { agent: name }), run: () => requestAgentUpdate(agent) }
-          : null;
+          : option.installed && option.part && option.canInstall
+            ? { label: t("setup.install"), title: t("setup.installTitle", { agent: option.part.command }), run: () => requestInstall(agent) }
+            : null;
 
   return (
     <div className={`settings-fold ${missing ? "is-missing" : ""}`}>

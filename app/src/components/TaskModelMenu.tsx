@@ -1,10 +1,11 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Cpu, Infinity as InfinityIcon, RotateCcw, Zap } from "lucide-react";
 
 import { useT, type MessageKey, type Translate } from "../i18n";
 import { api, type Agent, type ModelInfo, type Task } from "../lib/api";
 import { isLive } from "../lib/format";
 import { composing } from "../lib/platform";
+import { terminalFor } from "../lib/terminals";
 import { Popover } from "./AgentMenu";
 import type { ConfirmSpec } from "./Confirm";
 import { ModelOptions, modelName, useModels } from "./ModelMenu";
@@ -44,12 +45,13 @@ interface PanelProps {
   level: string | null;
   keyboard: boolean;
   pending: boolean;
+  hint?: string;
   onModels(): void;
   onPick(level: string | null): void;
   onDone(): void;
 }
 
-function EffortPanel({ name, options, level, keyboard, pending, onModels, onPick, onDone }: PanelProps) {
+function EffortPanel({ name, options, level, keyboard, pending, hint, onModels, onPick, onDone }: PanelProps) {
   const t = useT();
   const [showFocus, setShowFocus] = useState(keyboard);
   const [preview, setPreview] = useState<string | null>(null);
@@ -171,6 +173,7 @@ function EffortPanel({ name, options, level, keyboard, pending, onModels, onPick
           </button>
         )}
       </div>
+      {hint && <div className="menu-hint">{hint}</div>}
       {pending && <button className="effort-done" type="button" onClick={onDone}>{t("common.done")}</button>}
     </div>
   );
@@ -197,6 +200,13 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
   const t = useT();
   const catalog = useModels(agent.kind, controls.account ?? task.account, true, undefined, task.id);
   const { models } = catalog;
+  // Some agents tell a model's levels only once the session is on it.
+  const seen = useRef(controls.modelInUse);
+  useEffect(() => {
+    if (seen.current === controls.modelInUse) return;
+    seen.current = controls.modelInUse;
+    if (controls.modelInUse) catalog.recheck();
+  }, [controls.modelInUse]);
   const terminal = agent.surface === "terminal";
   const list = useMemo(() => {
     if (!models || (terminal && !models.terminal)) return [];
@@ -221,7 +231,9 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
   // What the running agent says it works with comes first: it may have been changed in its own terminal.
   const { modelInUse, effortInUse } = controls;
   const inUse = modelInUse ? listed(modelInUse, find(id), list) : null;
-  const name = modelInUse ? (inUse ? modelName(inUse) : modelInUse) : nameOf(id);
+  // Once the user chose in its own menu the task has no choice left, and it doesn't say which: no name then.
+  const ownMenu = !!controls.modelMenu && !modelLocked;
+  const name = modelInUse ? (inUse ? modelName(inUse) : modelInUse) : ownMenu && !id ? t("model.title") : nameOf(id);
   const chosen = !task.modelNote && controls.effort && options(id).includes(controls.effort) ? controls.effort : null;
   // Changed in its own terminal since: the menu starts from what runs, and the task's own choice is a change again.
   const otherModel = !!modelInUse && inUse !== find(id);
@@ -232,18 +244,24 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
   const effort = !moved ? chosen : effortInUse && available.includes(effortInUse) ? effortInUse : null;
   const unchanged = (model: string | null, next: string | null) =>
     model === (otherModel ? current : requested) && next === (moved ? effort : controls.effort ?? null);
-  const hasEffort = !modelLocked && available.length > 0;
+  const hasEffort = !modelLocked && !ownMenu && available.length > 0;
   const level = menu && !restart && menu.model === current ? menu.effort : effort;
   // Without a level from the agent, the one set for the task says nothing of another model.
   const label = effortInUse ? effortName(t, effortInUse)
     : hasEffort && !otherModel ? effortName(t, level ?? defaultLevel(id)) : null;
   const title = modelLocked ? t("model.fromSettings")
-    : [t(hasEffort ? "model.effort.choose" : "model.title"), name, label].filter(Boolean).join(" · ");
+    : [...new Set([t(hasEffort ? "model.effort.choose" : "model.title"), name, label])].filter(Boolean).join(" · ");
   const choices = menu ? options(menu.model) : [];
   const close = () => {
     setMenu(null);
     opener.current?.focus({ preventScroll: true });
   };
+  const focusTerminal = () => terminalFor({ task: task.id, agent: agent.id })?.term.focus();
+  const openOwn = (level: boolean) => {
+    setMenu(null);
+    void api.openModelMenu(task.id, agent.id, level).then(focusTerminal, onError);
+  };
+  const hint = controls.live && controls.savesDefault ? t("model.savesDefault", { agent: agent.name }) : undefined;
   const apply = (model: string | null, next: string | null) => {
     const keepOpen = menu?.page === "effort" && !restart;
     if (!keepOpen) close();
@@ -259,7 +277,10 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
     } else {
       if (keepOpen) setMenu({ ...menu, effort: next });
       setSaving(true);
-      void run().catch((error) => {
+      // The change shows in its terminal, and so does what it may still ask.
+      void run().then(() => {
+        if (terminal && controls.live && !keepOpen) focusTerminal();
+      }).catch((error) => {
         setMenu(null);
         onError(error);
       }).finally(() => setSaving(false));
@@ -319,13 +340,25 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
           onClose={close}
           style={{ left: `clamp(10px, ${menu.right}px - var(--menu-width), 100% - var(--menu-width) - 10px)` }}
         >
-          {menu.page === "effort" && choices.length ? (
+          {ownMenu ? (
+            <div className="menu-list">
+              <button className="menu-item" autoFocus onClick={() => openOwn(false)}>
+                {t("model.openMenu", { agent: agent.name })}
+              </button>
+              {controls.effortMenu && (
+                <button className="menu-item" onClick={() => openOwn(true)}>
+                  {t("model.effort.openMenu", { agent: agent.name })}
+                </button>
+              )}
+            </div>
+          ) : menu.page === "effort" && choices.length ? (
             <EffortPanel
               name={nameOf(menu.model)}
               options={choices}
               keyboard={menu.keyboard}
               level={menu.effort ?? defaultLevel(menu.model)}
               pending={restart && menu.model !== (otherModel ? current : requested)}
+              hint={hint}
               onModels={() => setMenu({ ...menu, page: "model" })}
               onPick={(choice) => apply(menu.model, choice)}
               onDone={() => apply(menu.model, menu.effort)}
@@ -336,7 +369,7 @@ export function TaskModelMenu({ task, agent, controls, onConfirm, onError }: Pro
               list={list}
               selected={menu.model ?? undefined}
               pick={(m) => selectModel(m?.id ?? null)}
-              hint={t(effortLocked ? "model.fromSettings" : controls.live ? "model.nextTurn" : "model.taskHint")}
+              hint={hint ?? t(effortLocked ? "model.fromSettings" : controls.live ? "model.nextTurn" : "model.taskHint")}
               onBack={choices.length ? () => setMenu({ ...menu, page: "effort" }) : undefined}
             />
           )}

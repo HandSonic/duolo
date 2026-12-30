@@ -28,6 +28,7 @@ import { pollAccountUsage } from "../lib/usagePolling";
 import { AgentIcon } from "./AgentIcon";
 import { AccountPicker } from "./AccountPicker";
 import type { ConfirmSpec } from "./Confirm";
+import { offerToMove } from "./MoveTasks";
 
 /** 多久问一次后端（后端按账号缓存，过几分钟才真的重新查）。 */
 const POLL_MS = 60_000;
@@ -349,10 +350,11 @@ function UsagePanel({
     }
   };
   const others = rows.filter(row => row.account !== usage.account);
-  const choose = (id: string) =>
+  const choose = (id: string, name: string) =>
     api.chooseAccount(agent, id, task).then(() => {
       setAccounts((list) => list.map((a) => ({ ...a, chosen: a.id === id })));
       accountsChanged();
+      offerToMove({ agent, account: id, name, task });
     }, () => {});
   const now = Date.now() / 1000;
   const chosen = accounts?.find((a) => a.chosen)?.id;
@@ -490,7 +492,7 @@ function UsagePanel({
                   {t("usage.chosen")}
                 </span>
               ) : (
-                <button className="btn small" title={t("usage.switchHint")} onClick={() => void choose(o.account)}>
+                <button className="btn small" title={t("usage.switchHint")} onClick={() => void choose(o.account, accountName(t, o))}>
                   {t("usage.switch")}
                 </button>
               )}

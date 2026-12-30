@@ -125,7 +125,7 @@ fn read(host: &HostState, wait: &QuotaWait, accounts: Vec<Account>) -> Vec<(Acco
 mod tests {
     use super::*;
     use duolo_core::{AgentKey, AgentKind, TaskId};
-    use duolo_engine::UsageWindow;
+    use duolo_engine::{Cause, UsageWindow};
 
     fn account(id: &str) -> Account {
         Account { dir: Some(id.into()), source: duolo_engine::AccountSource::Duolo }
@@ -142,6 +142,7 @@ mod tests {
             seq: 3,
             since: 1_000,
             used: "a".into(),
+            cause: Cause::RanOut,
             until: None,
             model: String::new(),
             tries,

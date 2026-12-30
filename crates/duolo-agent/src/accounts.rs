@@ -125,6 +125,17 @@ pub(crate) fn share_path(dir: &Path, home: &Path, name: &str) -> std::io::Result
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Whether the folders `share` declares (conversations and so on) are the same ones in `dir` as in the default folder
+/// `home`, whoever linked them.
+pub(crate) fn is_shared(dir: &Path, home: &Path, share: &[String]) -> bool {
+    let same = |name: &String| match (dir.join(name).canonicalize(), home.join(name).canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let mut folders = share.iter().filter(|name| name.ends_with('/')).peekable();
+    folders.peek().is_some() && folders.all(same)
+}
+
 /// Deletes `name` in an account's `folder`, unless it is reached through a link: that is another folder's.
 pub(crate) fn delete_in(folder: &Path, name: &str) -> std::io::Result<()> {
     let path = folder.join(name);
@@ -144,6 +155,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_folder_is_shared_only_through_a_link_to_the_default_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, dir) = (tmp.path().join("default"), tmp.path().join("account"));
+        let share = ["sessions/", "archived/", "history.jsonl"].map(String::from);
+        for name in ["sessions", "archived"] {
+            std::fs::create_dir_all(home.join(name)).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("archived")).unwrap();
+        std::os::unix::fs::symlink(home.join("sessions"), dir.join("sessions")).unwrap();
+        assert!(!is_shared(&dir, &home, &share), "one of them is its own");
+        std::fs::remove_dir(dir.join("archived")).unwrap();
+        assert!(!is_shared(&dir, &home, &share), "one of them is missing");
+        std::os::unix::fs::symlink(home.join("archived"), dir.join("archived")).unwrap();
+        assert!(is_shared(&dir, &home, &share));
+        assert!(!is_shared(&dir, &home, &share[2..]), "nothing says that conversations are");
+    }
+
+    #[test]
     fn finds_accounts_and_shares_history() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -155,7 +184,7 @@ mod tests {
             name: "App".into(),
             macos: vec!["{root}/app/profiles/*/home".into()],
             linux: vec!["{root}/app/profiles/*/home".into()],
-            windows: Vec::new(),
+            ..Default::default()
         };
         let expand = |p: &str| PathBuf::from(p.replace("{root}", &root.display().to_string()));
         let found = imported(&spec, expand);

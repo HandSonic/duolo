@@ -195,6 +195,8 @@ export interface Task {
   checkouts?: Checkout[];
   /** 正在后台审阅时的开始时间（Unix 秒）。 */
   reviewingSince: number | null;
+  /** Whether the running review only reads; null before that is known, missing from older hosts. */
+  reviewingReadOnly?: boolean | null;
   /** The base branch the running review compares with; the task's base may have changed since it started. */
   reviewingBase: string | null;
   /** What the running review's reviewer did lately (what it said, the files it read), oldest first. */
@@ -242,6 +244,11 @@ export interface Task {
   modelControls?: {
     account: string | null;
     live: boolean;
+    /** Changing it also makes it the agent's default for new sessions. */
+    savesDefault?: boolean;
+    /** The running terminal's model, and its reasoning level, are chosen in the agent's own menus (`openModelMenu`). */
+    modelMenu?: boolean;
+    effortMenu?: boolean;
     supportsEffort: boolean;
     effort: string | null;
     defaultModel?: string | null;
@@ -267,10 +274,14 @@ export interface ModelNote {
  * accounts by folder (empty for the default one).
  */
 export type AccountNote =
-  | { kind: "waiting"; seq: number; agent: string; until: number | null; choose?: boolean }
+  /** `signedOut`: the sign-in of its account expired, and the others ran out. Not said by an older host. */
+  | { kind: "waiting"; seq: number; agent: string; until: number | null; choose?: boolean; signedOut?: boolean }
   | { kind: "failed"; seq: number; agent: string; to: string }
-  /** `apart`: in a new session, as the new account can't open the old one's conversations. Missing from an older host. */
-  | { kind: "switched"; seq: number; agent: string; from: string; to: string; apart?: boolean };
+  /**
+   * `apart`: in a new session, as the new account can't open the old one's conversations. `signedOut`: `from` didn't run
+   * out, its sign-in expired. An older host says neither.
+   */
+  | { kind: "switched"; seq: number; agent: string; from: string; to: string; apart?: boolean; signedOut?: boolean };
 
 /** 换账号时开的新会话：事件编号（关掉提示时按它记住）、原来会话的上下文和模型窗口（token）。 */
 export interface FreshSession {
@@ -531,7 +542,8 @@ export interface HistoricalSession {
   folder: string;
   /** The project that folder is in; null: resuming adds one. */
   project: string | null;
-  /** The folder inside that project's root; empty at the root. Absent from an older remote host. */
+  /** The folder inside that project's root; empty at the root. The whole path in a worktree of its repository that is
+   * elsewhere. Absent from an older remote host. */
   inside?: string;
   /** The nested repository it works in. */
   repo: string | null;
@@ -546,6 +558,57 @@ export interface SessionHistory {
   sessions: HistoricalSession[];
   /** Only the newest were read: there are more. */
   more: boolean;
+}
+
+/** What can be moved over from Orca (`orca_scan`). */
+export interface OrcaScan {
+  projects: OrcaProject[];
+  /** How many of its projects are on other computers, which are left out. */
+  remote: number;
+  /** Agents with accounts signed in to in Orca: the name and how many. */
+  accounts: [string, number][];
+  /** An agent goes on with the account Orca uses: something to do without any project. */
+  switches: boolean;
+  /** Agents whose sessions could not be read, by name. */
+  failed: string[];
+}
+
+export interface OrcaProject {
+  path: string;
+  /** The folder it is, or would be, a project of. */
+  root: string;
+  name: string;
+  /** The Duolo project it already is. */
+  project: string | null;
+  /** Why it can't be added: an error as a command's. */
+  problem: { code: string } | null;
+  /** The branch new tasks start from and the command they run first, as set in Orca. */
+  base: string | null;
+  setup: string | null;
+  /** The setup command that isn't taken over: Orca asks first or skips it, or it only works there. */
+  setup_left: string | null;
+  /** The last session in each of its checkouts, newest first. */
+  sessions: OrcaSession[];
+}
+
+export interface OrcaSession {
+  id: string;
+  title: string;
+  /** Unix seconds. */
+  updated: number;
+  /** The agent's kind. */
+  kind: string;
+  folder: string;
+  /** The task already resuming it. */
+  task: number | null;
+}
+
+/** What was moved over (`orca_import`). */
+export interface OrcaImported {
+  projects: number;
+  tasks: number;
+  /** What could not be, by its folder, and the error. */
+  failed: [string, unknown][];
 }
 
 /** One turn of a session's conversation (`session_preview`). */
@@ -727,8 +790,10 @@ export interface Check {
   app: string;
   /** That desktop app can be opened from Duolo; missing from older hosts. */
   appOpens?: boolean;
-  /** Not installed, but this other command of the same product is (`dsh` without `dsh-tui`); missing from older hosts. */
+  /** `command` isn't installed, but this other one of the same product is (`dsh` without `dsh-tui`): with `ok`, enough for chat, and `version` is its. Missing from older hosts. */
   part?: string;
+  /** Its command is there but can't be run (a script whose Node is gone). */
+  broken?: boolean;
   /** The file the user said it is, while that one is in use; missing from older hosts. */
   location?: string;
   /** 有没有登录；不知道时为 null。 */
@@ -858,8 +923,8 @@ export interface SetupExit {
   run: number;
   success: boolean;
   /** Why it failed, when Duolo knows. */
-  cause?: "nodeNeeded" | "nodeMissing" | "nodeTooOld" | "permission" | "network";
-  /** The Node it needs (`nodeNeeded`). */
+  cause?: "nodeNeeded" | "nodeMissing" | "nodeTooOld" | "toolTooOld" | "permission" | "network";
+  /** The Node it needs (`nodeNeeded`), or the other command and its version (`toolTooOld`). */
   detail?: string;
   /** Agents on this computer that could install it instead, the default writer first. */
   helpers?: string[];
@@ -1237,6 +1302,8 @@ export interface AgentPlugin {
   accounts: boolean;
   /** When one of them runs out the next takes over by itself. Not said by a remote host of an older version, where all did. */
   switchesAccounts?: boolean;
+  /** One account can't open another's conversations: going on with another starts a new session. Not said by an older host. */
+  sessionsApart?: boolean;
   /** Settings → AI accounts has something to show or do about its account. A remote host of an older version says neither. */
   hasAccount?: boolean;
   /** What to type in it to sign in, when it has no command for that (`/login`). */
@@ -1866,6 +1933,18 @@ export const api = {
     project === null && host
       ? hostCall<number>(host, "import_session", { project: null, folder, kind, session }).then((id) => remoteTask(host, id))
       : invoke<number>("import_session", { project, folder, kind, session }),
+  /** Whether Orca was used on this computer. */
+  orcaFound: () => invoke<boolean>("orca_found"),
+  orcaScan: () => invoke<OrcaScan>("orca_scan"),
+  /**
+   * Moves over projects, as they were shown, and sessions with the folder (`root`) of the project each was listed in; what fails is
+   * in the answer, the rest goes on.
+   */
+  orcaImport: (
+    projects: { path: string; root: string; setup: string | null }[],
+    sessions: { project: string; folder: string; kind: string; session: string }[],
+  ) =>
+    invoke<OrcaImported>("orca_import", { projects, sessions }),
   /** A session's latest turns. */
   sessionPreview: (folder: string, kind: string, session: string, host?: string) =>
     host
@@ -2028,6 +2107,12 @@ export const api = {
   /** The account the task's writer uses (null: the one chosen for the agent), from its next start, or now (`restart`). */
   setTaskAccount: (task: number, account: string | null, restart: boolean) =>
     invoke<void>("set_task_account", { task, account, restart }),
+  /**
+   * The task's running writer goes on with `account`, just chosen for its kind; an error when either is another one by now.
+   * `dropDraft`: the user knows that what is typed in its terminal and not sent is lost. Without it, such text is an error.
+   */
+  followChosenAccount: (writer: AgentRef, account: string, dropDraft: boolean) =>
+    invoke<void>("follow_chosen_account", { ...writer, account, dropDraft }),
   /** 在任务里开一个终端（用户自己的 shell，在任务的工作目录里）。返回它的编号。 */
   openShell: (task: number) => invoke<number>("open_shell", { task }),
   /** A shell in the task with the agent's start command typed, not run; returns the shell. */
@@ -2042,6 +2127,9 @@ export const api = {
     invoke<void>("set_task_permission", { task, permission, restart }),
   setTaskModel: (task: number, agent: number, model: string | null, effort: string | null, restart: boolean) =>
     invoke<void>("set_task_model", { task, agent, model, effort, restart }),
+  /** Opens the terminal agent's own menu of models, or of reasoning levels. */
+  openModelMenu: (task: number, agent: number, effort: boolean) =>
+    invoke<void>("open_model_menu", { task, agent, effort }),
   launchSettings: () => invoke<LaunchSettings>("launch_settings"),
   setLaunchSettings: (settings: LaunchSettings) => invoke<void>("set_launch_settings", { settings }),
   setReviewer: (task: number, kind: string) => invoke<void>("set_reviewer", { task, kind }),
@@ -2086,6 +2174,10 @@ export const api = {
   sendWaitingNow: (r: AgentRef, message: number) => invoke<void>("send_waiting_now", { ...r, message }),
   /** Moves a waiting chat message before another, or behind all; false when it was read meanwhile. */
   moveWaiting: (r: AgentRef, message: number, before: number | null) => invoke<boolean>("move_waiting", { ...r, message, before }),
+  /** Whether the agent still downloads what it needs on its first start (its terminal may stay empty meanwhile). */
+  firstStartPending: (r: AgentRef) => invoke<boolean>("first_start_pending", { ...r }),
+  /** The latest turns of a terminal agent whose conversation isn't in `taskEvents`; null for the others. */
+  unrecordedTurns: (r: AgentRef) => invoke<SessionTurn[] | null>("unrecorded_turns", { ...r }),
   chatCommands: (r: AgentRef) => invoke<ChatCommand[]>("chat_commands", { ...r }),
   toolDetail: (r: AgentRef, call: string) => invoke<ToolDetail | null>("tool_detail", { ...r, call }),
   stopBackground: (r: AgentRef, id: string) => invoke<boolean>("stop_background", { ...r, id }),
@@ -2308,7 +2400,7 @@ export const api = {
   /**
    * Installs or updates an agent, or signs in to an account, in a terminal of its own; returns which run this is
    * (it ends with a `setup-exit` event carrying that number). Signing in, `account` is the account to sign in to, or
-   * `new` to add one, and the `account` returned is the new account's folder.
+   * `new` to add one, and the `account` returned is the new account's folder; `signsIn` is the account being signed in to.
    * `chatLogin` runs the sign-in method `chat.method` that task `chat.task`'s chat-mode writer offered; `fix` has
    * agent `helper` install it.
    */
@@ -2324,7 +2416,7 @@ export const api = {
   ) {
     const channel = new Channel<ArrayBuffer | number[]>();
     channel.onmessage = (data) => onData(data instanceof ArrayBuffer ? new Uint8Array(data) : Uint8Array.from(data));
-    return invoke<{ run: number; account: string | null }>("setup_start", {
+    return invoke<{ run: number; account: string | null; signsIn?: string }>("setup_start", {
       agent,
       step,
       account: account ?? null,
@@ -2358,6 +2450,8 @@ export const api = {
   /** How many were taken off the list and can be brought back. */
   removedAccounts: (agent: string) => invoke<number>("removed_accounts", { agent }),
   restoreAccounts: (agent: string) => invoke<void>("restore_accounts", { agent }),
+  /** The account was signed in in the setup dialog: switching may use it again. */
+  accountSignedIn: (agent: string, id: string) => invoke<void>("account_signed_in", { agent, id }),
   /** The user was in the agent to use a reset (`SetupStep` `limitReset`): what waits for the account goes on if so. */
   limitResetUsed: (agent: string, id: string) => invoke<boolean>("limit_reset_used", { agent, id }),
   /** Spends one of the account's usage-limit resets (Codex's); what it did. */

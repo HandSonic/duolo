@@ -132,3 +132,16 @@ it.runIf(showsWebPages)("opens a task's localhost beside it, through a server's 
   await act(async () => openTaskUrl(task, "http://localhost:5173/a", true));
   expect(outside).toHaveBeenCalledTimes(3);
 });
+
+it("opens the same local address outside the pane for wildcard listener URLs", async () => {
+  vi.spyOn(api, "refusesFrames").mockResolvedValue(false);
+  const outside = vi.spyOn(api, "openUrl").mockResolvedValue(undefined);
+  await act(async () => root.render(<Beside task={1} />));
+  for (const address of ["0.0.0.0:3000", "[::]:3000"]) {
+    await enter(`${address}/docs?q=1#intro`);
+    const target = "http://localhost:3000/docs?q=1#intro";
+    expect(page()!.src).toBe(target);
+    await act(async () => button("Open in your browser").click());
+    expect(outside).toHaveBeenLastCalledWith(target);
+  }
+});

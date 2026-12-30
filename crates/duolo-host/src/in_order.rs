@@ -27,11 +27,13 @@ pub const COMMANDS: &[&str] = &[
     "chat_new_session",
     "chat_sign_in",
     "set_task_account",
+    "follow_chosen_account",
     "new_bot_conversation",
     "set_bot_agent",
     "set_surface",
     "set_task_permission",
     "set_task_model",
+    "open_model_menu",
     "switch_writer",
 ];
 
@@ -54,6 +56,7 @@ const LAUNCHES: &[&str] = &[
     "chat_new_session",
     "chat_sign_in",
     "set_task_account",
+    "follow_chosen_account",
     "set_surface",
     "set_task_model",
 ];
@@ -123,6 +126,7 @@ mod tests {
             "set_surface",
             "set_task_permission",
             "set_task_model",
+            "open_model_menu",
             "switch_writer",
         ] {
             assert!(is_input(method), "{method} must keep its place among the typed keys");

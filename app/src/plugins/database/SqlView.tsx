@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Play, Sparkles, SquarePen, Star } from "lucide-react";
 import { errorMessage, useT } from "../../i18n";
 import { composing, kbd, matches } from "../../lib/platform";
 import { PaneDivider, SqlEditor } from "../../ui";
 import type { DatabaseConnection, DatabaseProposal } from "./api";
-import { QUERY_LIMIT, type Report } from "./analysis";
+import { QUERY_LIMIT, version, type Report } from "./analysis";
 import type { Catalog } from "./catalog";
 import { ClientLibrary } from "./ClientLibrary";
 import { useDatabase } from "./context";
@@ -45,7 +45,17 @@ export function SqlView({ doc, update, connection, connections, catalog, active,
   /** A statement that changes data, waiting to be run as one. */
   const [asking, setAsking] = useState("");
   const [height, setHeight] = useState(0.38);
-  const running = useRef(false);
+  const running = useRef<symbol | null>(null);
+  // Leaving a target discards reads, but a write may still be running when this tab returns.
+  const pendingWrites = useRef(new Map<string, symbol>());
+  const target = version(connection);
+  useLayoutEffect(() => {
+    running.current = pendingWrites.current.get(target) ?? null;
+    setBusy(running.current !== null);
+    setFailed(null);
+    setAsking("");
+    return () => { running.current = null; };
+  }, [target]);
   const names = useMemo(() => ({ tables: (term: string) => catalog.tables(term), columns: (table: { schema: string; table: string }) => catalog.columns(table), write: catalog.write }), [catalog]);
   const current = statementAt(catalog.driver.kind, sql, Math.min(selection[0], sql.length), Math.min(selection[1], sql.length));
   const statement = current;
@@ -71,20 +81,27 @@ export function SqlView({ doc, update, connection, connections, catalog, active,
   const run = async (action: "query" | "execute", statement = current) => {
     if (!statement || running.current) return;
     if (action === "query" && writes(statement)) return setAsking(statement);
-    running.current = true;
+    const request = Symbol();
+    running.current = request;
+    if (action === "execute") pendingWrites.current.set(target, request);
     setBusy(true);
     setFailed(null);
     setAsking("");
     try {
       const result = await db.run(connection.id, { action, sql: statement });
-      update({ report: { id: crypto.randomUUID(), time: Date.now() / 1000, sql: statement, result, reusable: action === "query" } });
+      if (running.current === request) {
+        update({ report: { id: crypto.randomUUID(), time: Date.now() / 1000, sql: statement, result, reusable: action === "query" } });
+      }
       // It may have made, changed or dropped a table.
       if (action === "execute" && /^\s*(create|alter|drop|rename)\b/i.test(statement)) catalog.refresh();
     } catch (e) {
-      setFailed({ sql: statement, error: errorMessage(t, e) });
+      if (running.current === request) setFailed({ sql: statement, error: errorMessage(t, e) });
     } finally {
-      running.current = false;
-      setBusy(false);
+      if (pendingWrites.current.get(target) === request) pendingWrites.current.delete(target);
+      if (running.current === request) {
+        running.current = null;
+        setBusy(false);
+      }
     }
   };
   return (

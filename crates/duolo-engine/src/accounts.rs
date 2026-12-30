@@ -93,6 +93,8 @@ pub struct AccountReader {
     home: Home,
     notes: BTreeMap<String, AccountNote>,
     order: Vec<String>,
+    /// The ids of the accounts chosen for new tasks and for a task, and the one a waiting agent ran with.
+    pub(crate) in_use: Vec<String>,
     settings: PathBuf,
     env_remove: Vec<String>,
 }
@@ -138,10 +140,39 @@ impl AccountReader {
         self.plugin.account_folders(&self.root, &self.home).iter().filter(|a| self.removed(a)).count()
     }
 
+    /// Every folder signed in to and not removed, also a second one of a login, which isn't listed: what is kept in a
+    /// folder (its conversations) doesn't depend on that. Only looks at folders.
+    pub fn folders(&self) -> Vec<Account> {
+        let mut folders = self.plugin.account_folders(&self.root, &self.home);
+        folders.retain(|a| !self.removed(a));
+        folders
+    }
+
+    /// The account whose folder is `id` ([`Account::id`]), listed or not.
+    pub fn at(&self, id: &str) -> Option<Account> {
+        self.folders().into_iter().find(|a| a.id() == id)
+    }
+
+    /// Whether the folders `a` and `b` are signed in to with one login, which shares its usage.
+    pub(crate) fn same_login(&self, a: &str, b: &str) -> bool {
+        let (folders, set) = (self.folders(), self.user_env());
+        let login = |id: &str| {
+            let account = folders.iter().find(|a| a.id() == id)?;
+            self.plugin.login(&self.home, account, &set)
+        };
+        login(a).is_some_and(|of| login(b) == Some(of))
+    }
+
+    /// What the user set for the agent in Settings.
+    pub(crate) fn user_env(&self) -> UserEnv {
+        Settings::load(&self.settings).unwrap_or_default().env_for(self.plugin.id())
+    }
+
     pub fn read(&self) -> AccountList {
         let folders = self.plugin.account_folders(&self.root, &self.home);
-        let set = Settings::load(&self.settings).unwrap_or_default().env_for(self.plugin.id());
-        let mut rows = self.plugin.numbered_accounts(folders, &self.home, &set, |a| self.removed(a));
+        let set = self.user_env();
+        let in_use = |a: &Account| self.in_use.contains(&a.id());
+        let mut rows = self.plugin.numbered_accounts(folders, &self.home, &set, |a| self.removed(a), in_use);
         if rows.is_empty() {
             rows.push((Account::default_account(), 0));
         }
@@ -247,12 +278,12 @@ pub(crate) struct UnplacedSession {
 impl UnplacedSession {
     /// The account that has its record. Scans the account folders: not under the engine's lock.
     pub fn find(&self) -> Option<String> {
-        let (list, reader) = (self.reader.read(), &self.reader);
+        let (reader, set) = (&self.reader, self.reader.user_env());
         let holds = |account: &&Account| {
-            let home = reader.plugin.home_for(&reader.home, account, &list.set);
+            let home = reader.plugin.home_for(&reader.home, account, &set);
             reader.plugin.holds_session(&self.cwd, &home, &self.id)
         };
-        list.accounts.iter().find(holds).map(Account::id)
+        reader.folders().iter().find(holds).map(Account::id)
     }
 }
 
@@ -293,7 +324,8 @@ impl Engine {
         self.paths.root().join("accounts").join(&kind.0)
     }
 
-    /// 这种 Agent 能用的账号，第一个是默认的。只看文件夹，很快。
+    /// The accounts of `kind` to choose from, the default first, each login once. Only looks at folders. An account
+    /// that is known by its id is looked up with [`Self::account_at`] instead.
     pub fn accounts_of(&self, kind: &AgentKind) -> Result<Vec<Account>> {
         let plugin = self.agents.get(kind)?;
         let mut found = plugin.account_folders(&self.own_accounts(kind), &self.live.home);
@@ -310,6 +342,52 @@ impl Engine {
         Ok(plugin.one_per_login(found, &self.live.home, &self.user_env(kind)))
     }
 
+    /// Every folder `kind` is signed in from and that isn't removed, the default first.
+    fn account_folders(&self, kind: &AgentKind) -> Vec<Account> {
+        self.account_reader(kind).map(|reader| reader.folders()).unwrap_or_default()
+    }
+
+    /// The account whose folder is `id` ([`Account::id`]), listed or not.
+    pub fn account_at(&self, kind: &AgentKind, id: &str) -> Option<Account> {
+        self.account_folders(kind).into_iter().find(|a| a.id() == id)
+    }
+
+    /// [`duolo_agent::Plugin::keeps_apart`] of account `id`. Another app's that is gone does: what it had isn't with the
+    /// others.
+    fn keeps_apart(&self, kind: &AgentKind, id: &str) -> bool {
+        let Ok(plugin) = self.agents.get(kind) else { return true };
+        let source =
+            if self.is_own_account(kind, id) { AccountSource::Duolo } else { AccountSource::App(String::new()) };
+        let account = if id.is_empty() { Account::default_account() } else { Account { dir: Some(id.into()), source } };
+        plugin.keeps_apart(&account, &self.user_env(kind))
+    }
+
+    /// Account `id` was added in Duolo.
+    fn is_own_account(&self, kind: &AgentKind, id: &str) -> bool {
+        Path::new(id).parent() == Some(self.own_accounts(kind).as_path())
+    }
+
+    /// Account `id` is another app's folder with conversations of its own.
+    fn is_elsewhere(&self, kind: &AgentKind, id: &str) -> bool {
+        !id.is_empty() && !self.is_own_account(kind, id) && self.keeps_apart(kind, id)
+    }
+
+    /// Who account `id` is signed in as, when that can be told, and the folders signed in to as them, itself included:
+    /// they run out of usage together.
+    pub(crate) fn same_login(&self, kind: &AgentKind, id: &str) -> (Option<String>, Vec<String>) {
+        let (folders, set) = (self.account_folders(kind), self.user_env(kind));
+        let login = |a: &Account| self.agents.get(kind).ok()?.login(&self.live.home, a, &set);
+        let of = folders.iter().find(|a| a.id() == id).and_then(login);
+        let others = folders.iter().filter(|a| of.is_some() && a.id() != id && login(a) == of).map(Account::id);
+        let folders = std::iter::once(id.to_string()).chain(others).collect();
+        (of, folders)
+    }
+
+    /// Whether the user ever chose an account for `kind`, the default one included.
+    pub(crate) fn account_was_chosen(&self, kind: &AgentKind) -> bool {
+        self.accounts.chosen.contains_key(&kind.0)
+    }
+
     /// What the user set for `kind` in Settings.
     pub fn user_env(&self, kind: &AgentKind) -> UserEnv {
         Settings::load(&self.paths.settings_file()).unwrap_or_default().env_for(&kind.0)
@@ -317,7 +395,11 @@ impl Engine {
 
     /// Copy only in-memory inputs under the lock; call `read` on the result outside it.
     pub fn account_reader(&self, kind: &AgentKind) -> Result<AccountReader> {
+        let of_tasks = self.state.tasks.iter().filter_map(|t| t.account.as_ref()).filter(|a| a.agent == *kind);
+        let mut in_use: Vec<String> = of_tasks.map(|a| a.id.clone()).collect();
+        in_use.push(self.chosen_account_id(kind));
         Ok(AccountReader {
+            in_use,
             plugin: self.agents.get(kind)?.clone(),
             root: self.own_accounts(kind),
             home: self.live.home.clone(),
@@ -350,11 +432,7 @@ impl Engine {
 
     /// Its accounts in the order the user gave them, which is the one they are switched in; the rest as they were added.
     pub fn ordered_accounts(&self, kind: &AgentKind) -> Result<Vec<Account>> {
-        let mut accounts = self.accounts_of(kind)?;
-        if let Some(order) = self.accounts.order.get(&kind.0) {
-            order_by(&mut accounts, order);
-        }
-        Ok(accounts)
+        Ok(self.account_reader(kind)?.read().accounts)
     }
 
     /// What the user set for an account.
@@ -441,17 +519,14 @@ impl Engine {
 
     /// The account new tasks use; the first one when the folder of the one chosen is gone.
     pub fn chosen_account(&self, kind: &AgentKind) -> Account {
-        let id = self.accounts.chosen.get(&kind.0).cloned().unwrap_or_default();
-        let mut accounts = self.accounts_of(kind).unwrap_or_default();
-        match accounts.iter().position(|a| a.id() == id) {
-            Some(at) => accounts.swap_remove(at),
-            None => accounts.into_iter().next().unwrap_or_else(Account::default_account),
-        }
+        let first = || self.account_folders(kind).into_iter().next();
+        self.account_at(kind, &self.chosen_account_id(kind)).or_else(first).unwrap_or_else(Account::default_account)
     }
 
-    /// 选账号（`id` 见 [`Account::id`]）：之后启动的用它，正在运行的不受影响。
+    /// Chooses an account ([`Account::id`]): what starts from now on uses it, what runs goes on as it is.
     pub fn choose_account(&mut self, kind: &AgentKind, id: &str) -> Result<()> {
-        if !self.accounts_of(kind)?.iter().any(|a| a.id() == id) {
+        self.agents.get(kind)?;
+        if self.account_at(kind, id).is_none() {
             return Err(UserError::AccountNotFound.into());
         }
         self.save_chosen_account(kind, id)?;
@@ -469,7 +544,7 @@ impl Engine {
 
     /// The account of `kind` phones know by `token` ([`account_token`]): its folder.
     pub fn account_by_token(&self, kind: &AgentKind, token: &str) -> Option<String> {
-        self.accounts_of(kind).ok()?.iter().map(Account::id).find(|id| account_token(id) == token)
+        self.account_folders(kind).iter().map(Account::id).find(|id| account_token(id) == token)
     }
 
     /// The kind of agent writing in the task.
@@ -479,12 +554,7 @@ impl Engine {
 
     /// [`Engine::choose_account`] by the id phones know it by ([`account_token`]).
     pub fn choose_account_by_token(&mut self, kind: &AgentKind, token: &str) -> Result<()> {
-        let id = self
-            .accounts_of(kind)?
-            .iter()
-            .map(Account::id)
-            .find(|id| account_token(id) == token)
-            .ok_or(UserError::AccountNotFound)?;
+        let id = self.account_by_token(kind, token).ok_or(UserError::AccountNotFound)?;
         self.choose_account(kind, &id)
     }
 
@@ -497,7 +567,7 @@ impl Engine {
         version: &str,
         expected: Option<&str>,
     ) -> Result<()> {
-        let accounts: Vec<String> = self.accounts_of(kind)?.iter().map(Account::id).collect();
+        let accounts: Vec<String> = self.account_folders(kind).iter().map(Account::id).collect();
         let id = accounts.iter().find(|id| account_token(id) == token).cloned().ok_or(UserError::AccountNotFound)?;
         let path = self.paths.settings_file();
         let _lock = duolo_core::store::Store::new(&path).lock()?;
@@ -666,7 +736,7 @@ impl Engine {
     pub(crate) fn task_account(&self, key: AgentKey) -> Option<Account> {
         let id = self.pinned_account(key)?;
         let kind = &self.state.task(key.task)?.agent(key.agent)?.kind;
-        self.accounts_of(kind).ok()?.into_iter().find(|a| a.id() == id)
+        self.account_at(kind, &id)
     }
 
     /// The same as remembered: the account may be gone.
@@ -685,7 +755,7 @@ impl Engine {
     /// Whether `id` is one of the accounts of `agent` (the default writer when None).
     pub fn has_account(&self, agent: Option<&AgentKind>, id: &str) -> bool {
         let kind = agent.cloned().unwrap_or_else(|| self.default_writer());
-        self.accounts_of(&kind).is_ok_and(|accounts| accounts.iter().any(|a| a.id() == id))
+        self.account_at(&kind, id).is_some()
     }
 
     /// The account chosen for the task's writer ([`duolo_core::Task::account`]): its folder, when one is.
@@ -706,7 +776,7 @@ impl Engine {
             self.available_agent(&kind)?;
         }
         if let Some(id) = id {
-            if !self.accounts_of(&kind)?.iter().any(|a| a.id() == id) {
+            if self.account_at(&kind, id).is_none() {
                 return Err(UserError::AccountNotFound.into());
             }
         }
@@ -763,16 +833,22 @@ impl Engine {
     pub(crate) fn leaves_for(&self, key: AgentKey, account: &Account) -> bool {
         let Some(agent) = self.state.task(key.task).and_then(|t| t.agent(key.agent)) else { return false };
         let Ok(plugin) = self.plugin_of(key) else { return false };
-        if !agent.launched || !plugin.sessions_apart() {
+        if !agent.launched {
             return false;
         }
+        let id = account.id();
+        let elsewhere = |id: &str| self.is_elsewhere(&agent.kind, id);
         match &agent.session_account {
-            Some(had) => account.id() != *had,
+            Some(had) => id != *had && (self.keeps_apart(&agent.kind, had) || self.keeps_apart(&agent.kind, &id)),
             // Not noted, nor found in an account ([`crate::ops::place_session`]): from before Duolo knew several
             // accounts for this agent, or from a version of the agent that kept every account's conversations with the
             // default one's, whichever it ran as (it may have been updated since). Either way it is in the default
-            // account. Where only links are missing it could be in any.
-            None => plugin.own_sessions() && !account.id().is_empty(),
+            // account, unless it runs in another app's folder that shares with no other. Where only links are missing it
+            // could be in any of Duolo's own.
+            None => match self.accounts.used.get(&key).map(Account::id).filter(|used| elsewhere(used)) {
+                Some(used) => id != used,
+                None => elsewhere(&id) || (plugin.own_sessions() && !id.is_empty()),
+            },
         }
     }
 
@@ -780,7 +856,12 @@ impl Engine {
     pub(crate) fn unplaced_session(&self, key: AgentKey) -> Option<UnplacedSession> {
         let task = self.state.task(key.task)?;
         let agent = task.agent(key.agent).filter(|a| a.launched && a.session_account.is_none())?;
-        self.plugin_of(key).ok().filter(|p| p.sessions_apart())?;
+        let apart = self.plugin_of(key).ok()?.sessions_apart();
+        // Another app's folder comes into it: the one it starts with next, or the one it runs with.
+        let elsewhere = |account: Option<Account>| account.is_some_and(|a| self.is_elsewhere(&agent.kind, &a.id()));
+        if !apart && !elsewhere(self.account_to_use(key)) && !elsewhere(self.accounts.used.get(&key).cloned()) {
+            return None;
+        }
         Some(UnplacedSession {
             reader: self.account_reader(&agent.kind).ok()?,
             cwd: task.folder().to_path_buf(),
@@ -804,11 +885,14 @@ impl Engine {
     pub(crate) fn session_change(&self, key: AgentKey, fresh: bool, account: &Account) -> SessionChange {
         let Some(task) = self.state.task(key.task) else { return SessionChange::default() };
         let Some(agent) = task.agent(key.agent) else { return SessionChange::default() };
-        if !self.plugin_of(key).is_ok_and(|p| p.sessions_apart()) {
-            return SessionChange::default();
-        }
+        let Ok(plugin) = self.plugin_of(key) else { return SessionChange::default() };
         let left = !fresh && self.leaves_for(key, account);
         let id = account.id();
+        let elsewhere = |id: &String| self.is_elsewhere(&agent.kind, id);
+        let apart = plugin.sessions_apart() || elsewhere(&id) || agent.session_account.as_ref().is_some_and(elsewhere);
+        if !left && !apart {
+            return SessionChange::default();
+        }
         let mut change = SessionChange {
             account: (agent.session_account.as_ref() != Some(&id)).then_some(id),
             leave: left,
@@ -868,25 +952,30 @@ pub struct AccountStatus {
 
 /// 查一个账号的登录状态。要一小会儿，不要拿着引擎的锁调用。
 pub fn account_status(agents: &Registry, kind: &AgentKind, account: &Account, set: &UserEnv) -> AccountStatus {
-    if agents.get(kind).is_ok_and(|p| p.uses_own_provider(account, set)) {
+    let Ok(plugin) = agents.get(kind) else { return AccountStatus::default() };
+    if plugin.uses_own_provider(account, set) {
         return AccountStatus { signed_in: Some(true), email: None };
     }
-    let Ok(plugin) = agents.get(kind) else { return AccountStatus::default() };
-    let Some(status) = plugin.account_status_of(account, set) else {
+    let on_file = || {
         let (signed_in, email) = plugin.login_on_file(account, set);
-        return AccountStatus { signed_in, email };
+        AccountStatus { signed_in, email }
     };
+    if !plugin.has_account_status() {
+        return on_file();
+    }
     // Its sign-in check can't run without its command: nothing on this computer can use the account yet.
     if !plugin.is_installed() {
         return AccountStatus { signed_in: Some(false), email: None };
     }
+    plugin.probe_status_version();
+    let Some(status) = plugin.account_status_of(account, set) else { return on_file() };
     let status = OneShot { env_remove: agents.env_remove(), ..status };
     let Some(run) = Prompted::new(&status, None) else { return AccountStatus::default() };
     let Ok((exit, out)) = output_within(run, std::time::Duration::from_secs(10)) else {
         return AccountStatus::default();
     };
     let email = if exit.success() { email_in(&out) } else { None };
-    AccountStatus { signed_in: Some(exit.success()), email }
+    AccountStatus { signed_in: crate::env::says_signed_in(exit), email }
 }
 
 /// Who a sign-in check says it is: the `email` of its JSON, or the address in its text ("Signed in as a@b.c (…)").
@@ -1091,6 +1180,123 @@ mod tests {
         assert!(!root.join("1/settings.json").exists());
     }
 
+    /// Signed in to again elsewhere (in Orca), a login has a second folder with conversations of its own: chosen, it is
+    /// used and listed, and running out there isn't answered by going on with the same login.
+    #[test]
+    fn a_second_folder_of_one_login_can_be_chosen() {
+        let (dir, mut engine, project) = crate::engine::tests::engine_with_repo();
+        let codex = AgentKind("codex".into());
+        // The claims {"sub":"alice"} and {"sub":"bob"}.
+        let sign_in = |folder: &std::path::Path, claims: &str| {
+            std::fs::create_dir_all(folder).unwrap();
+            let auth = format!("{{\"tokens\":{{\"account_id\":\"team\",\"id_token\":\"x.{claims}.y\"}}}}");
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
+        };
+        let default = dir.path().join("codex-home");
+        sign_in(&default, "eyJzdWIiOiJhbGljZSJ9");
+        engine.live.home = Home::User.with_vars([("CODEX_HOME".to_string(), default.display().to_string())]);
+        let again = engine.own_accounts(&codex).join("again");
+        sign_in(&again, "eyJzdWIiOiJhbGljZSJ9");
+        let again = again.display().to_string();
+        // As listed, with their numbers.
+        let ids = |engine: &Engine| {
+            let list = engine.account_reader(&codex).unwrap().read();
+            list.accounts.iter().map(|a| (a.id(), list.number(&a.id()))).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&engine), [(String::new(), 0)]);
+
+        engine.choose_account(&codex, &again).unwrap();
+        assert_eq!(engine.chosen_account(&codex).id(), again);
+        assert_eq!(ids(&engine), [(String::new(), 0), (again.clone(), 2)]);
+        engine.set_auto_switch_account(true).unwrap();
+        assert!(engine.ran_out(&codex, &again, None).is_none(), "the same login has run out too");
+        let other = engine.own_accounts(&codex).join("other");
+        sign_in(&other, "eyJzdWIiOiJib2IifQ");
+        let other = other.display().to_string();
+        assert_eq!(engine.ran_out(&codex, &again, None).map(|a| a.id()), Some(other.clone()));
+        // Its second folder is not listed now, but the login is still the one that ran out.
+        assert_eq!(ids(&engine), [(String::new(), 0), (other.clone(), 1)]);
+        assert!(engine.ran_out(&codex, &other, None).is_none(), "back to a login that ran out");
+        engine.limit_reset(&codex, "");
+        assert_eq!(engine.ran_out(&codex, &other, None).map(|a| a.id()), Some(String::new()));
+        assert!(engine.choose_account(&codex, "/nowhere").is_err());
+
+        // A task with the second folder as its own account waits there, and the login has run out for everyone.
+        engine.choose_account(&codex, &other).unwrap();
+        let opts = crate::TaskOptions { writer: Some(codex.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "x", &opts).unwrap();
+        engine.set_task_account(task, Some(&again), false).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        let account = engine.account_at(&codex, &again).unwrap();
+        engine.use_account(key, account);
+        assert!(engine.agent_failed(key, "usageLimitExceeded", ""));
+        assert!(engine.quota_wait(task).is_some());
+        assert!(engine.ran_out(&codex, &other, None).is_none(), "the default folder is the same login");
+        // An agent that goes on in the second folder is still known to use it, whatever is chosen.
+        assert_eq!(engine.account_at(&codex, &again).map(|a| a.id()), Some(again));
+    }
+
+    /// Listed because it is in use, the second folder of a login has its place in the order: the next one is after it.
+    #[test]
+    fn switching_goes_on_from_a_second_folder_of_a_login() {
+        let (dir, mut engine, _) = crate::engine::tests::engine_with_repo();
+        let codex = AgentKind("codex".into());
+        // The claims {"sub":"alice"}, {"sub":"bob"} and {"sub":"carol"}.
+        let sign_in = |folder: PathBuf, claims: &str| {
+            std::fs::create_dir_all(&folder).unwrap();
+            let auth = format!("{{\"tokens\":{{\"account_id\":\"team\",\"id_token\":\"x.{claims}.y\"}}}}");
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
+            folder.display().to_string()
+        };
+        let own = engine.own_accounts(&codex);
+        let default = sign_in(dir.path().join("codex-home"), "eyJzdWIiOiJhbGljZSJ9");
+        engine.live.home = Home::User.with_vars([("CODEX_HOME".to_string(), default)]);
+        let bob = sign_in(own.join("bob"), "eyJzdWIiOiJib2IifQ");
+        let again = sign_in(own.join("again"), "eyJzdWIiOiJhbGljZSJ9");
+        let carol = sign_in(own.join("carol"), "eyJzdWIiOiJjYXJvbCJ9");
+        engine.set_auto_switch_account(true).unwrap();
+        engine.choose_account(&codex, &again).unwrap();
+        let order = vec![String::new(), bob, again.clone(), carol.clone()];
+        engine.order_accounts(&codex, order.clone(), &engine.listed(&codex)).unwrap();
+        assert_eq!(engine.ordered_accounts(&codex).unwrap().iter().map(Account::id).collect::<Vec<_>>(), order);
+        assert_eq!(engine.ran_out(&codex, &again, None).map(|a| a.id()), Some(carol.clone()));
+    }
+
+    /// Two folders of one login have usage again together: what waits stays in the folder it ran in, which may be the
+    /// only one with its session, whichever of them the reset was for.
+    #[test]
+    fn what_waits_goes_on_in_the_folder_it_ran_in() {
+        let (dir, mut engine, project) = crate::engine::tests::engine_with_repo();
+        let codex = AgentKind("codex".into());
+        // The claims {"sub":"alice"}.
+        let sign_in = |folder: PathBuf| {
+            std::fs::create_dir_all(&folder).unwrap();
+            let auth = r#"{"tokens":{"account_id":"team","id_token":"x.eyJzdWIiOiJhbGljZSJ9.y"}}"#;
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
+            folder.display().to_string()
+        };
+        let default = sign_in(dir.path().join("codex-home"));
+        engine.live.home = Home::User.with_vars([("CODEX_HOME".to_string(), default)]);
+        let again = sign_in(engine.own_accounts(&codex).join("again"));
+        engine.set_auto_switch_account(true).unwrap();
+        engine.choose_account(&codex, &again).unwrap();
+        let opts = crate::TaskOptions { writer: Some(codex.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "x", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.use_account(key, engine.account_at(&codex, &again).unwrap());
+        assert!(engine.agent_failed(key, "usageLimitExceeded", ""));
+        for chosen in [again.as_str(), ""] {
+            // Also when new tasks use the other one by now, and it is listed only because this one waits.
+            engine.save_chosen_account(&codex, chosen).unwrap();
+            let check = engine.wait_check(key).unwrap();
+            for reset in [again.as_str(), ""] {
+                assert_eq!(check.waits_for(reset).map(|a| a.id()), Some(again.clone()), "{chosen:?} {reset:?}");
+            }
+            let crate::Next::Back(back) = check.next() else { panic!() };
+            assert_eq!(back.iter().map(Account::id).collect::<Vec<_>>(), [again.as_str()]);
+        }
+    }
+
     #[test]
     fn skip_paused_chosen() {
         let (_dir, mut engine, _) = crate::engine::tests::engine_with_repo();
@@ -1124,11 +1330,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_version_is_known_before_an_agent_with_accounts_starts() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("opencode");
-        std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.19.6 && exit\nexec cat\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(
+            &program,
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.19.6 && exit\nexec cat\n",
+        );
         let config = format!("[agents.opencode]\ncommand = {:?}\n", program.display().to_string());
         let (repo, engine, project) = crate::engine::tests::engine_with_repo();
         drop(engine);
@@ -1230,8 +1437,10 @@ mod tests {
         let paths = duolo_core::Paths::at(dir.path().join("home"));
         let (plugin, program, log) = (paths.agents().join("toy"), dir.path().join("toy"), dir.path().join("log"));
         std::fs::create_dir_all(&plugin).unwrap();
-        std::fs::write(&program, format!("#!/bin/sh\necho out >> {:?}\n", log.display().to_string())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::engine::tests::write_script(
+            &program,
+            format!("#!/bin/sh\necho out >> {:?}\n", log.display().to_string()),
+        );
         let manifest = format!(
             "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\nhome = '~/.toy'\n\
              logout_args = ['logout']\n",
@@ -1268,7 +1477,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_removed_account_is_signed_out_by_its_agent() {
-        use std::os::unix::fs::PermissionsExt;
         for exit in [0, 1] {
             let dir = tempfile::tempdir().unwrap();
             let paths = duolo_core::Paths::at(dir.path().join("home"));
@@ -1277,8 +1485,7 @@ mod tests {
                 "#!/bin/sh\n[ -f \"$TOY_HOME/auth.json\" ] && echo \"$* $TOY_SITE $TOY_HOME\" >> {:?}\nexit {exit}\n",
                 log.display().to_string()
             );
-            std::fs::write(&program, script).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::engine::tests::write_script(&program, script);
             std::fs::create_dir_all(&plugin).unwrap();
             let manifest = format!(
                 "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\n\
@@ -1432,6 +1639,94 @@ mod tests {
         assert_eq!(engine.ran_out(&claude, &first, None).map(|a| a.id()), Some(second.clone()));
         engine.limit_reset(&claude, &first);
         assert_eq!(engine.ran_out(&claude, &second, None).map(|a| a.id()), Some(first));
+    }
+
+    /// A review whose account's sign-in expired runs again as the next account, within a snapshot, which holds the lock.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_moves_on_from_an_expired_sign_in_without_anything_slow_under_the_lock() {
+        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+        drop(engine);
+        let (home, reviewer) = (dir.path().join("home"), dir.path().join("reviewer"));
+        let second = home.join("accounts/claude/1");
+        std::fs::create_dir_all(&second).unwrap();
+        // Says whether it was told the commit to compare with, in the copy where it runs.
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$CLAUDE_CONFIG_DIR" != {second:?} ]; then
+  echo '{{"type":"assistant","error":"authentication_failed","message":{{"content":[{{"type":"text","text":"Login expired"}}]}}}}'
+  exit 1
+fi
+case "$*" in *"$(git rev-parse HEAD~1)"*"explain {{commit}} in"*) told=yes ;; *) told=no ;; esac
+echo '{{"type":"result","is_error":false,"result":"[PASS] fork told: '$told'"}}'
+"#
+        );
+        crate::engine::tests::write_script(&reviewer, script);
+        let command = reviewer.display().to_string();
+        std::fs::write(home.join("config.toml"), format!("[agents.claude]\ncommand = {command:?}\n")).unwrap();
+        duolo_core::process::remember(&command, &["--version".to_string()], "2.1.300 (Claude Code)");
+        let mut engine = Engine::open(duolo_core::Paths::at(&home)).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        engine.set_auto_switch_account(true).unwrap();
+        let claude = AgentKind("claude".into());
+        let engine = std::sync::Mutex::new(engine);
+        let lock = crate::held::lock;
+        let review = || {
+            let task = {
+                let mut engine = lock(&engine);
+                engine.choose_account(&claude, "").unwrap();
+                engine.signed_in(&claude, "");
+                let task = engine.create_task(&project, "Export orders").unwrap();
+                engine.set_reviewer(task, claude.clone()).unwrap();
+                task
+            };
+            duolo_core::process::find(&command);
+            let before = crate::held::slow_calls();
+            // The user's own words stay as they are.
+            lock(&engine).start_review_with(task, None, Some("explain {commit} in the docs".into())).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while lock(&engine).poll_reviews().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "review timed out");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let slow = crate::held::slow_calls() - before;
+            let engine = lock(&engine);
+            assert_eq!(engine.chosen_account_id(&claude), second.display().to_string());
+            let review = engine.state().task(task).unwrap().review.clone().unwrap();
+            assert!(review.ok && review.output.contains("fork told: yes"), "{}", review.output);
+            slow
+        };
+        // Other tests change the places programs are looked for in, which forgets what was found.
+        assert!((0..5).any(|_| review() == 0));
+    }
+
+    /// An account whose sign-in expired is skipped until it is signed in again, and isn't said to be out of usage.
+    #[test]
+    fn a_signed_out_account_is_skipped_until_it_is_signed_in() {
+        let (_dir, mut engine, _) = crate::engine::tests::engine_with_repo();
+        let claude = AgentKind("claude".into());
+        engine.set_auto_switch_account(true).unwrap();
+        let says = |kind: &str, error| engine.agents().get(&AgentKind(kind.into())).unwrap().is_sign_in_error(error);
+        assert!(says("claude", "authentication_failed") && says("codex", "unauthorized"));
+        assert!(!says("claude", "rate_limit") && !says("codex", "usageLimitExceeded"));
+        let first = Account::default_account().id();
+        let second = engine.new_account_dir(&claude).unwrap().display().to_string();
+        let next = |engine: &mut Engine, used: &str, signed_out| {
+            let next = if signed_out { engine.signed_out(&claude, used) } else { engine.ran_out(&claude, used, None) };
+            next.map(|a| a.id())
+        };
+        assert_eq!(next(&mut engine, &first, true), Some(second.clone()));
+        assert_eq!(engine.chosen_account_id(&claude), second);
+        assert!(engine.take_quota_limits().is_empty());
+        assert_eq!(engine.account_states(&claude).get(&first), None, "phones don't say when its usage is back");
+        // The other one runs out: there is nothing to go back to until the first is signed in.
+        assert_eq!(next(&mut engine, &second, false), None);
+        engine.signed_in(&claude, &first);
+        assert_eq!(next(&mut engine, &second, false), Some(first.clone()));
+        // Choosing it counts too.
+        assert_eq!(next(&mut engine, &first, true), None, "the second one ran out");
+        engine.choose_account(&claude, &second).unwrap();
+        assert_eq!(next(&mut engine, &first, true), Some(second.clone()));
     }
 
     /// A switch that can't be saved isn't used either, and says so: a phone isn't told it worked only for it to be

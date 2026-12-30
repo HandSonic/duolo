@@ -203,6 +203,64 @@ it("adds a chosen repository as it is, and more chosen ones as one project, in t
   expect(add).toHaveBeenCalledWith("/Users/me/code/api", null);
 });
 
+async function pickTwoFolders() {
+  const web = { name: "web", path: "/code/web" };
+  const api = { name: "api", path: "/code/api" };
+  let finishScan!: (repos: typeof api[]) => void;
+  const scan = new Promise<typeof api[]>((resolve) => { finishScan = resolve; });
+  adder.pickFolder.mockResolvedValueOnce(web.path).mockResolvedValueOnce(api.path);
+  adder.scan.mockResolvedValueOnce([web]).mockReturnValueOnce(scan);
+  await click("#open");
+  await clickText("Open Folder…");
+  await clickText("Add another repository…");
+  expect(primary().disabled).toBe(true);
+  return { api, scan, finishScan };
+}
+
+it.each([false, true])("ignores the scan of a removed folder (picked again: %s)", async (again) => {
+  const { api, finishScan } = await pickTwoFolders();
+  await click(".add-folder:last-child .icon-btn");
+  expect(folderNames()).toEqual(["web"]);
+  if (again) {
+    adder.pickFolder.mockResolvedValueOnce(api.path);
+    adder.scan.mockResolvedValueOnce([api]);
+    await clickText("Add another repository…");
+  }
+  await act(async () => finishScan([]));
+  expect(folderNames()).toEqual(again ? ["web", "api"] : ["web"]);
+  expect(primary().disabled).toBe(false);
+});
+
+it.each([false, true])("keeps the other folder when a scan and removal coincide (remove pending: %s)", async (pending) => {
+  const { api, scan, finishScan } = await pickTwoFolders();
+  await act(async () => {
+    finishScan(pending ? [] : [api]);
+    await scan;
+    host.querySelectorAll<HTMLButtonElement>(".add-folder .icon-btn")[pending ? 1 : 0].click();
+  });
+  expect(folderNames()).toEqual(pending ? ["web"] : ["api"]);
+  expect(primary().disabled).toBe(false);
+});
+
+it("ignores an earlier drop's scan when the same path is dropped again", async () => {
+  const path = "/work/drop";
+  let finishScan!: (repos: []) => void;
+  const first = new Promise<[]>((resolve) => { finishScan = resolve; });
+  let scans = 0;
+  mockIPC(async (cmd) => {
+    if (cmd === "folder_repos") return ++scans === 1 ? first : [{ name: "drop", path }];
+    throw new Error(cmd);
+  });
+  const drop = (n: number) => act(async () => root.render(<StrictMode><Window start={{ path, n }} /></StrictMode>));
+  await click("#open");
+  await drop(1);
+  expect(primary().disabled).toBe(true);
+  await drop(2);
+  expect(hint()).toBe("A git repository, added as it is.");
+  await act(async () => finishScan([]));
+  expect(hint()).toBe("A git repository, added as it is.");
+});
+
 it("adds a chosen folder that isn't a repository with the repositories in it, on its own", async () => {
   adder.pickFolder.mockResolvedValueOnce("/Users/me/work");
   adder.scan.mockResolvedValueOnce([

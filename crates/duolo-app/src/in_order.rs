@@ -17,7 +17,8 @@ use tauri::Manager;
 use crate::{AppState, Error, OrInternal, Res};
 
 /// The quick commands of the input that are async here: run by the UI's handler they would only start in the lane.
-const ASYNC: &[&str] = &["insert_context", "send_text", "set_surface", "set_task_permission", "set_task_model"];
+const ASYNC: &[&str] =
+    &["insert_context", "send_text", "set_surface", "set_task_permission", "set_task_model", "open_model_menu"];
 
 /// Commands that run right where they come in, on the main thread. Only what never takes the engine's lock, and has a
 /// reason not to wait behind the other commands.
