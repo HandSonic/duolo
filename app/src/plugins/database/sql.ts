@@ -67,11 +67,13 @@ function condition(d: Dialect, { column, operator, value }: Filter, columns: Col
   if (operator !== "contains" && operator !== "startsWith") return `${name} ${compared[operator]} ${literal(d, value, type)}`;
   const strict = isPostgres(d.kind) || d.kind === "duckdb" || d.kind === "clickhouse";
   const text = !strict ? name : d.kind === "clickhouse" ? `toString(${name})` : `CAST(${name} AS ${d.kind === "duckdb" ? "VARCHAR" : "TEXT"})`;
-  // A backslash too: PostgreSQL's and MySQL's own escape character as long as ESCAPE names no other.
-  const wild = /[%_!\\]/.test(value);
   // ClickHouse, StarRocks and Doris have no ESCAPE: their escape character is the backslash.
   const slash = !editsRows(d.kind);
-  const escaped = slash ? value.replace(/[%_\\]/g, "\\$&") : wild ? value.replace(/[%_!]/g, "!$&") : value;
+  // SQL Server also reads [abc] as a character class.
+  const wildcards = d.kind === "sqlserver" ? /[%_![]/g : /[%_!]/g;
+  const escaped = slash ? value.replace(/[%_\\]/g, "\\$&") : value.replace(wildcards, "!$&");
+  // A backslash too: PostgreSQL's and MySQL's own escape character as long as ESCAPE names no other.
+  const wild = escaped !== value || value.includes("\\");
   const pattern = `${operator === "contains" ? "%" : ""}${escaped}%`;
   return `${text} ${strict ? "ILIKE" : "LIKE"} ${literal(d, pattern)}${wild && !slash ? " ESCAPE '!'" : ""}`;
 }
