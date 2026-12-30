@@ -3,9 +3,33 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { api } from "../lib/api";
 import { bindDocuments } from "../lib/documentLinks";
+import DocumentMarkdown from "./DocumentMarkdown";
 import { Markdown } from "./Markdown";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+it.each(["chat", "preview"])("only trims trailing prose from bare URLs in %s", (where) => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const web = vi.spyOn(api, "openUrl").mockResolvedValue(undefined);
+  try {
+    const text = [
+      "[https://example.org/中文](https://example.org/readme)",
+      "[https://example.org/café](https://example.org/caf%C3%A9)",
+      "https://example.org/copy，查看",
+    ].join("\n\n");
+    act(() => root.render(where === "chat" ? <Markdown text={text} /> : <DocumentMarkdown text={text} folder="" imageUrl={() => null} />));
+    const links = [...host.querySelectorAll("a")];
+    links.forEach((link) => link.click());
+    expect(web.mock.calls).toEqual([["https://example.org/readme"], ["https://example.org/caf%C3%A9"], ["https://example.org/copy"]]);
+    expect(links.map((link) => link.textContent)).toEqual(["https://example.org/中文", "https://example.org/café", "https://example.org/copy"]);
+    expect(host.textContent).toContain("https://example.org/copy，查看");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.restoreAllMocks();
+  }
+});
 
 it("opens chat documents in the current task without navigating the WebView", async () => {
   const host = document.body.appendChild(document.createElement("div"));

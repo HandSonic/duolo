@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, type MouseEvent, type ReactNode } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { api } from "../lib/api";
@@ -42,8 +42,8 @@ function Image({ src, alt, title, width, height }: {
 }
 
 const COMPONENTS: Components = {
-  a: ({ href, id, name, children }: { href?: string; id?: string; name?: string; children?: ReactNode }) => (
-    <InsideLink.Provider value={true}><Link href={href ?? ""} id={id ?? name}>{children}</Link></InsideLink.Provider>
+  a: ({ href, id, name, children, node }: ExtraProps & { href?: string; id?: string; name?: string; children?: ReactNode }) => (
+    <InsideLink.Provider value={true}><Link href={href ?? ""} id={id ?? name} node={node}>{children}</Link></InsideLink.Provider>
   ),
   img: Image,
   // Its `srcset` would be asked of Duolo's own page; the <img> next to it is shown instead.
@@ -56,7 +56,7 @@ const COMPONENTS: Components = {
   ),
 };
 
-/** 网址后面紧跟的中文、全角标点（"https://a.com/x，看到"）不算网址：自动识别的链接在这里截断。 */
+/** Where prose or full-width punctuation may start after a bare URL. */
 const NOT_URL = /[\u0080-\uffff]/;
 
 /** A heading's anchor, as GitHub makes it. */
@@ -85,7 +85,7 @@ function goToHeading(link: HTMLElement, href: string) {
   (named ?? heading())?.scrollIntoView({ block: "start" });
 }
 
-function Link({ href, id, children }: { href: string; id?: string; children: ReactNode }) {
+function Link({ href, id, children, node }: ExtraProps & { href: string; id?: string; children: ReactNode }) {
   const source = useContext(DocumentSource);
   const task = useContext(TaskNumber);
   if (!/^https?:\/\//i.test(href)) {
@@ -121,8 +121,10 @@ function Link({ href, id, children }: { href: string; id?: string; children: Rea
   }
   let url = href;
   let rest = "";
-  // 只截断自动识别的（显示的文字就是网址本身）；[文字](网址) 写法的照原样。
-  if (typeof children === "string" && /^https?:\/\//i.test(children)) {
+  // Only a bare URL starts at its label. Explicit links start at the opening bracket or angle bracket.
+  const start = node?.position?.start.offset;
+  const bare = start !== undefined && start === node?.children[0]?.position?.start.offset;
+  if (bare && typeof children === "string" && /^https?:\/\//i.test(children)) {
     const cut = children.search(NOT_URL);
     if (cut > 0) {
       url = children.slice(0, cut);
