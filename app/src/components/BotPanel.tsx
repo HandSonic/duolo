@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronRight, Clock, Eye, ListChecks, MessageCircleQuestion, PanelRightClose, X } from "lucide-react";
 
 import { useT } from "../i18n";
@@ -7,7 +7,7 @@ import { askBot } from "../lib/botHome";
 import { closeBotPanel, showBotPanel, type BotPanelTab } from "../lib/botPanel";
 import { awaitingYou } from "../lib/format";
 import { pendingItems, type Pending } from "../lib/pending";
-import { kbd, matches } from "../lib/platform";
+import { composing, kbd, matches } from "../lib/platform";
 import { APPROVE_PLAN } from "./PlanCard";
 import { planProgress } from "../lib/plans";
 import { AgentIcon } from "./AgentIcon";
@@ -85,12 +85,17 @@ function PendingList({
   onError(err: unknown): void;
 }) {
   const t = useT();
+  const list = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<string | null>(null);
   // The picked one; the first when none was picked or the picked one was handled; none after closing the open one ("").
   const open = picked === "" ? null : pending.some((p) => p.key === picked) ? picked : (pending[0]?.key ?? null);
   // Keys, unless typing somewhere (the bot's input, a terminal): ↑↓ move, 1–9 pick an option, ⌘↩ approves the open plan, Esc closes.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const pane = list.current?.closest(".pane");
+      if (pane?.closest(".panes.is-split") && !pane.classList.contains("is-active")) return;
+      if (e.defaultPrevented || composing(e) || document.querySelector('[aria-modal="true"], .scrim, .context-menu')) return;
+      if (pane?.querySelector(".ctx-menu")) return;
       if ((e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable='true']")) return;
       const at = pending.findIndex((p) => p.key === open);
       const item = pending[at];
@@ -101,6 +106,9 @@ function PendingList({
         setPicked(pending[(Math.max(at, 0) + step + pending.length) % pending.length].key);
       } else if (e.key === "Escape") {
         closeBotPanel();
+      } else if (e.repeat) {
+        // Holding a key must not answer the next question or approve another plan.
+        return;
       } else if (matches(e, "⌘↵") && item?.kind === "plan") {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent(APPROVE_PLAN, { detail: item.plan.id }));
@@ -119,14 +127,14 @@ function PendingList({
   }, [pending, open, say, onError]);
   if (pending.length === 0) {
     return (
-      <div className="bot-panel-empty">
+      <div ref={list} className="bot-panel-empty">
         <Check size={16} strokeWidth={2} />
         {t("bot.pendingNone")}
       </div>
     );
   }
   return (
-    <div className="bot-pending">
+    <div ref={list} className="bot-pending">
       {pending.map((item) => (
         <PendingCard
           key={item.key}
