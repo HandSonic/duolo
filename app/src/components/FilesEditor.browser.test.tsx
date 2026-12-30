@@ -484,3 +484,15 @@ it("opens a new Markdown file to write in, not its empty preview", async () => {
   await editorShown();
   await until(() => !!document.activeElement?.closest(".cm-editor"));
 });
+
+it("ignores a read failure after the file panel is closed", async () => {
+  await render();
+  let fail!: () => void;
+  vi.mocked(api.viewDocument).mockImplementationOnce(() => new Promise((_, reject) => {
+    fail = () => reject(new Error("removed"));
+  }));
+  await act(async () => row("notes.txt").click());
+  await act(async () => root.render(null));
+  await act(async () => fail());
+  expect(errors).toEqual([]);
+});
