@@ -47,6 +47,7 @@ macOS、Linux、Windows 都已实现。
   Windows 上放在 `%LOCALAPPDATA%\duolo-hold`（本来就只有当前用户能进，也一定在本机磁盘上），文件名以数据目录的哈希开头。
 - **macOS 的权限**：保管进程声明自己对自己负责（`process::answer_for_itself`），否则 Duolo 退出后，系统会把 Agent 的文件访问
   算到一个已经不在的程序头上。
+- **启动不成就再试**：还没开始监听就退出的，换一个 socket 名再启动，10 秒内最多 3 次（见过 Windows 对刚生成的名字报“地址已被占用”）。
 - **拿不到保管进程就退回老办法**：终端由 Duolo 自己开，跟着它结束，日志里有 `agents end with Duolo`。
 
 ## Windows 上不同的地方

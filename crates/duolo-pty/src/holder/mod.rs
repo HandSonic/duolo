@@ -345,6 +345,33 @@ mod tests {
         assert!(!alive(pid));
     }
 
+    /// The system refuses one now and then; the next has a socket of another name.
+    #[cfg(unix)]
+    #[test]
+    fn a_holder_that_ends_at_once_is_started_again_and_not_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("duolo");
+        let starts = dir.path().join("starts");
+        let open = |fails: usize| {
+            let _ = std::fs::remove_file(&starts);
+            let script = format!(
+                "#!/bin/sh\necho \"$2\" >> '{0}'\n[ $(wc -l < '{0}') -gt {fails} ] || exit 7\nexec '{1}' \"$@\"\n",
+                starts.display(),
+                std::env::current_exe().unwrap().display(),
+            );
+            // By another process: a test beside this one that forks while it is written would keep it busy (ETXTBSY).
+            let write = ["-c", r#"printf %s "$1" > "$0""#];
+            assert!(std::process::Command::new("sh").args(write).arg(&program).arg(script).status().unwrap().success());
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            Holder::open(dir.path(), &program, "0.0.0-again", &dir.path().join("hold.log"))
+        };
+        assert!(open(9).is_err());
+        let sockets = std::fs::read_to_string(&starts).unwrap();
+        let names: std::collections::HashSet<_> = sockets.lines().collect();
+        assert_eq!((sockets.lines().count(), names.len()), (3, 3), "each with a name of its own");
+        assert!(!open(2).unwrap().is_gone());
+    }
+
     /// A folder something runs in can't be renamed.
     #[cfg(windows)]
     #[test]
