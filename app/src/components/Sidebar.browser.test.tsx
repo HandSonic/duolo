@@ -6,10 +6,12 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import "../styles.css";
 import { App } from "../App";
-import type { Snapshot, Task } from "../lib/api";
+import { api, type Snapshot, type Task } from "../lib/api";
 import { remoteTask, resetHosts, type HostInfo, type HostStatus } from "../lib/hosts";
 import { loadLayout, saveLayout } from "../lib/layout";
 import { isMac } from "../lib/platform";
+import { requestShell } from "../lib/shellPanel";
+import { forgetSidePanelState, loadSidePanelState, requestSidePanel } from "../lib/sidePanel";
 import { markAccessSeen } from "../lib/systemAccess";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -113,6 +115,7 @@ function mockApp(tasks: Task[], servers: HostInfo[] = [], theirs: Task[] = []) {
       if (cmd === "account_plugins") return { tokens: false, usage: false };
       if (cmd === "agent_defaults") return { writer: "writer", reviewer: "reader", permission: "own", surface: "terminal" };
       if (cmd === "task_toolbar") return { hidden: [], order: [] };
+      if (cmd === "task_files") return { entries: [], truncated: false };
       if (cmd === "bot_home") return { patrols: [], recent: [] };
       if (cmd === "system_locale") return "en";
       if (cmd === "settings" || cmd === "launch_settings") {
@@ -136,6 +139,32 @@ function shortcutEvent(code: string) {
     cancelable: true,
   });
 }
+
+it("reuses the opening terminal when switching tabs and docking before the shell arrives", async () => {
+  const task = makeTask(34, "Slow shell");
+  mockApp([task]);
+  let complete!: (id: number) => void;
+  const pending = new Promise<number>((resolve) => { complete = resolve; });
+  const open = vi.spyOn(api, "openShell").mockReturnValue(pending);
+  try {
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root!.render(<App />));
+    await vi.waitFor(() => expect(loadLayout().task).toBe(task.id));
+
+    await act(async () => requestShell(task.id, "toggle"));
+    await act(async () => requestSidePanel(task.id, { type: "open", tab: "files" }));
+    await act(async () => requestSidePanel(task.id, { type: "open", tab: "terminal" }));
+    await act(async () => document.querySelector<HTMLButtonElement>(".sp-head-actions button")!.click());
+    await act(async () => complete(42));
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(loadSidePanelState(task.id)).toMatchObject({ terminalDocked: true, tabs: ["files"], active: "files" });
+    expect(document.querySelector(".shell-panel")).not.toBeNull();
+  } finally {
+    open.mockRestore();
+    forgetSidePanelState(task.id);
+  }
+});
 
 it("toggles the sidebar via button and Cmd/Ctrl+Shift+B, persists state, and auto-expands on search", async () => {
   mockApp([makeTask(1, "First task", "needs_input")]);
