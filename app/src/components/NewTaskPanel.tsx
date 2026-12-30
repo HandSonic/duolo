@@ -198,7 +198,11 @@ export function NewTaskPanel(props: Props) {
   const { repos, repo, setRepo, reload: reloadRepos } = useRepos(quick ? null : project, visible, props.onError);
   // The other repositories the task changes too (a multi-repo task): only those still in the project, not the main.
   const [extraChosen, setExtraChosen] = useState<string[]>(() => (project ? readLastExtra(project) ?? [] : []));
-  useEffect(() => setExtraChosen(project ? readLastExtra(project) ?? [] : []), [project]);
+  const defaulted = useRef(false);
+  useEffect(() => {
+    defaulted.current = false;
+    setExtraChosen(project ? readLastExtra(project) ?? [] : []);
+  }, [project]);
   const extra = quick ? [] : extraChosen.filter((p) => p !== repo && (repos ?? []).some((r) => r.path === p));
   // The repositories the task changes, in order: the first is the main one (issues, the title's repository).
   const chosen = repo ? [repo, ...extra] : [];
@@ -213,10 +217,9 @@ export function NewTaskPanel(props: Props) {
     chosen.includes(path) ? choose(chosen.filter((p) => p !== path)) : choose([...chosen, path]);
   // A project first used here: every repository of a multi-repo project, or of a small group found in its folder.
   // A folder of many unrelated repositories keeps only the first.
-  const defaulted = useRef<string | null>(null);
   useEffect(() => {
-    if (!project || quick || !repos || !repo || defaulted.current === project) return;
-    defaulted.current = project;
+    if (!project || quick || !repos || !repo || defaulted.current) return;
+    defaulted.current = true;
     if (readLastExtra(project) !== null) return;
     if (repos.some((r) => r.extra) || (repos.length >= 2 && repos.length <= ALL_REPOS_UP_TO)) {
       setExtraChosen(repos.map((r) => r.path).filter((p) => p !== repo));
