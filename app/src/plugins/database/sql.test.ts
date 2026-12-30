@@ -127,6 +127,16 @@ it("runs the statement at the cursor, not the ones around it", () => {
   expect(writes("/* x */ delete from t")).toBe(true);
 });
 
+it("keeps semicolons inside SQLite bracketed names without treating arrays as names", () => {
+  const first = "SELECT 100 AS [Amount; USD], '[;]' AS [Tax; %]";
+  const sql = first + "; SELECT 2";
+  for (const at of [0, sql.indexOf("USD"), first.length]) expect(statementAt("sqlite", sql, at, at)).toBe(first);
+  expect(statementAt("sqlite", sql, sql.length, sql.length)).toBe("SELECT 2");
+  expect(statementAt("sqlite", sql, 0, 6)).toBe("SELECT");
+  const array = "SELECT ARRAY[']', ';']; SELECT 2";
+  expect(statementAt("postgres", array, 0, 0)).toBe("SELECT ARRAY[']', ';']");
+});
+
 it("tells what a plain write would change, and nothing it can't be sure of", () => {
   expect(effectOf("postgres", `UPDATE shop."Orders" SET status = 'it''s done', "total" = -1.5, note = NULL WHERE id IN (SELECT id FROM late) AND x <> 'a;b';`)).toEqual({
     table: `shop."Orders"`,

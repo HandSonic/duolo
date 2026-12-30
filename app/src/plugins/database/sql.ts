@@ -241,6 +241,8 @@ export function writes(sql: string) {
 
 /** What a `;` ends no statement in: strings, names and comments. MySQL also escapes with a backslash and comments after `#`. */
 const TOKENS = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|`[^`]*(?:`|$)|(\$\w*\$)[\s\S]*?(?:\1|$)|;/g;
+// SQLite also quotes a name up to the first closing bracket. Elsewhere brackets can hold expressions.
+const SQLITE_TOKENS = new RegExp(String.raw`\[[^\]]*(?:\]|$)|${TOKENS.source}`, "g");
 const MYSQL_TOKENS = /--[^\n]*|#[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^'\\]|\\[\s\S]|'')*(?:'|$)|"(?:[^"\\]|\\[\s\S]|"")*(?:"|$)|`[^`]*(?:`|$)|;/g;
 
 /** Where each statement starts and ends. */
@@ -249,7 +251,8 @@ function statements(kind: string, sql: string): [number, number][] {
   // A block of code has them inside; it is run as a whole.
   if (/^(?:begin|declare|do|create(?:\s+or\s+(?:replace|alter))?\s+(?:procedure|proc|function|trigger|package))\b/i.test(sql.replace(SKIPPED, ""))) return [[0, sql.length]];
   let at = 0;
-  for (const m of sql.matchAll(isMysql(kind) ? MYSQL_TOKENS : TOKENS)) {
+  const tokens = kind === "sqlite" ? SQLITE_TOKENS : isMysql(kind) ? MYSQL_TOKENS : TOKENS;
+  for (const m of sql.matchAll(tokens)) {
     if (m[0] !== ";") continue;
     found.push([at, m.index!]);
     at = m.index! + 1;
