@@ -88,7 +88,11 @@ export function Chat({ api, status, onTitle, onSignIn, onOutdated }: {
   const key = `${status.user?.id ?? ""}:${status.community}`;
   const pending = useUnsent(key);
   const setPending = (change: (list: Pending[]) => Pending[]) => changeUnsent(key, change);
-  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [replyId, setReplyId] = useState<string | null>(null);
+  // Keep the quote and the outgoing reply tied to the message still in the list.
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const replyTo = replyId ? byId.get(replyId) : null;
+  if (replyId && !replyTo) setReplyId(null);
   const [text, setTextState] = useState(drafts.get(key) ?? "");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -313,7 +317,7 @@ export function Chat({ api, status, onTitle, onSignIn, onOutdated }: {
     if (!body || [...body].length > MAX_CHARS) return;
     send(body, replyTo?.id ?? null);
     setText("");
-    setReplyTo(null);
+    setReplyId(null);
     input.current?.focus();
   };
 
@@ -363,7 +367,6 @@ export function Chat({ api, status, onTitle, onSignIn, onOutdated }: {
   }
   if (!room) return <div className="community-empty dim">{t("common.pleaseWait")}</div>;
 
-  const byId = new Map(messages.map((m) => [m.id, m]));
   const time = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" });
   const day = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
   const today = new Date().toDateString();
@@ -397,7 +400,7 @@ export function Chat({ api, status, onTitle, onSignIn, onOutdated }: {
               canReply={canPost}
               confirming={confirming === m.id}
               onReply={() => {
-                setReplyTo(m);
+                setReplyId(m.id);
                 input.current?.focus();
               }}
               onDelete={() => remove(m)}
@@ -452,7 +455,7 @@ export function Chat({ api, status, onTitle, onSignIn, onOutdated }: {
                 <span className="community-replying-text">
                   {t("community.replyingTo", { name: replyTo.authorName || replyTo.author || "" })}: {replyTo.body}
                 </span>
-                <button className="icon-btn" title={t("common.cancel")} aria-label={t("common.cancel")} onClick={() => setReplyTo(null)}>
+                <button className="icon-btn" title={t("common.cancel")} aria-label={t("common.cancel")} onClick={() => setReplyId(null)}>
                   <X size={12} strokeWidth={1.75} />
                 </button>
               </div>
@@ -470,7 +473,7 @@ export function Chat({ api, status, onTitle, onSignIn, onOutdated }: {
                     e.preventDefault();
                     submit();
                   } else if (e.key === "Escape" && replyTo && !composing(e.nativeEvent)) {
-                    setReplyTo(null);
+                    setReplyId(null);
                   }
                 }}
               />

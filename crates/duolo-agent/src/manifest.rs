@@ -68,6 +68,9 @@ pub struct Manifest {
     pub trust: Option<TrustSpec>,
     #[serde(default)]
     pub hooks: Option<HooksSpec>,
+    /// What it downloads for itself the first time it starts.
+    #[serde(default)]
+    pub first_start: Option<FirstStart>,
     /// Its questions to the user as a form, answered by keys in its terminal (see the `ask` module).
     #[serde(default)]
     pub ask: Option<AskSpec>,
@@ -95,25 +98,130 @@ pub struct Manifest {
 pub struct AccountSpec {
     /// 查有没有登录的参数：已登录时退出码为 0。没写时不查。
     pub status_args: Vec<String>,
-    /// 登录的参数。在终端里运行：它会打开浏览器，有时要用户把授权码粘贴回来。
+    /// The first version with that check. An older one isn't asked: it may take the arguments for a prompt and run it
+    /// on the user's quota (Claude Code before 2.1.41).
+    pub status_since: Option<String>,
+    /// Arguments that sign in. Run in a terminal: it opens the browser, and some want a code pasted back.
     pub login_args: Vec<String>,
+    /// Arguments that sign out, on its own, nothing asked. Run as an account being removed, for a sign-in that is (or
+    /// may be) in the system's credential store, where `sign_in` doesn't reach. Only when it leaves the sign-ins of the
+    /// other accounts alone.
+    pub logout_args: Vec<String>,
+    /// The first version with `status_args`, `login_args` and `logout_args`: an older one, or one whose version is
+    /// unknown, is not run with them (it could take them as a prompt).
+    pub login_since: Option<String>,
+    /// It signs in only from its own interface: the command the user types there (`/login`). Used without
+    /// `login_args`: the sign-in window starts the agent and says what to type.
+    pub login_command: Option<String>,
     /// 用同一个账号的桌面客户端。
     pub apps: Vec<AppSpec>,
     /// 多个账号：选账号的环境变量，指向账号的文件夹（例如 `CLAUDE_CONFIG_DIR`）。没写时只有默认账号。
     pub home_env: Option<String>,
-    /// 不设 `home_env` 时它用的文件夹（`~` 是家目录），也就是默认账号的。
+    /// The folder it uses without `home_env` (`~` is the home folder): the default account's.
     pub home: Option<String>,
-    /// 新账号的文件夹里链接到默认文件夹的（对话记录等）：换了账号，以前的对话还在，能接着做。
+    /// Arguments that go right after the command, before any subcommand, on every run as another account than the
+    /// default (`{home}`: the account's folder), for an agent that takes its folder as an option.
+    pub home_args: Vec<String>,
+    /// Variables set besides `home_env` on every run as another account than the default (one that keeps the sign-in
+    /// in the folder instead of the system's credential store, say). `{home}` is the account's folder, `{default}` the
+    /// default account's.
+    pub home_vars: std::collections::BTreeMap<String, String>,
+    /// Like `home_vars`, the ones that point it at the default account's conversations, so they go on after switching.
+    /// One the user has set to a full path already is left alone. Not set from `own_sessions_since` on.
+    pub shared_vars: std::collections::BTreeMap<String, String>,
+    /// Like `home_vars`, set only from `own_sessions_since` on.
+    pub own_vars: std::collections::BTreeMap<String, String>,
+    /// From this version on (`0.0.0`: every one) an account can't go on with another's conversations: a task that
+    /// changes accounts goes on in a new session, given a handoff. An unknown version counts as this new.
+    pub own_sessions_since: Option<String>,
+    /// Its folder can't be moved on Windows: only the default account there.
+    pub not_windows: bool,
+    /// Without `status_args`: the file in the account's folder that says whether it is signed in.
+    pub login_file: Option<LoginFileSpec>,
+    /// Linked from a new account's folder to the default one (conversations and so on, `/` for one deeper): after
+    /// switching accounts, earlier conversations are still there to go on with.
     pub share: Vec<String>,
+    /// The files, or folders, in it that hold a sign-in and nothing the user would miss: removing the account deletes
+    /// them. Everything else in the folder is kept (`removed-accounts/`), so one missing here leaves a sign-in behind,
+    /// never loses data. An agent with several accounts declares this, `logout_args` or both.
+    pub sign_in: Vec<String>,
     /// 别的软件里登录好的账号文件夹，路径里可以有一段 `*`（每个账号一个）。`name` 是软件名。
     pub import: Vec<AppSpec>,
-    /// 额度用完时它报的错误类型（钩子、聊天协议里的），遇到时可以换个账号接着做。
+    /// The kinds of error it reports (hooks, chat protocol) when the account ran out of usage: it can go on with
+    /// another account.
     pub limit_errors: Vec<String>,
+    /// Its failed turns don't say whether usage ran out ([`crate::HookEvent::TurnFailed`]): after one the account's
+    /// usage is read, and only a window at its limit counts as run out.
+    pub checks_usage: bool,
+    /// The kinds of error it reports when the account's sign-in expired or was refused: it can go on with another
+    /// account too, but waiting doesn't bring this one back.
+    pub sign_in_errors: Vec<String>,
     /// Usage source id resolved against enabled providers. Missing sources leave the account usable.
     pub usage: Option<String>,
+    /// What the user can save in Settings for reading the usage (an API key, a browser cookie), when the sign-in itself
+    /// can't be read or says nothing of it. Never given to the agent.
+    pub usage_keys: Vec<UsageKeySpec>,
+    /// Its usage-limit resets are used from its own interface: the command that asks which one, sent as the first
+    /// message of a session opened for it. For a provider Duolo can't ask itself ([`crate::UsageSource::reset`]).
+    pub reset_command: Option<String>,
+    /// The provider's own page for using them, for an account or version the command says no to.
+    pub reset_page: Option<String>,
     /// A model provider of the user's own set in its config (an API key from an environment variable): then it
     /// needs no sign-in, and the sign-in check, which knows only its own accounts, is not asked.
     pub own_provider: Option<OwnProviderSpec>,
+    /// How the user gives it a key of their own instead of the account's sign-in: `sign_in_errors` are then about that
+    /// key, which every account shares, and nothing is switched.
+    pub own_key: Option<OwnKeySpec>,
+}
+
+/// One value the user can save for an account's usage source, which reads it as the variable `env`
+/// ([`crate::UsageLocation::env_var`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageKeySpec {
+    pub env: String,
+    pub kind: UsageKeyKind,
+}
+
+/// What it is, for its label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageKeyKind {
+    ApiKey,
+    Cookie,
+    Group,
+    Workspace,
+    /// Which of the provider's sites the account is on: `global` or `china`.
+    Region,
+}
+
+impl UsageKeyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKey => "apiKey",
+            Self::Cookie => "cookie",
+            Self::Group => "group",
+            Self::Workspace => "workspace",
+            Self::Region => "region",
+        }
+    }
+}
+
+/// The JSON (or `.toml`) file an agent keeps its sign-in in. Only whether it holds one is read, and who it is: no token.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoginFileSpec {
+    /// In the account's folder. Signed in when it is there and not empty (`{}`); a folder, when it has a file in it.
+    pub file: String,
+    /// Signed in only when this top-level key is there too, for a file that holds more than the sign-in.
+    pub key: Option<String>,
+    /// It can be signed in other ways too, which the file says nothing of (an API key): without it that is unknown.
+    pub optional: bool,
+    /// The first version that keeps its sign-in elsewhere: from then on the file says nothing.
+    pub until: Option<String>,
+    /// The file that says who is signed in (`file` when not given) and where in it (a JSON pointer).
+    pub name_file: Option<String>,
+    pub name: Option<String>,
 }
 
 /// Where the config names the model provider: a top-level `key` of the TOML `file` in the account's folder. A
@@ -126,6 +234,30 @@ pub struct OwnProviderSpec {
     pub builtin: Vec<String>,
 }
 
+/// Where a key of the user's own comes from: one of `vars`, in the agent's environment or in the `env` object of the JSON
+/// file `settings` in the account's folder, or that file's top-level `setting` (a command that prints the key). The same
+/// in `folder_settings`, files it reads in the folder it runs in. `declined`: the user may have told it not to use one.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OwnKeySpec {
+    pub vars: Vec<String>,
+    pub settings: Option<String>,
+    pub setting: Option<String>,
+    pub folder_settings: Vec<String>,
+    pub declined: Option<DeclinedKeySpec>,
+}
+
+/// In the terminal it asks once whether to use the key in `var`, and keeps the ends of those the user declined in the
+/// JSON `file`, in the list at `list` (a JSON pointer). `file` is in the account's folder (`home_env`), or in the user's
+/// home without one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclinedKeySpec {
+    pub var: String,
+    pub file: String,
+    pub list: String,
+}
+
 /// 一个桌面客户端：名字和各系统上可能装在哪里。路径里 `~` 是家目录，`{变量名}` 换成环境变量。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -134,6 +266,9 @@ pub struct AppSpec {
     pub macos: Vec<String>,
     pub windows: Vec<String>,
     pub linux: Vec<String>,
+    /// With `[account].import`: the app's setting that names the account it uses now (the `*` of its folder), for
+    /// moving over from that app.
+    pub chosen: Option<String>,
 }
 
 impl AppSpec {
@@ -162,6 +297,13 @@ pub struct Install {
     /// The command inside desktop apps that carry it (full paths), used only when the user installed none of their
     /// own: found there, it needs no install. `{package:<family>}` is where that Microsoft Store app is installed.
     pub bundled: Vec<String>,
+    /// Other programs that go by the command's name: parts of the paths they live at (`/` between folders, any case).
+    /// One found there, linked to there or only starting a file there is passed over (an editor's launcher from
+    /// before the agent took the name).
+    pub namesakes: Vec<String>,
+    /// How it is asked for its version, when not by `--version` alone: one that keeps newer copies of itself says the
+    /// newest one's, not that of the one Duolo starts (Copilot without `--no-auto-update`).
+    pub version_args: Vec<String>,
     /// 太旧时一键升级的参数（例如 `update`）：它自己的升级会照原来的安装方式（npm、Homebrew、安装脚本）来，
     /// 不会再装一份。没写时只能复制安装命令手动升级。
     pub update_args: Vec<String>,
@@ -175,6 +317,50 @@ pub struct Install {
     /// A command of the same product that isn't enough for Duolo: when only it is found, the user hears what is
     /// missing rather than that nothing is installed.
     pub part: Option<String>,
+    /// Two npm packages of the install command that are released apart: which version of one the other supports.
+    pub matching: Option<MatchingSpec>,
+    /// The program runs from a copy of its package that the install command doesn't reach.
+    pub copy: Option<CopySpec>,
+    /// Other commands it can't run without, which npm has too.
+    pub needs: Vec<NeedSpec>,
+}
+
+/// A command of another product that the agent runs itself. One-click install and update put `package` into the `npm
+/// install -g` when the user has no such command. One they have is left alone: npm wouldn't replace what Homebrew or
+/// corepack put there, and the whole install would fail.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedSpec {
+    pub command: String,
+    /// As npm installs it, `name@tag`.
+    pub package: String,
+    /// The oldest version that does: with an older one the user is told, before anything is installed.
+    #[serde(default)]
+    pub minimum_version: Option<String>,
+}
+
+/// A copy of the npm package kept apart from the installed one, which is what runs: after a one-click install or
+/// update, an older copy is brought to the installed version. There is none before the first launch, which makes it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopySpec {
+    /// Where the copy's `package.json` is: the first path whose variables are set (`{VAR}`, `~`).
+    pub package_json: Vec<String>,
+    /// What updates it; `{version}` is the installed version.
+    pub update: Vec<String>,
+}
+
+/// Before a one-click install or update, `package` in the install command gets the newest version that `with` (at its
+/// own newest) declares support for in its `peerDependencies`, up to `package`'s `latest`. The version written in the
+/// command is for when npm can't be asked, and for copying.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatchingSpec {
+    pub package: String,
+    pub with: String,
+    /// The entry of `peerDependencies` that tells, when it isn't `package` itself: one released in step with it.
+    #[serde(default)]
+    pub peer: Option<String>,
 }
 
 impl Install {
@@ -244,8 +430,11 @@ pub struct StartSpec {
     pub resume_creates_session: bool,
     /// 新开会话时指定会话编号的参数，`{session}` 换成 Duolo 生成的 UUID。写了就不用从会话记录里认编号。
     pub session_id_args: Vec<String>,
-    /// 作为审阅者启动时追加的参数，例如只读沙箱。
+    /// Added when started as a reviewer, e.g. a read-only sandbox.
     pub review_args: Vec<String>,
+    /// The first version whose terminal no longer takes `review_args` (OpenCode 2.0 dropped `--agent` from its TUI):
+    /// from it on, it isn't offered as a reviewer in the terminal. Also while the version isn't known yet.
+    pub review_until: Option<String>,
     /// Environment variables set when started as a reviewer, for agents whose read-only mode is set that way.
     pub review_env: std::collections::BTreeMap<String, String>,
     /// Options that give a writing agent Duolo's instructions, added to its system prompt rather than replacing it:
@@ -291,6 +480,9 @@ pub struct PermissionsSpec {
     /// Environment variables each level sets, for agents that take their permission mode from the environment.
     /// A level counts as available when it has arguments or variables.
     pub env: PermissionEnv,
+    /// Levels only versions from this one on have (level → version, e.g. `auto = "1.3.5"`): an older one can't be put
+    /// on it. Available when the version can't be read.
+    pub since: std::collections::HashMap<duolo_core::Permission, String>,
 }
 
 /// Environment variables per permission level (see [`PermissionsSpec::env`]).
@@ -321,6 +513,9 @@ pub struct ModelsSpec {
     pub chat_effort: Option<ChatEffort>,
     /// The command listing the models, run with the account's environment in an empty folder; empty: none.
     pub list: Vec<String>,
+    /// The same with more arguments, telling each model's reasoning levels too. An agent that refuses it (another
+    /// version) is asked with `list`.
+    pub list_efforts: Vec<String>,
     /// Optional requests sent on stdin, one a line, followed by a newline and EOF.
     pub list_stdin: Option<String>,
     /// Session-free ACP extension to query when initialization has no model state.
@@ -343,6 +538,40 @@ pub struct ModelsSpec {
     /// The ids the chat protocol reports can go in `args`. False when they are the protocol's own (Qwen Code's
     /// `$runtime|…`): that list is then for chat mode only.
     pub chat_ids: Option<bool>,
+    /// Its own commands changing the model in a running terminal; None: the terminal restarts to change it.
+    pub switch: Option<SwitchSpec>,
+}
+
+/// An agent's own commands, typed into its running terminal to change the model or reasoning level without a restart
+/// (as Orca does). One that takes the choice with the command (`model`, `effort`) is changed by Duolo; one
+/// that only has a menu for it (`model_menu`) has that opened, for the user to choose there.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwitchSpec {
+    /// The first version known to take them, when they are newer than the agent: an older one, or one whose version
+    /// isn't known yet, would send the command to the model as a message.
+    pub since: Option<String>,
+    /// `/model {model}`.
+    pub model: String,
+    /// `/effort {effort}`.
+    pub effort: String,
+    /// Words of the dialog `model` may open, asking whether to switch: with all of them on the screen right after the
+    /// command, Duolo presses Enter once, as the user already chose in its menu (as Orca does). Its default has to be
+    /// to switch, and the words only this dialog's.
+    pub confirm: Vec<String>,
+    /// What `model` takes for the agent's own default. Without it the default of the model list is named.
+    pub default_model: Option<String>,
+    /// What `effort` takes for the model's own level.
+    pub default_effort: Option<String>,
+    /// These commands also make the choice the agent's default for new sessions, which the menu tells.
+    pub saves_default: bool,
+    /// Opens the agent's own model menu.
+    pub model_menu: String,
+    /// Opens the agent's own menu of reasoning levels.
+    pub effort_menu: String,
+    /// What a line of those menus says while one is open, such as its heading; blanks count as one. One menu may follow
+    /// another: with these on the screen the user's keys still go there, not to the input box, and messages wait.
+    pub menus: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -350,7 +579,7 @@ pub struct ModelsSpec {
 pub enum ChatEffort {
     /// Start the chat process with the same arguments as the terminal.
     Args,
-    /// The chat driver sends it with the turn.
+    /// The chat driver sets it through the protocol, also between turns.
     Protocol,
 }
 
@@ -363,6 +592,8 @@ pub enum ListFormat {
     Tsv,
     Kiro,
     Pi,
+    /// `provider/model` ids, each followed by its details in JSON where `list_efforts` asks for them.
+    Opencode,
 }
 
 /// The models in a list command's output. Lines that can't be an id (blank, a heading ending in `:`, with spaces
@@ -394,11 +625,37 @@ pub(crate) fn parse_models(format: ListFormat, output: &str) -> Vec<duolo_core::
         }
         return models;
     }
+    if format == ListFormat::Opencode {
+        let mut rest = output;
+        let mut listed: Option<ModelInfo> = None;
+        while !rest.is_empty() {
+            if rest.starts_with('{') {
+                let mut details = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+                if let Some(Ok(details)) = details.next() {
+                    if let (Some(model), Some(variants)) = (&mut listed, details["variants"].as_object()) {
+                        // One called "default" leaves the level to the model: not a level of its own.
+                        model.efforts = variants.keys().filter(|v| *v != "default").cloned().collect();
+                    }
+                }
+                rest = &rest[details.byte_offset().max(1)..];
+                continue;
+            }
+            let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+            rest = after;
+            // Details that can't be read are skipped line by line: those have quotes or no slash.
+            let id = line.trim_end();
+            if id.contains('/') && !id.contains('"') {
+                listed.replace(ModelInfo::new(id)).into_iter().for_each(&mut add);
+            }
+        }
+        listed.into_iter().for_each(add);
+        return models;
+    }
     // Pi's: the model it starts on, and its level.
     let mut current = None;
     for line in output.lines().map(str::trim_end) {
         let (id, name) = match format {
-            ListFormat::Kiro => unreachable!(),
+            ListFormat::Kiro | ListFormat::Opencode => unreachable!(),
             ListFormat::Pi => {
                 let Ok(reply) = serde_json::from_str::<Value>(line) else { continue };
                 if reply["success"] != true {
@@ -447,10 +704,18 @@ pub(crate) fn parse_models(format: ListFormat, output: &str) -> Vec<duolo_core::
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HeadlessSpec {
+    /// The program to run when it is not the terminal's `command`; the versions below are then its own.
+    pub command: Option<String>,
+    /// Older versions can't run it, though they run in the terminal: there it is as if it weren't declared. Runs
+    /// when the version can't be read.
+    pub minimum_version: Option<String>,
     pub args: Vec<String>,
     /// Arguments of `args` only versions from this one on take (argument → version, e.g. `"--restricted" = "2.1.248"`):
     /// left out for an older version, which would refuse to run. Kept when the version can't be read.
     pub args_since: std::collections::BTreeMap<String, String>,
+    /// Arguments of `args` versions from this one on no longer take (argument → version, e.g. `"--pure" = "2.0.0"`):
+    /// left out for these, and when the version can't be read.
+    pub args_until: std::collections::BTreeMap<String, String>,
     /// Extra arguments selecting the native code review subcommand for the writer's first pass.
     pub self_review_args: Vec<String>,
     /// 放在提示词前面的参数，同 [`StartSpec::separator`]。
@@ -647,8 +912,10 @@ pub struct SessionDatabaseSpec {
     /// The data folder under the home folder, and the environment variable that moves it.
     pub home: String,
     pub home_env: String,
-    /// The database file in the data folder.
+    /// The database file in the data folder, and the environment variable that names another (a full path).
     pub file: String,
+    #[serde(default)]
+    pub file_env: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -677,6 +944,10 @@ pub struct HooksSpec {
     pub env: Option<String>,
     #[serde(default)]
     pub env_file: Option<String>,
+    /// Run as another account than the default, it reads its hooks from this file in the account's folder, when `env`
+    /// doesn't say so already.
+    #[serde(default)]
+    pub account_file: Option<String>,
     /// Hooks in `file` run only once approved: which code records Duolo's as approved (see the `hooks` module).
     #[serde(default)]
     pub approve: Option<String>,
@@ -692,6 +963,26 @@ pub struct HooksSpec {
     /// Only for these tools (its matcher, by event): a hook on every tool call would run a process for each.
     #[serde(default)]
     pub matchers: std::collections::BTreeMap<String, String>,
+}
+
+/// What the agent downloads for itself on its first start, and on each until it is there. It may show nothing until that
+/// is done, for minutes on a slow network. Duolo must not be why it waits: until then its hooks are left out where they
+/// would make it, and an empty terminal says why.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstStart {
+    /// The file written last, there once nothing is left to download: relative to the user's home (as `[hooks].file`).
+    pub file: String,
+    #[serde(default)]
+    pub env: Option<String>,
+    #[serde(default)]
+    pub env_file: Option<String>,
+    /// What the file has in it once that is done: it may be there before with something of the user's own.
+    #[serde(default)]
+    pub contains: Option<String>,
+    /// The first version that no longer does this.
+    #[serde(default)]
+    pub until: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -783,12 +1074,20 @@ pub const CHAT_PROTOCOLS: &[&str] = &["acp", "claude", "codex", "pi"];
 pub struct ChatSpec {
     /// One of the protocols in [`CHAT_PROTOCOLS`].
     pub protocol: String,
-    /// Minimum CLI version for chat mode only. Older releases can still run in the terminal.
+    /// Minimum version of the program chat mode runs. Older releases can still run in the terminal.
     #[serde(default)]
     pub minimum_version: Option<String>,
     /// The program for chat mode when it is not the terminal's `command` (Mistral Vibe's `vibe-acp`).
     #[serde(default)]
     pub command: Option<String>,
+    /// `command` is enough to use the agent in chat mode: where the terminal's command is missing, it runs only in
+    /// chat mode there (DeepSeek Harness: the official `dsh` chats, its terminal interface is another package).
+    /// `command` must answer `--version` with one: another product's program of the same name is not taken for it.
+    #[serde(default)]
+    pub alone: bool,
+    /// Like [`Install::bundled`], for `command`: full paths inside desktop apps, used when it is found nowhere else.
+    #[serde(default)]
+    pub bundled: Vec<String>,
     /// It runs only in chat mode: an ACP agent without a terminal interface. Its tasks start in chat mode and
     /// can't move to the terminal; `command` is then the chat program.
     #[serde(default)]
@@ -829,6 +1128,13 @@ pub struct ChatSpec {
     /// piece of its own: what the model writes comes in smaller ones and is never taken for it.
     #[serde(default)]
     pub connection_errors: Vec<String>,
+    /// ACP: words in the error it refuses a message with when the account's usage ran out, for an agent whose
+    /// error has no kind of its own (Devin). Only that error is looked at, never what the model writes.
+    #[serde(default)]
+    pub limit_messages: Vec<String>,
+    /// Its `[hooks]` run in chat mode too, and say what the protocol doesn't: that usage ran out.
+    #[serde(default)]
+    pub hooks: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -865,8 +1171,15 @@ impl Manifest {
         }
         let Version { schema } = toml::from_str(text).map_err(|err| brief(text, &err))?;
         ensure!(schema <= SCHEMA, "schema {schema} needs a newer version of Duolo");
-        let manifest: Self = toml::from_str(text).map_err(|err| brief(text, &err))?;
+        let mut manifest: Self = toml::from_str(text).map_err(|err| brief(text, &err))?;
         manifest.validate()?;
+        if let Some(account) = manifest.account.as_mut().filter(|a| cfg!(windows) && a.not_windows) {
+            account.home_env = None;
+            account.home_args.clear();
+            account.home_vars.clear();
+            account.shared_vars.clear();
+            account.own_vars.clear();
+        }
         Ok(manifest)
     }
 
@@ -893,6 +1206,7 @@ impl Manifest {
             history: None,
             trust: None,
             hooks: None,
+            first_start: None,
             ask: None,
             session_list: None,
             env: EnvSpec::default(),
@@ -918,6 +1232,41 @@ impl Manifest {
         manifest
     }
 
+    /// Every version that decides how it runs, with the field that says so. A new such field goes here: it is checked
+    /// by this list, and an agent with nothing on it isn't asked its version before each start.
+    pub(crate) fn versions(&self) -> Vec<(String, &str)> {
+        let mut all: Vec<(String, &str)> = Vec::new();
+        fn one<'a>(field: &str, version: Option<&'a String>) -> Option<(String, &'a str)> {
+            version.map(|v| (field.to_string(), v.as_str()))
+        }
+        all.extend(one("minimum_version", self.minimum_version.as_ref()));
+        if let Some(account) = &self.account {
+            all.extend(one("account.status_since", account.status_since.as_ref()));
+            all.extend(one("account.login_since", account.login_since.as_ref()));
+            all.extend(one("account.own_sessions_since", account.own_sessions_since.as_ref()));
+            all.extend(one("account.login_file.until", account.login_file.as_ref().and_then(|f| f.until.as_ref())));
+        }
+        all.extend(
+            self.permissions.since.iter().map(|(level, v)| (format!("permissions.since.{level:?}"), v.as_str())),
+        );
+        all.extend(one("start.review_until", self.start.review_until.as_ref()));
+        for (name, spec) in [("review", &self.review), ("quick", &self.quick)] {
+            let Some(spec) = spec else { continue };
+            all.extend(one(&format!("{name}.minimum_version"), spec.minimum_version.as_ref()));
+            all.extend(spec.args_since.iter().map(|(arg, v)| (format!("{name}.args_since.{arg}"), v.as_str())));
+            all.extend(spec.args_until.iter().map(|(arg, v)| (format!("{name}.args_until.{arg}"), v.as_str())));
+        }
+        if let Some(hooks) = &self.hooks {
+            all.extend(one("hooks.private_server.since", hooks.private_server.as_ref().map(|s| &s.since)));
+            all.extend(hooks.events.iter().map(|(event, v)| (format!("hooks.events.{event}"), v.as_str())));
+        }
+        all.extend(one("models.until", self.models.as_ref().and_then(|m| m.until.as_ref())));
+        let switch = self.models.as_ref().and_then(|m| m.switch.as_ref());
+        all.extend(one("models.switch.since", switch.and_then(|s| s.since.as_ref())));
+        all.extend(one("chat.minimum_version", self.chat.as_ref().and_then(|c| c.minimum_version.as_ref())));
+        all
+    }
+
     fn validate(&self) -> Result<()> {
         let id_ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
         ensure!(!self.id.is_empty() && self.id.chars().all(id_ok), "invalid id {:?}: use a-z, 0-9, - and _", self.id);
@@ -930,8 +1279,34 @@ impl Manifest {
                 account.home_env.is_some() == account.home.is_some(),
                 "account.home_env and account.home go together"
             );
+            ensure!(
+                account.home_env.is_some()
+                    || (account.home_args.is_empty()
+                        && account.home_vars.is_empty()
+                        && account.shared_vars.is_empty()
+                        && account.own_vars.is_empty()),
+                "account.home_args and the account's variables need home_env"
+            );
+            ensure!(
+                account.share.iter().all(|name| !name.is_empty()
+                    && std::path::Path::new(name)
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))),
+                "account.share needs relative paths within the account"
+            );
+            ensure!(!account.checks_usage || account.usage.is_some(), "account.checks_usage needs account.usage");
+            ensure!(
+                account.login_file.as_ref().is_none_or(|f| !f.file.trim().is_empty() && account.home.is_some()),
+                "account.login_file needs a file, and account.home"
+            );
             if let Some(usage) = &account.usage {
                 ensure!(!usage.trim().is_empty(), "account.usage needs a provider id");
+            }
+            ensure!(account.usage_keys.is_empty() || account.usage.is_some(), "account.usage_keys needs account.usage");
+            for (at, key) in account.usage_keys.iter().enumerate() {
+                let named = key.env.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !key.env.is_empty();
+                let again = account.usage_keys[..at].iter().any(|other| other.env == key.env);
+                ensure!(named && !again, "account.usage_keys: {:?} must be a variable name, once", key.env);
             }
         }
         if self.start.prompt == PromptVia::Flag {
@@ -965,6 +1340,8 @@ impl Manifest {
         if let Some(text) = &self.start.instructions_file_text {
             ensure!(text.contains(INSTRUCTIONS), "instructions_file_text must contain {INSTRUCTIONS}");
         }
+        let chat_hooks = self.chat.as_ref().is_some_and(|c| c.hooks);
+        ensure!(!chat_hooks || self.hooks.is_some(), "chat.hooks needs [hooks]");
         if let Some(chat) = self.chat.as_ref().filter(|c| c.instructions_meta.is_some()) {
             ensure!(chat.protocol == "acp", "chat.instructions_meta is for the acp protocol only");
         }
@@ -973,6 +1350,13 @@ impl Manifest {
             ensure!(
                 chat.connection_errors.iter().all(|e| !e.is_empty() && e.trim() == e),
                 "chat.connection_errors must not be empty or have spaces around"
+            );
+        }
+        if let Some(chat) = self.chat.as_ref().filter(|c| !c.limit_messages.is_empty()) {
+            ensure!(chat.protocol == "acp", "chat.limit_messages is for the acp protocol only");
+            ensure!(
+                chat.limit_messages.iter().all(|e| !e.is_empty() && e.trim() == e),
+                "chat.limit_messages must not be empty or have spaces around"
             );
         }
         if let Some(meta) = self.chat.as_ref().and_then(|c| c.instructions_meta.as_ref()) {
@@ -997,8 +1381,8 @@ impl Manifest {
                 "features.disable must contain {{feature}}"
             );
         }
-        if let Some(minimum) = &self.minimum_version {
-            ensure!(duolo_core::text::parse_version(minimum).is_some(), "minimum_version must look like 1.2.3");
+        for (field, version) in self.versions() {
+            ensure!(duolo_core::text::parse_version(version).is_some(), "{field} must be a version like 1.2.3");
         }
         if let Some(since) = &self.install.update_since {
             ensure!(duolo_core::text::parse_version(since).is_some(), "install.update_since must look like 1.2.3");
@@ -1006,23 +1390,33 @@ impl Manifest {
         if let Some(npm) = &self.install.npm {
             ensure!(!npm.trim().is_empty() && !npm.contains(char::is_whitespace), "install.npm must be a package name");
         }
+        for need in &self.install.needs {
+            // Both become words of a command line.
+            let word = |text: &str| !text.is_empty() && !text.contains(char::is_whitespace);
+            ensure!(
+                word(&need.package) && !need.command.is_empty(),
+                "install.needs: name a command and its npm package"
+            );
+            let version = need.minimum_version.as_deref().is_none_or(|v| duolo_core::text::parse_version(v).is_some());
+            ensure!(version, "install.needs: minimum_version must be a version like 1.2.3");
+        }
+        ensure!(self.install.namesakes.iter().all(|p| p.len() > 1), "install.namesakes must be parts of paths");
         for spec in [&self.review, &self.quick].into_iter().flatten() {
-            for (arg, since) in &spec.args_since {
-                ensure!(spec.args.contains(arg), "args_since names {arg:?}, which is not in args");
-                ensure!(
-                    duolo_core::text::parse_version(since).is_some(),
-                    "args_since.{arg} must be a version like 1.2.3"
-                );
+            for (field, versions) in [("args_since", &spec.args_since), ("args_until", &spec.args_until)] {
+                for arg in versions.keys() {
+                    ensure!(spec.args.contains(arg), "{field} names {arg:?}, which is not in args");
+                }
+            }
+        }
+        if let Some(first) = &self.first_start {
+            ensure!(!Path::new(&first.file).is_absolute(), "first_start.file is relative to the user's home");
+            ensure!(first.env.is_some() == first.env_file.is_some(), "first_start.env and env_file go together");
+            if let Some(until) = &first.until {
+                ensure!(duolo_core::text::parse_version(until).is_some(), "first_start.until must look like 1.2.3");
             }
         }
         if let Some(hooks) = &self.hooks {
             ensure!(crate::hooks::format(&hooks.format).is_some(), "unknown hooks format {:?}", hooks.format);
-            if let Some(server) = &hooks.private_server {
-                ensure!(
-                    duolo_core::text::parse_version(&server.since).is_some(),
-                    "hooks.private_server.since must look like 1.2.3"
-                );
-            }
             match &hooks.file {
                 Some(file) => {
                     ensure!(hooks.args.is_empty(), "hooks takes args or file, not both");
@@ -1047,12 +1441,6 @@ impl Manifest {
             }
             for event in hooks.matchers.keys() {
                 ensure!(hooks.events.contains_key(event), "hooks.matchers.{event} is not in hooks.events");
-            }
-            for (event, since) in &hooks.events {
-                ensure!(
-                    duolo_core::text::parse_version(since).is_some(),
-                    "hooks.events.{event} must be a version like 1.2.3"
-                );
             }
         }
         if let Some(ask) = &self.ask {
@@ -1083,6 +1471,7 @@ impl Manifest {
                 "models.project_settings requires settings_key"
             );
             ensure!(models.list_stdin.is_none() || !models.list.is_empty(), "models.list_stdin requires list");
+            ensure!(models.list_efforts.is_empty() || !models.list.is_empty(), "models.list_efforts requires list");
             if let Some(method) = &models.acp_list {
                 ensure!(
                     self.chat.as_ref().is_some_and(|c| c.protocol == "acp")
@@ -1092,9 +1481,6 @@ impl Manifest {
                 );
             }
             ensure!(models.args.iter().any(|a| a.contains(MODEL)), "models.args must contain {MODEL}");
-            if let Some(until) = &models.until {
-                ensure!(duolo_core::text::parse_version(until).is_some(), "models.until must look like 1.2.3");
-            }
             ensure!(
                 models.effort_args.is_empty() || models.effort_args.iter().any(|a| a.contains(EFFORT)),
                 "models.effort_args must contain {EFFORT}"
@@ -1104,15 +1490,37 @@ impl Manifest {
                 models.chat_effort != Some(ChatEffort::Args) || !models.effort_args.is_empty(),
                 "models.chat_effort = args requires models.effort_args"
             );
-        }
-        if let Some(chat) = &self.chat {
-            if let Some(minimum) = &chat.minimum_version {
+            if let Some(switch) = &models.switch {
                 ensure!(
-                    duolo_core::text::parse_version(minimum).is_some(),
-                    "chat.minimum_version must look like 1.2.3"
+                    switch.since.as_ref().is_none_or(|v| duolo_core::text::parse_version(v).is_some()),
+                    "models.switch.since must look like 1.2.3"
+                );
+                ensure!(
+                    switch.model.is_empty() != switch.model_menu.is_empty(),
+                    "models.switch needs either model or model_menu"
+                );
+                ensure!(
+                    switch.model.is_empty() || switch.model.contains(MODEL),
+                    "models.switch.model must contain {MODEL}"
+                );
+                ensure!(
+                    switch.effort.is_empty() || (!switch.model.is_empty() && switch.effort.contains(EFFORT)),
+                    "models.switch.effort needs model and must contain {EFFORT}"
+                );
+                ensure!(switch.confirm.is_empty() || !switch.model.is_empty(), "models.switch.confirm needs model");
+                ensure!(
+                    switch.menus.is_empty() || !switch.model_menu.is_empty(),
+                    "models.switch.menus needs model_menu"
                 );
             }
+        }
+        if let Some(chat) = &self.chat {
             ensure!(CHAT_PROTOCOLS.contains(&chat.protocol.as_str()), "unknown chat protocol {:?}", chat.protocol);
+            ensure!(
+                !chat.alone || (chat.command.is_some() && !chat.only),
+                "chat.alone needs chat.command, without only"
+            );
+            ensure!(chat.bundled.is_empty() || chat.command.is_some(), "chat.bundled needs chat.command");
         }
         if let Some(color) = &self.icon_color {
             let hex = color.strip_prefix('#').unwrap_or_default();
@@ -1150,6 +1558,41 @@ mod tests {
     use super::*;
 
     const MINIMAL: &str = "schema = 1\nid = \"aider\"\nname = \"Aider\"\ncommand = \"aider\"\n";
+
+    /// A version declared anywhere in a shipped agent is on the list that decides whether it is asked before a start.
+    #[test]
+    fn every_declared_version_is_listed() {
+        fn versions(value: &toml::Value, at: &str, found: &mut Vec<(String, String)>) {
+            match value {
+                toml::Value::String(text) if text.split('.').count() == 3 && parse(text) => {
+                    found.push((at.to_string(), text.clone()));
+                }
+                toml::Value::Table(table) => {
+                    table.iter().for_each(|(key, value)| versions(value, &format!("{at}/{key}"), found));
+                }
+                _ => {}
+            }
+        }
+        fn parse(text: &str) -> bool {
+            text.split('.').all(|part| part.parse::<u32>().is_ok())
+        }
+        let mut seen = 0;
+        for entry in std::fs::read_dir("agents").unwrap() {
+            let file = entry.unwrap().path().join("agent.toml");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let manifest = Manifest::parse(&text).unwrap();
+            let listed: Vec<&str> = manifest.versions().into_iter().map(|(_, version)| version).collect();
+            let mut found = Vec::new();
+            versions(&toml::Value::Table(text.parse().unwrap()), "", &mut found);
+            // About updating it, not running it.
+            found.retain(|(at, _)| at != "/install/update_since");
+            seen += found.len();
+            for (at, version) in found {
+                assert!(listed.contains(&version.as_str()), "{}: {at} = {version}", file.display());
+            }
+        }
+        assert!(seen > 20, "{seen}");
+    }
 
     #[test]
     fn windows_install_uses_native_or_portable_commands_only() {
@@ -1202,6 +1645,14 @@ mod tests {
         );
         // An empty one would match every turn.
         fails(&format!("{MINIMAL}[chat]\nprotocol = \"acp\"\nconnection_errors = [\"\"]\n"), "must not be empty");
+        fails(
+            &format!("{MINIMAL}[chat]\nprotocol = \"codex\"\nlimit_messages = [\"quota\"]\n"),
+            "chat.limit_messages is for the acp protocol only",
+        );
+        fails(&format!("{MINIMAL}[chat]\nprotocol = \"acp\"\nlimit_messages = [\" \"]\n"), "must not be empty");
+        let key = "{ env = \"FAKE_KEY\", kind = \"api_key\" }";
+        fails(&format!("{MINIMAL}[account]\nusage_keys = [{key}]\n"), "needs account.usage");
+        fails(&format!("{MINIMAL}[account]\nusage = \"fake\"\nusage_keys = [{key}, {key}]\n"), "once");
         fails(&format!("{MINIMAL}[account]\nusage = \"\"\nhome_env = \"X\"\nhome = \"~/.x\"\n"), "provider id");
         fails(&format!("{MINIMAL}icon_color = \"red;}}\"\n"), "icon_color");
         fails(&format!("{MINIMAL}[transcript]\nformat = \"nope\"\nhome = \".x\"\n"), "transcript format");

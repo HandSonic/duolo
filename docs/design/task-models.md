@@ -191,7 +191,7 @@ chat_ids = false           # 聊天协议给的编号不能用在 args 里（Qwe
 | 阶段 | 内容 |
 |---|---|
 | **1** | 声明、`Task.model`、缓存和三种查列表的方式、终端和聊天模式按选的模型启动、退回默认和提示、桌面新建任务的模型菜单、`duolo new --model`、内置插件都补上 `[models]`、docs/agents.md |
-| **2** | 已有任务改模型（聊天模式马上生效，终端模式要重启，和改权限一样）、设置 → Agent 里每种 Agent 的默认模型、定时任务、手机新建任务（契约加 `CreateTask.model` 和 `features.task_model`）、推理强度、Gemini/Grok/Pi 的列表格式、远程主机 |
+| **2** | 已有任务改模型（聊天模式马上生效，终端模式要重启，和改权限一样；后来有 `[models.switch]` 的不用重启，见 docs/agents.md）、设置 → Agent 里每种 Agent 的默认模型、定时任务、手机新建任务（契约加 `CreateTask.model` 和 `features.task_model`）、推理强度、Gemini/Grok/Pi 的列表格式、远程主机 |
 
 ## 需要拍板的决策
 

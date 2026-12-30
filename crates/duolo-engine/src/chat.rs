@@ -21,8 +21,10 @@ impl Engine {
             return true;
         }
         let Some(agent) = self.state.task(key.task).and_then(|t| t.agent(key.agent)) else { return false };
-        let chat = agent.surface == Surface::Chat || self.chat_only(&agent.kind);
-        chat && agent.role == AgentRole::Writer && self.supports_chat(&agent.kind)
+        // One running in the terminal stays there, also when its program is gone meanwhile (being updated).
+        let in_terminal = || self.sessions.get(&key).is_some_and(|s| s.exited_after().is_none());
+        let chat = agent.surface == Surface::Chat || (self.chat_only(&agent.kind) && !in_terminal());
+        chat && agent.role == AgentRole::Writer && self.plugin_of(key).is_ok_and(|p| p.chat().is_some())
     }
 
     /// This kind of agent runs only in chat mode: it has no terminal interface.
@@ -35,11 +37,16 @@ impl Engine {
         self.agents.get(kind).is_ok_and(|p| p.chat().is_some())
     }
 
-    /// 新的写代码的 Agent 用什么方式运行：想要聊天但它不支持时用终端。
-    pub(crate) fn surface_for(&self, kind: &AgentKind, wanted: Surface) -> Surface {
+    /// How a new writer runs, in `task` when it is there already: in the terminal when it is wanted in chat mode and
+    /// the release that runs there has none.
+    pub(crate) fn surface_for(&self, task: Option<TaskId>, kind: &AgentKind, wanted: Surface) -> Surface {
+        let chats = match task {
+            Some(task) => self.plugin_in(task, kind).is_ok_and(|p| p.chat().is_some()),
+            None => self.supports_chat(kind),
+        };
         match wanted {
             _ if self.chat_only(kind) => Surface::Chat,
-            Surface::Chat if self.supports_chat(kind) => Surface::Chat,
+            Surface::Chat if chats => Surface::Chat,
             _ => Surface::Terminal,
         }
     }
@@ -78,10 +85,14 @@ impl Engine {
     fn check_surface(&mut self, task: TaskId, surface: Surface) -> Result<AgentKind> {
         let key = self.writer_key(task)?;
         let kind = self.state.task(task).and_then(|t| t.agent(key.agent)).map(|a| a.kind.clone()).context("agent")?;
-        if surface == Surface::Chat && !self.supports_chat(&kind) {
+        if surface == Surface::Chat && !self.plugin_in(task, &kind).is_ok_and(|p| p.chat().is_some()) {
             return Err(UserError::ChatUnsupported.into());
         }
         if surface == Surface::Terminal && self.chat_only(&kind) {
+            // It has a terminal interface, which isn't installed here: says which program is missing.
+            if let Some(plugin) = self.agents.get(&kind).ok().filter(|p| p.chats_alone()) {
+                return Err(UserError::CommandNotFound { program: plugin.command().into() }.into());
+            }
             return Err(UserError::ChatOnly.into());
         }
         // A conversation its chat mode cannot pick up stays where it is, instead of the task starting over in a
@@ -173,11 +184,17 @@ impl Engine {
     /// Continuing an earlier conversation (from the terminal, or after a restart), chat mode picks up only that
     /// one: when it cannot, the chat stops with that reason instead of starting over in a new session and sending
     /// the task again. The conversation is still there for the terminal, which resumes it by its id.
-    pub(crate) fn spawn_chat(&mut self, key: AgentKey, fresh: bool) -> Result<()> {
-        self.use_account(key);
+    pub(crate) fn spawn_chat(
+        &mut self,
+        key: AgentKey,
+        fresh: bool,
+        change: &crate::accounts::SessionChange,
+    ) -> Result<()> {
         let task = self.state.task(key.task).ok_or(UserError::TaskNotFound)?;
-        let agent = task.agent(key.agent).context("agent not found")?.clone();
-        let plugin = self.agents.get(&agent.kind)?;
+        let mut agent = task.agent(key.agent).context("agent not found")?.clone();
+        change.apply(&mut agent);
+        let authenticate = self.authenticate.remove(&key);
+        let plugin = self.plugin_of(key)?;
         let mut launch = plugin.chat().ok_or(UserError::ChatUnsupported)?;
         let text = self.instructions(task.id).filter(|_| agent.role == AgentRole::Writer);
         let instructions = text.as_deref().map(|text| plugin.chat_instructions_args(text)).unwrap_or_default();
@@ -190,13 +207,16 @@ impl Engine {
             launch.args.extend(self.tool_args(key, plugin));
         }
         let prefs = self.launch_prefs(key);
-        let env: Vec<_> = [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
+        let hooks = if plugin.chat_hooks() { self.prepare_hooks(key, plugin) } else { None };
+        let mut env: Vec<_> = [("DUOLO_TASK_ID".to_string(), task.id.to_string())]
             .into_iter()
-            .chain(self.cli_path_var())
+            .chain(self.cli_path_var(&launch.program))
+            .chain(
+                hooks.map(|_| (duolo_core::hook::HOOK_DIR_ENV.to_string(), self.hook_dir(key).display().to_string())),
+            )
             .chain(launch.env)
-            .chain(prefs.env)
-            .chain(self.account_vars(key))
             .collect();
+        plugin.run_as(&self.used_account(key), &prefs.env).launch(&mut launch.args, &mut env);
         // The first message, sent only in a new session.
         let prompt = agent.prompt.clone().or_else(|| Self::has_request(task).then(|| task.prompt.clone()));
         // Older versions saved ids from startup notifications, before a conversation
@@ -240,13 +260,14 @@ impl Engine {
             prompt_delivery: None,
             permission: prefs.permission,
             changes: Some(self.changes()),
-            authenticate: self.authenticate.remove(&key),
+            authenticate,
             acp_model_list: None,
             allow_unlisted_model: default.is_some()
-                || self.accounts.used.get(&key).is_some_and(|account| !plugin.strict_models(account)),
+                || self.accounts.used.get(&key).is_some_and(|account| !plugin.strict_models(account, &prefs.env)),
             model: chosen.or(default),
             effort,
             connection_errors: plugin.chat_connection_errors().to_vec(),
+            limit_messages: plugin.chat_limit_messages().to_vec(),
             // Tests look at what happens meanwhile.
             continue_after: if cfg!(test) {
                 vec![std::time::Duration::from_secs(60)]
@@ -310,12 +331,16 @@ impl Engine {
         }
         // A new session: it is the agent's once the chat has made it (see `chat_session`), so a first start that fails
         // is started over, not resumed.
-        if !resumed && (agent.launched || agent.session.is_some() || agent.resume_note.is_some()) {
+        let clear = !resumed && (agent.launched || agent.session.is_some() || agent.resume_note.is_some());
+        if clear || change.account.is_some() || change.leave {
             self.update(|state| {
                 if let Some(agent) = state.task_mut(key.task).and_then(|t| t.agent_mut(key.agent)) {
-                    agent.launched = false;
-                    agent.session = None;
-                    agent.resume_note = None;
+                    change.apply(agent);
+                    if clear {
+                        agent.launched = false;
+                        agent.session = None;
+                        agent.resume_note = None;
+                    }
                 }
                 Ok(())
             })?;
@@ -323,7 +348,7 @@ impl Engine {
         Ok(())
     }
 
-    fn chat_never_started(&self, task: TaskId) -> bool {
+    pub(crate) fn chat_never_started(&self, task: TaskId) -> bool {
         let Ok(events) = self.live.log.since(task, 0) else { return false };
         matches!(
             events.iter().rev().map(|e| &e.kind).find(|kind| !matches!(kind, EventKind::Status { .. })),
@@ -419,6 +444,11 @@ impl Engine {
         let found: Vec<(AgentKey, Vec<Update>)> =
             self.chats.iter().map(|(key, chat)| (*key, chat.take_updates())).filter(|(_, u)| !u.is_empty()).collect();
         for (key, updates) in found {
+            // It called a tool: the model answered. Its words don't tell, they may be the error. Before the rest, which
+            // may say that the sign-in expired since.
+            if updates.iter().any(|u| matches!(u, Update::Entry(Entry::Tool { .. }))) {
+                self.sign_in_works(key);
+            }
             self.chat_updates(key, updates);
         }
     }
@@ -486,10 +516,11 @@ impl Engine {
                     self.record(key.task, event_of(key, entry));
                 }
                 Update::Detail(detail) => crate::chat_files::save_call(&self.paths, key.task, &detail),
-                Update::Failed(error) => limited |= self.agent_failed(key, &error),
+                Update::Failed(error) => limited |= self.agent_failed(key, &error, ""),
+                Update::Answered => self.sign_in_works(key),
                 // Running out of usage is said by switching accounts or waiting (`agent_failed`), not again as an error:
                 // switched at once (above), or reported while it already waits.
-                Update::TurnFailed(text) if !limited && !self.accounts.waits.busy(key) => {
+                Update::TurnFailed(text) if !limited && !self.accounts.limits.busy(key) => {
                     self.record(key.task, EventKind::AgentError { agent: key.agent, text });
                 }
                 Update::TurnFailed(_) => {}
@@ -788,7 +819,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("shop");
         std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
         git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
         let plugin = dir.path().join("home/agents/fake");
         std::fs::create_dir_all(&plugin).unwrap();
@@ -838,7 +869,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("shop");
         std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
         let file = "total.py";
         std::fs::write(
             repo.join(file),
@@ -911,6 +942,26 @@ mod tests {
         engine.record(task, EventKind::ConversationStarted);
         assert!(engine.chat_never_started(task));
         engine.shutdown();
+    }
+
+    /// Signed in again outside Duolo, an account is known to work once a turn got through, also one of words only.
+    #[test]
+    fn a_turn_that_got_through_says_that_its_account_is_signed_in() {
+        let (_dir, mut engine, project) = crate::engine::tests::engine_with_repo();
+        let codex = AgentKind("codex".into());
+        engine.set_auto_switch_account(true).unwrap();
+        let opts = crate::TaskOptions { writer: Some(codex.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        let first = duolo_agent::Account::default_account().id();
+        engine.new_account_dir(&codex).unwrap();
+        assert!(engine.signed_out(&codex, &first).is_some());
+        assert!(engine.accounts.limits.is_out(&codex, &first));
+        engine.chat_updates(key, vec![Update::Entry(Entry::Agent("Please sign in".into()))]);
+        assert!(engine.accounts.limits.is_out(&codex, &first), "its words don't tell");
+        engine.use_account(key, duolo_agent::Account::default_account());
+        engine.chat_updates(key, vec![Update::Answered]);
+        assert!(!engine.accounts.limits.is_out(&codex, &first));
     }
 
     #[test]
@@ -1462,6 +1513,47 @@ submit_delay_ms = 400
         engine.shutdown();
     }
 
+    /// A session picked up again tells no default: the one going back to is named from the list.
+    #[test]
+    fn a_chat_picked_up_again_goes_back_to_the_default_model() {
+        let (_dir, mut engine, project) = engine_with_protocol("models-acp-effort.txt", "acp", "only = true\n");
+        let kind = AgentKind("fake".into());
+        let opts = crate::TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine
+            .update(|state| {
+                let task = state.task_mut(task).unwrap();
+                task.model =
+                    Some(duolo_core::TaskModel { agent: kind.clone(), id: "think".into(), effort: None, since: 0 });
+                let agent = task.agent_mut(key.agent).unwrap();
+                (agent.launched, agent.session) = (true, Some("s-1".into()));
+                Ok(())
+            })
+            .unwrap();
+        engine.start_agent(key).unwrap();
+        let wait = |engine: &mut Engine, model: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while engine.model_in_use(key).map(|(id, _)| id).as_deref() != Some(model) {
+                assert!(Instant::now() < deadline, "{:?}", engine.model_in_use(key));
+                engine.poll_events();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait(&mut engine, "think");
+        let err = engine.set_task_model(key, None, None, false).unwrap_err();
+        assert_eq!(err.downcast_ref(), Some(&UserError::ModelDefaultUnknown), "it would stay on its model");
+        assert_eq!(engine.chosen_model(key).as_deref(), Some("think"));
+
+        let mut plain = duolo_core::models::ModelInfo::new("plain");
+        plain.default = true;
+        engine.chat_models(key, vec![plain, duolo_core::models::ModelInfo::new("think")]);
+        engine.set_task_model(key, None, None, false).unwrap();
+        wait(&mut engine, "plain");
+        assert_eq!(engine.chosen_model(key), None);
+        engine.shutdown();
+    }
+
     /// An agent that runs only in chat and cannot pick its earlier session up (after a restart): it says so without
     /// pointing to a terminal it doesn't have, and a new conversation is the user's to start, told the task and the
     /// conversation so far instead of being sent the task as new.
@@ -1569,6 +1661,69 @@ submit_delay_ms = 400
         }
         assert!(sent(&engine).is_none(), "the handshake failed: the first message did not go");
         engine.shutdown();
+    }
+
+    /// An agent whose protocol doesn't say that usage ran out says so with its hooks, which are read in chat mode as well
+    /// (`[chat].hooks`): only that, the conversation comes over the protocol.
+    #[test]
+    fn a_hook_says_in_chat_mode_that_usage_ran_out() {
+        let more = "hooks = true\n[account]\nlimit_errors = [\"rate_limit\"]\n\
+                    [hooks]\nformat = \"claude\"\nargs = [\"--settings\", \"{settings}\"]\n\
+                    events = { StopFailure = \"1.0.0\", SessionStart = \"1.0.0\" }\n";
+        let (dir, mut engine, project) = engine_with_protocol("permission.txt", "acp", more);
+        engine.set_hook_program(dir.path().join("hook"));
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        duolo_core::process::remember(&exe, &["--version".to_string()], "1.0.0");
+        engine.set_auto_switch_account(false).unwrap();
+        let opts = crate::TaskOptions {
+            writer: Some(AgentKind("fake".into())),
+            surface: Some(Surface::Chat),
+            ..Default::default()
+        };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        assert!(engine.chats.contains_key(&key));
+        assert!(engine.launch_env[&key].iter().any(|(name, _)| name == duolo_core::hook::HOOK_DIR_ENV));
+        let events = [
+            r#"{"hook_event_name":"SessionStart","session_id":"not-this-one"}"#,
+            r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#,
+        ];
+        for (n, event) in events.iter().enumerate() {
+            std::fs::write(engine.hook_dir(key).join(format!("{n}.json")), event).unwrap();
+        }
+        engine.poll_events();
+        assert!(engine.quota_wait(task).is_some());
+        let session = engine.state().task(task).unwrap().agent(key.agent).unwrap().session.clone();
+        assert_ne!(session.as_deref(), Some("not-this-one"));
+        engine.shutdown();
+    }
+
+    /// Devin's error has no kind of its own: the words in it say that usage ran out. The same words from the model are
+    /// just what it writes.
+    #[test]
+    fn a_refused_message_says_that_usage_ran_out_and_the_models_words_do_not() {
+        let more = "limit_messages = [\"usage quota has been exhausted\"]\n";
+        let (_dir, mut engine, project) = engine_with_protocol("usage-ran-out.txt", "acp", more);
+        engine.set_auto_switch_account(false).unwrap();
+        let opts = crate::TaskOptions {
+            writer: Some(AgentKind("fake".into())),
+            surface: Some(Surface::Chat),
+            ..Default::default()
+        };
+        let task = engine.create_task_with(&project, "Export orders", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        let engine = Mutex::new(engine);
+        wait_for(&engine, "the first turn", |all| {
+            message(all, Speaker::Agent, "Your weekly usage quota has been exhausted, says the test.")
+        });
+        assert!(engine.lock().unwrap().quota_wait(task).is_none(), "the model wrote it");
+        engine.lock().unwrap().queue_message(key, "Go on");
+        let left = |e: &TaskEvent| matches!(e.kind, EventKind::NoAccountLeft { .. });
+        wait_for(&engine, "usage to run out", |all| all.iter().any(left));
+        assert!(engine.lock().unwrap().quota_wait(task).is_some());
+        engine.into_inner().unwrap().shutdown();
     }
 
     /// Duolo Bot whose session can't be picked up: a new conversation starts its own way (its notes, the end of
@@ -1726,6 +1881,132 @@ submit_delay_ms = 400
         assert_eq!(err.downcast_ref(), Some(&UserError::ChatOnly));
         assert_eq!(engine.default_surface(), Surface::Terminal, "what it has to do is not taken as a choice");
         engine.shutdown();
+    }
+
+    /// Its terminal interface isn't installed, its program for chat mode is: it chats, and moving to the terminal names
+    /// what is missing. Telling so looks for nothing under the lock once its programs were looked for.
+    #[test]
+    fn an_agent_whose_chat_program_alone_is_installed_runs_in_chat() {
+        let exe = format!("{:?}", std::env::current_exe().unwrap().display().to_string());
+        let lone = format!("command = {exe}\nalone = true\n");
+        let (dir, engine, project) = engine_with_protocol("permission.txt", "acp", &lone);
+        let fake = AgentKind("fake".into());
+        assert!(!engine.chat_only(&fake), "both are there");
+        drop(engine);
+        let file = dir.path().join("home/agents/fake/agent.toml");
+        let manifest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, manifest.replacen(&exe, "\"duolo-no-such-terminal\"", 1)).unwrap();
+        let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let opts =
+            crate::TaskOptions { writer: Some(fake.clone()), surface: Some(Surface::Terminal), ..Default::default() };
+        let task = engine.create_task_with(&project, "x", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        // Tests adding places to look in forget what was found: the best of a few tries.
+        let looks = || {
+            engine.agents().look_up_commands();
+            let before = crate::held::slow_calls();
+            assert!(engine.chat_only(&fake) && engine.runs_in_chat(key));
+            crate::held::slow_calls() - before
+        };
+        assert_eq!((0..20).map(|_| looks()).min(), Some(0));
+        let err = engine.set_surface(task, Surface::Terminal).unwrap_err();
+        let missing = UserError::CommandNotFound { program: "duolo-no-such-terminal".into() };
+        assert_eq!(err.downcast_ref(), Some(&missing));
+        engine.start_agent(key).unwrap();
+        assert!(engine.chats.contains_key(&key), "started in chat");
+        engine.shutdown();
+    }
+
+    /// Its terminal interface goes while it runs (npm puts a new version in its place): the task stays in the terminal
+    /// it runs in, and only what starts next runs in chat.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_terminal_stays_one_when_its_program_goes() {
+        let exe = format!("{:?}", std::env::current_exe().unwrap().display().to_string());
+        let lone = format!("command = {exe}\nalone = true\n");
+        let (dir, engine, project) = engine_with_protocol("permission.txt", "acp", &lone);
+        drop(engine);
+        let tui = dir.path().join("fake-tui");
+        crate::engine::tests::write_script(&tui, "#!/bin/sh\nexec sleep 60\n");
+        let file = dir.path().join("home/agents/fake/agent.toml");
+        let manifest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, manifest.replacen(&exe, &format!("{:?}", tui.display().to_string()), 1)).unwrap();
+        let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let fake = AgentKind("fake".into());
+        let opts =
+            crate::TaskOptions { writer: Some(fake.clone()), surface: Some(Surface::Terminal), ..Default::default() };
+        let task = engine.create_task_with(&project, "x", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        assert_eq!(engine.surface_of(key), Surface::Terminal);
+        std::fs::remove_file(&tui).unwrap();
+        engine.agents().look_up_commands();
+        assert!(engine.chat_only(&fake), "what starts now can only chat");
+        assert_eq!(engine.surface_of(key), Surface::Terminal);
+        engine.stop_agent(key);
+        assert_eq!(engine.surface_of(key), Surface::Chat);
+        engine.shutdown();
+    }
+
+    /// Its terminal interface was gone when last looked for (npm was updating it) and is back: starting looks again.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_program_back_again_is_used() {
+        let exe = format!("{:?}", std::env::current_exe().unwrap().display().to_string());
+        let (dir, engine, project) =
+            engine_with_protocol("permission.txt", "acp", &format!("command = {exe}\nalone = true\n"));
+        drop(engine);
+        let tui = dir.path().join("fake-tui");
+        let put = || {
+            // Without an answer to `--version` each question would take its whole time limit.
+            let script = "#!/bin/sh\n[ \"$1\" = --version ] && exec echo 1.0.0\nexec sleep 60\n";
+            crate::engine::tests::write_script(&tui, script);
+        };
+        let file = dir.path().join("home/agents/fake/agent.toml");
+        let manifest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, manifest.replacen(&exe, &format!("{:?}", tui.display().to_string()), 1)).unwrap();
+        let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let fake = AgentKind("fake".into());
+        put();
+        let opts =
+            crate::TaskOptions { writer: Some(fake.clone()), surface: Some(Surface::Terminal), ..Default::default() };
+        let task = engine.create_task_with(&project, "x", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        std::fs::remove_file(&tui).unwrap();
+        engine.agents().look_up_commands();
+        assert!(engine.chat_only(&fake));
+        put();
+        let engine = Mutex::new(engine);
+        crate::ops::start_agent(&engine, key).unwrap();
+        assert_eq!(engine.lock().unwrap().surface_of(key), Surface::Terminal);
+        engine.into_inner().unwrap().shutdown();
+    }
+
+    /// Reviewers run in the terminal: one that only chats here is refused, not left in the task unable to start.
+    #[test]
+    fn a_reviewer_needs_the_terminal_interface() {
+        let exe = format!("{:?}", std::env::current_exe().unwrap().display().to_string());
+        let lone = format!("command = {exe}\nalone = true\n[start]\nreview_args = [\"--read-only\"]\n");
+        let (dir, engine, project) = engine_with_protocol("permission.txt", "acp", &lone);
+        drop(engine);
+        let file = dir.path().join("home/agents/fake/agent.toml");
+        let manifest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, manifest.replacen(&exe, "\"duolo-no-such-terminal\"", 1)).unwrap();
+        let mut engine = Engine::open(Paths::at(dir.path().join("home"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let fake = AgentKind("fake".into());
+        assert!(engine.agents().get(&fake).unwrap().is_installed(), "offered in the picker");
+        let opts = crate::TaskOptions { writer: Some(fake.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "x", &opts).unwrap();
+        let err = engine.start_reviewer_with(task, fake).unwrap_err();
+        assert_eq!(err.downcast_ref(), Some(&UserError::ReviewNotConfigured));
+        let reviewers =
+            engine.state().task(task).unwrap().agents.iter().filter(|a| a.role == AgentRole::Reviewer).count();
+        engine.shutdown();
+        assert_eq!(reviewers, 0, "a reviewer that can't start was left in the task");
     }
 
     /// An agent added in Settings that talks ACP through the fake agent; with a terminal command too when `terminal`.
@@ -2558,7 +2839,9 @@ submit_delay_ms = 400
 
     #[test]
     fn restarting_after_a_limit_keeps_chat_findings_tracked() {
-        check_finding_handoff(|engine, key| engine.restart_after_limit(key, ""));
+        check_finding_handoff(|engine, key| {
+            engine.restart_after_limit(key, "", crate::Cause::RanOut, crate::Account::default_account());
+        });
     }
 
     fn check_finding_handoff(restart: impl FnOnce(&mut Engine, AgentKey)) {

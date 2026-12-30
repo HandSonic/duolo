@@ -61,11 +61,12 @@ pub use model::{
     TaskId, TaskModel, Verdict,
 };
 pub use paths::Paths;
-pub use settings::{OnQuit, Settings, TaskToolbar};
+pub use settings::{OnQuit, Settings, TaskToolbar, UserEnv};
 pub use store::{Loaded, Stamp, Store};
 
 /// The build this program is: the release version when the release workflow sets `DUOLO_VERSION` (the tag, such as
-/// `v1.2.3`), without the `v`.
+/// `v1.2.3`), without the `v`. Anything that tells or compares Duolo's version uses this: `CARGO_PKG_VERSION` is a
+/// placeholder that stays the same in every release.
 pub fn build() -> &'static str {
     let version = option_env!("DUOLO_VERSION").filter(|v| !v.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"));
     version.strip_prefix('v').unwrap_or(version)

@@ -10,19 +10,83 @@
   <a href="LICENSE"><img alt="Лицензия: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
-<p align="center"><a href="https://duolo.ottermind.cn/?lang=ru">Сайт</a> · <a href="#установка">Установка</a> · <a href="#почему-duolo">Почему Duolo</a> · <a href="#duolo-в-сравнении-с-orca">Duolo в сравнении с Orca</a> · <a href="docs/guide.md">Руководство (на английском)</a> · <a href="#сообщество">Сообщество</a></p>
+<p align="center"><a href="https://duolo.ottermind.cn/?lang=ru">Сайт</a> · <a href="#установка">Установка</a> · <a href="#быстрый-старт">Быстрый старт</a> · <a href="#почему-duolo">Почему Duolo</a> · <a href="#duolo-в-сравнении-с-orca">Duolo в сравнении с Orca</a> · <a href="docs/guide.md">Руководство (на английском)</a> · <a href="#сообщество">Сообщество</a></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <b>Русский</b> · <a href="README.it.md">Italiano</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
-<p align="center"><img src="server/site/shots/desktop.webp" width="900" alt="Окно Duolo целиком: четыре задачи бок о бок, Claude Code пишет код, Codex ждёт вашего одобрения, изменение Gemini CLI на проверке, а проверка Claude Code нашла две проблемы"></p>
-
-<p align="center">
-  <img src="server/site/shots/phone-bot.webp" height="420" alt="Duolo Bot на iPhone: вы говорите, что сделать, а он — что ждёт вас">
-  &nbsp;&nbsp;
-  <img src="server/site/shots/phone-tasks.webp" height="420" alt="Duolo на iPhone: задачи всех проектов, две из них ждут вас">
-</p>
+<p align="center"><img src="docs/images/tasks.webp" width="900" alt="Duolo: слева восемь задач из двух проектов, справа две из них бок о бок: Claude Code в чате и Codex в терминале"></p>
 
 Duolo — настольное приложение для параллельного запуска агентов для программирования. У каждой задачи своя ветка git и свой worktree, а внутри работает настоящий CLI агента. Вторая модель проверяет работу, а всем этим может управлять один бот. Всё работает на вашем собственном компьютере или сервере, с вашими собственными аккаунтами. macOS, Windows и Linux, а также приложения для [iPhone](https://apps.apple.com/us/app/duolo/id6839929556) и [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
+
+<p align="center">
+  <a href="https://github.com/OtterMind/duolo"><img src="docs/images/star.svg" width="220" height="72" alt="Star"></a><br>
+  Если Duolo экономит вам время, поставьте звезду: так его найдут и другие.
+</p>
+
+## Установка
+
+| macOS 12+ | Windows 10 / 11 | Linux |
+|---|---|---|
+| **[Скачать .dmg](https://duolo.ottermind.cn/download/mac)** | **[Скачать .exe](https://duolo.ottermind.cn/download/windows)** | **[Скачать .AppImage](https://duolo.ottermind.cn/download/appimage)** |
+| Apple silicon и Intel | x64 · [.msi](https://duolo.ottermind.cn/download/windows-msi) | x86_64 · [.deb](https://duolo.ottermind.cn/download/deb) · [.rpm](https://duolo.ottermind.cn/download/rpm) · [ARM и все пакеты](https://github.com/OtterMind/duolo/releases/latest) |
+
+Удобнее командная строка? Установить можно и одной командой.
+
+**macOS и Linux**, в терминале:
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh
+```
+
+**Homebrew** (macOS):
+
+```sh
+brew install --cask ottermind/duolo/duolo
+```
+
+**Windows**, в PowerShell:
+
+```powershell
+irm https://duolo.ottermind.cn/install.ps1 | iex
+```
+
+Скрипт выбирает сборку для вашей системы, проверяет её, устанавливает приложение и добавляет команду `duolo` в PATH. Duolo обновляется сам.
+
+**Телефон:** отсканируйте QR-код для загрузки в «Настройки → Телефон» на компьютере или установите Duolo из [App Store](https://apps.apple.com/us/app/duolo/id6839929556) или [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (или `.apk` из последнего релиза). Затем свяжите его по QR-коду там же.
+
+**На Linux-сервере, для работы из браузера:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # работает, пока вы его не остановите
+duolo web link      # в другом терминале: выводит ссылку для входа из браузера
+```
+
+Он слушает `127.0.0.1:7420` на сервере. Доступ из других мест, systemd и Docker описаны в [руководстве](docs/guide.md#duolo-in-a-browser) (на английском).
+
+Также нужны git и хотя бы один CLI агента. Duolo может сам установить Claude Code и Codex и выполнить вход с вашим аккаунтом Claude или ChatGPT. Варианты установки, все пакеты, установка только командной строки для серверов и сборка из исходников описаны в [руководстве](docs/guide.md#install) (на английском).
+
+## Быстрый старт
+
+1. **Добавьте проект** (`⌘O`): откройте папку, клонируйте один или несколько репозиториев с GitHub или GitLab или выберите репозиторий, который Duolo нашёл на вашем компьютере. Для разовой работы без проекта нажмите `⌘⌥N` — откроется быстрая задача.
+2. **Опишите задачу** (`⌘N`): напишите или скажите, что нужно, и нажмите Enter. Duolo создаст ветку и worktree и запустит агента. Или скажите Duolo Bot — он запустит задачи за вас.
+3. **Проверьте** (`⌘⇧R`): второй агент проверяет изменение, а вы отправляете его замечания обратно. Затем откройте «Изменения», чтобы слить ветку или создать pull request.
+
+Из командной строки:
+
+```sh
+cd ~/code/shop
+duolo                                                   # открыть Duolo с этим репозиторием
+duolo new "Экспорт заказов в CSV, фильтр по дате"       # создать задачу, не открывая приложение
+duolo new --issue 123                                   # создать задачу из issue #123 на GitHub или GitLab
+duolo new --repo api --repo web "Переименовать userId"  # одна задача в двух репозиториях
+duolo new --no-project "Перевести эти CSV в JSON"       # быстрая задача, без проекта и git
+duolo review 3 -r codex                                 # поручить Codex проверить задачу 3
+duolo handoff 3 --to gemini --fork                      # Gemini пробует в новой задаче; задача 3 продолжается
+duolo pr 3                                              # отправить ветку задачи 3 и открыть pull request
+duolo tui                                               # терминальный интерфейс, удобно по SSH
+duolo serve --web                                       # Duolo в браузере, со своего сервера
+```
 
 ## Принципы
 
@@ -35,7 +99,7 @@ Duolo — настольное приложение для параллельн�
 
 ### Все ваши агенты в одном месте
 
-- **Любой CLI-агент и любой ACP-агент — настоящий.** Встроено 44: Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot, OpenCode, Grok, Qwen Code, Kimi Code, Droid, Kiro, Aider, Amp и другие. Любой другой агент командной строки добавляется в «Настройки → Агенты» по его команде или [одним файлом](docs/agents.md). Любой агент, поддерживающий [Agent Client Protocol](https://agentclientprotocol.com), добавляется там же — по команде или одним щелчком из ACP Registry. Каждый работает как есть: в собственном терминале или в виде чата той же сессии, на модели, которую вы выбрали для задачи.
+- **Любой CLI-агент и любой ACP-агент — настоящий.** Встроено 45: Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot, OpenCode, Grok, Qwen Code, Kimi Code, Droid, Kiro, Aider, Amp и другие. Любой другой агент командной строки добавляется в «Настройки → Агенты» по его команде или [одним файлом](docs/agents.md). Любой агент, поддерживающий [Agent Client Protocol](https://agentclientprotocol.com), добавляется там же — по команде или одним щелчком из ACP Registry. Каждый работает как есть: в собственном терминале или в виде чата той же сессии, на модели, которую вы выбрали для задачи.
 - **Все задачи бок о бок.** У каждой задачи своя ветка и свой worktree, поэтому агенты никогда не мешают друг другу и не трогают вашу рабочую копию. Следите сразу за шестью.
 - **Задачи по размеру работы.** Одна задача может менять сразу несколько репозиториев, все в одной ветке, а слияние или pull request охватывают их все. Быстрой задаче не нужны ни проект, ни git: она получает собственную пустую папку, которую позже можно оставить как проект.
 - **Продолжайте с того же места.** Импортируйте сессию, начатую вне Duolo, из любого установленного агента и любой папки — и она продолжится на месте, со своей историей.
@@ -47,9 +111,29 @@ Duolo — настольное приложение для параллельн�
 
 Не нужно читать каждый diff самому. Любой агент может проверить работу другого во временной копии, где есть и незакоммиченные изменения. Замечания пронумерованы от P0 (сломается после слияния) до P2 и одним щелчком возвращаются автору. Автор отвечает на каждое: исправлено или не меняю, и почему. Отклонённые решаете вы. Следующий раунд проверяет исправления и всё, что изменилось с тех пор, не возвращаясь к уже решённому. Когда всё устраивает, сделайте слияние или откройте pull request в том же окне.
 
+<p align="center"><img src="docs/images/review.webp" width="900" alt="Проверка Codex рядом с работой Claude Code: одно замечание, которое возвращается одним нажатием"></p>
+
 ### Один бот для всех задач
 
 Закреплённый вверху боковой панели, Duolo Bot — то место, с которого вы начинаете. Скажите ему, что нужно, по всем вашим проектам. Он разбивает работу на задачи, держа зависимые шаги в одной задаче, выбирает агентов, запускает их и одной строкой сообщает, кому что досталось. Дальше он следит за ходом работы: ставит себе напоминания, проверяет задачи, когда они останавливаются, и возвращается к вам, только когда нужно решение. Крупные планы ждут вашего одобрения. Слияние, push, pull request и установка плагинов ждут его всегда, и это правило закреплено в коде, а не оставлено на усмотрение бота. Он работает на любом агенте, который вы выберете, запоминает, как вы любите работать, в `memory.md`, который вы можете редактировать, а на телефоне это первый экран, который вы видите.
+
+<p align="center"><img src="docs/images/bot.webp" width="900" alt="Duolo Bot: одно сообщение превратилось в три задачи для трёх агентов, и он говорит, как идёт каждая"></p>
+
+### Телефон со сквозным шифрованием
+
+Следите за задачами, отвечайте агентам, создавайте новые задачи, делайте слияние или открывайте pull request, открывайте страницу своего сервера разработки. Терминал любого агента виден таким же, как на компьютере, и в него можно печатать. Сервер Duolo лишь пересылает сообщения, которые не может прочитать.
+
+<p align="center">
+  <img src="docs/images/phone-bot.webp" width="23%" alt="Duolo Bot на iPhone: спросите, как дела, и он скажет, что ждёт вас">
+  &nbsp;
+  <img src="docs/images/phone-ask.webp" width="23%" alt="iPhone: Claude Code просит запустить тесты, а вы разрешаете или отклоняете">
+  &nbsp;
+  <img src="docs/images/phone-review.webp" width="23%" alt="iPhone: проверка Codex и кнопка, которая отправляет замечание Claude Code">
+  &nbsp;
+  <img src="docs/images/phone-tokens.webp" width="23%" alt="iPhone: токены за последние 7 дней, по дням и по моделям">
+</p>
+
+<p align="center"><sub>Спросить, как дела · Разрешить команду · Вернуть замечания · Посмотреть расход токенов</sub></p>
 
 ### На своём сервере, из любого браузера
 
@@ -71,7 +155,6 @@ Duolo — это ядро на Rust в оболочке Tauri, использу�
 - **Не останавливается на лимите.** Войдите в несколько аккаунтов Claude или ChatGPT. Когда один исчерпан, задача переходит на следующий и продолжает тот же разговор.
 - **Видно, куда уходят токены.** Одна страница показывает, сколько токенов потратили ваши агенты за день, неделю или до 90 дней, по агентам и моделям, включая сессии вне Duolo.
 - **Ничего не теряется.** Перед закрытием задачи её незакоммиченные изменения коммитятся в её ветку. Слияние никогда не трогает вашу рабочую копию, если при этом что-то может потеряться.
-- **Телефон со сквозным шифрованием.** Следите за задачами, отвечайте агентам, создавайте новые задачи, делайте слияние или открывайте pull request, открывайте страницу своего сервера разработки. Терминал любого агента виден таким же, как на компьютере, и в него можно печатать. Сервер Duolo лишь пересылает сообщения, которые не может прочитать.
 - **Автоматизации.** Запускайте дела по расписанию. Можно и просто сказать агенту: «каждый будний день в 9…».
 - **14 языков** в приложении, командной строке, терминальном интерфейсе и мобильных приложениях.
 
@@ -115,64 +198,6 @@ Duolo — это ядро на Rust в оболочке Tauri, использу�
 
 Измерено на Mac с Apple silicon с помощью [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 против Orca 1.4.301, у каждого по десять задач Claude Code; учитывались собственные процессы приложения и запускаемые им команды git, без агентов. Размеры загрузки — Duolo 0.2.30 и Orca 1.4.309; размеры мобильных приложений — размер в App Store и универсальный APK. Функции Orca взяты из его README и сайта в декабре 2026 года; «–» означает, что мы там этого не нашли.
 
-## Установка
-
-**macOS и Linux**, в терминале:
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh
-```
-
-**Homebrew** (macOS):
-
-```sh
-brew install --cask ottermind/duolo/duolo
-```
-
-**Windows**, в PowerShell:
-
-```powershell
-irm https://duolo.ottermind.cn/install.ps1 | iex
-```
-
-Скрипт выбирает сборку для вашей системы, проверяет её, устанавливает приложение и добавляет команду `duolo` в PATH. Можно также скачать пакет (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) из [последнего релиза](https://github.com/OtterMind/duolo/releases/latest). Duolo обновляется сам.
-
-**Телефон:** отсканируйте QR-код для загрузки в «Настройки → Телефон» на компьютере или установите Duolo из [App Store](https://apps.apple.com/us/app/duolo/id6839929556) или [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (или `.apk` из последнего релиза). Затем свяжите его по QR-коду там же.
-
-**На Linux-сервере, для работы из браузера:**
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
-duolo serve --web   # работает, пока вы его не остановите
-duolo web link      # в другом терминале: выводит ссылку для входа из браузера
-```
-
-Он слушает `127.0.0.1:7420` на сервере. Доступ из других мест, systemd и Docker описаны в [руководстве](docs/guide.md#duolo-in-a-browser) (на английском).
-
-Также нужны git и хотя бы один CLI агента. Duolo может сам установить Claude Code и Codex и выполнить вход с вашим аккаунтом Claude или ChatGPT. Варианты установки, все пакеты, установка только командной строки для серверов и сборка из исходников описаны в [руководстве](docs/guide.md#install) (на английском).
-
-## Быстрый старт
-
-1. **Добавьте проект** (`⌘O`): откройте папку, клонируйте один или несколько репозиториев с GitHub или GitLab или выберите репозиторий, который Duolo нашёл на вашем компьютере. Для разовой работы без проекта нажмите `⌘⌥N` — откроется быстрая задача.
-2. **Опишите задачу** (`⌘N`): напишите или скажите, что нужно, и нажмите Enter. Duolo создаст ветку и worktree и запустит агента. Или скажите Duolo Bot — он запустит задачи за вас.
-3. **Проверьте** (`⌘⇧R`): второй агент проверяет изменение, а вы отправляете его замечания обратно. Затем откройте «Изменения», чтобы слить ветку или создать pull request.
-
-Из командной строки:
-
-```sh
-cd ~/code/shop
-duolo                                                   # открыть Duolo с этим репозиторием
-duolo new "Экспорт заказов в CSV, фильтр по дате"       # создать задачу, не открывая приложение
-duolo new --issue 123                                   # создать задачу из issue #123 на GitHub или GitLab
-duolo new --repo api --repo web "Переименовать userId"  # одна задача в двух репозиториях
-duolo new --no-project "Перевести эти CSV в JSON"       # быстрая задача, без проекта и git
-duolo review 3 -r codex                                 # поручить Codex проверить задачу 3
-duolo handoff 3 --to gemini --fork                      # Gemini пробует в новой задаче; задача 3 продолжается
-duolo pr 3                                              # отправить ветку задачи 3 и открыть pull request
-duolo tui                                               # терминальный интерфейс, удобно по SSH
-duolo serve --web                                       # Duolo в браузере, со своего сервера
-```
-
 ## Сообщество
 
 - **Прямо в приложении.** Кнопка с человечками вверху боковой панели открывает сообщество Duolo рядом с задачами. Сообщайте об ошибках, просите новые функции и получайте ответы там же, не отрываясь от работы.
@@ -180,6 +205,26 @@ duolo serve --web                                       # Duolo в браузе�
 - **GitHub.** [Issues](https://github.com/OtterMind/duolo/issues) мы тоже читаем.
 
 <p align="center"><img src="docs/images/wechat-group.png" width="280" alt="QR-код группы Duolo в WeChat"></p>
+
+## Авторы изменений
+
+Спасибо всем, чьи pull request сделали Duolo лучше:
+
+<p>
+  <a href="https://github.com/openai0229"><img src="https://github.com/openai0229.png?size=96" width="48" height="48" alt="openai0229" title="openai0229"></a>
+  <a href="https://github.com/veyliss"><img src="https://github.com/veyliss.png?size=96" width="48" height="48" alt="veyliss" title="veyliss"></a>
+  <a href="https://github.com/HandSonic"><img src="https://github.com/HandSonic.png?size=96" width="48" height="48" alt="HandSonic" title="HandSonic"></a>
+  <a href="https://github.com/InsaneLighter"><img src="https://github.com/InsaneLighter.png?size=96" width="48" height="48" alt="InsaneLighter" title="InsaneLighter"></a>
+  <a href="https://github.com/shanhexi"><img src="https://github.com/shanhexi.png?size=96" width="48" height="48" alt="shanhexi" title="shanhexi"></a>
+  <a href="https://github.com/psxjoy"><img src="https://github.com/psxjoy.png?size=96" width="48" height="48" alt="psxjoy" title="psxjoy"></a>
+  <a href="https://github.com/wolfboys"><img src="https://github.com/wolfboys.png?size=96" width="48" height="48" alt="wolfboys" title="wolfboys"></a>
+  <a href="https://github.com/krasuschen"><img src="https://github.com/krasuschen.png?size=96" width="48" height="48" alt="krasuschen" title="krasuschen"></a>
+  <a href="https://github.com/liuyaanng"><img src="https://github.com/liuyaanng.png?size=96" width="48" height="48" alt="liuyaanng" title="liuyaanng"></a>
+  <a href="https://github.com/Pika-Yalei"><img src="https://github.com/Pika-Yalei.png?size=96" width="48" height="48" alt="Pika-Yalei" title="Pika-Yalei"></a>
+  <a href="https://github.com/wavexzore"><img src="https://github.com/wavexzore.png?size=96" width="48" height="48" alt="wavexzore" title="wavexzore"></a>
+  <a href="https://github.com/xiangmingAI"><img src="https://github.com/xiangmingAI.png?size=96" width="48" height="48" alt="xiangmingAI" title="xiangmingAI"></a>
+  <a href="https://github.com/Yuzuru0822"><img src="https://github.com/Yuzuru0822.png?size=96" width="48" height="48" alt="Yuzuru0822" title="Yuzuru0822"></a>
+</p>
 
 ## Участие в разработке
 

@@ -51,13 +51,22 @@ export function ProjectReposDialog({
     return () => { live.current = false; };
   }, []);
 
-  const reload = useCallback(
-    () => api.projectRepos(project.id).then(setRepos, (err) => {
+  // Two additions or removals can finish before the first refresh returns.
+  const latest = useRef(0);
+  const settled = useRef(0);
+  const reload = useCallback(async () => {
+    const request = ++latest.current;
+    try {
+      const list = await api.projectRepos(project.id);
+      if (request === latest.current) setRepos(list);
+    } catch (err) {
+      if (request !== latest.current) return;
       setRepos((had) => had ?? []);
       onError(err);
-    }),
-    [project.id, onError],
-  );
+    } finally {
+      if (request === latest.current) settled.current = request;
+    }
+  }, [project.id, onError]);
   useEffect(() => {
     void reload();
   }, [reload]);
@@ -96,7 +105,11 @@ export function ProjectReposDialog({
   const setBase = (repo: string, base: string | null) => {
     setBranchOf(null);
     setRepos((had) => had?.map((r) => (r.path === repo ? { ...r, base: base ?? undefined } : r)) ?? had);
-    api.setRepoBase(project.id, repo, base).catch((err) => {
+    // A list read overlapping this write can still contain the old branch.
+    const before = settled.current;
+    api.setRepoBase(project.id, repo, base).then(() => {
+      if (live.current && latest.current !== before) void reload();
+    }, (err) => {
       onError(err);
       void reload();
     });

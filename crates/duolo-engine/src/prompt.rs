@@ -118,7 +118,8 @@ fn is_checkbox(text: &str) -> bool {
 }
 
 fn is_key_hint(line: &str) -> bool {
-    line.contains("←/→") || line.contains("↑/↓")
+    // The last one is the box over ZCode's options.
+    line.contains("←/→") || line.contains("↑/↓") || line.ends_with("type to search")
 }
 
 /// 画面上有一个正等着用户选的列表（光标停在某个选项上），例如第一次启动时选主题、确认信任目录。
@@ -133,12 +134,16 @@ pub fn is_choosing(screen: &str, spec: &duolo_agent::Screen) -> bool {
     (options >= 2 && marked) || lines.iter().any(|l| spec.choosing.iter().any(|m| l.to_lowercase().contains(m)))
 }
 
+/// The bottom `rows` of the screen.
+pub fn last_rows(screen: &str, rows: usize) -> String {
+    let lines: Vec<&str> = screen.lines().collect();
+    lines[lines.len().saturating_sub(rows)..].join("\n")
+}
+
 /// The words this agent shows while it waits for the user to choose (its `choosing`) are on the bottom of the
 /// screen, where its dialogs are (`rows`): an Enter there would choose for the user.
 pub fn shows_choosing_words(screen: &str, spec: &duolo_agent::Screen, rows: usize) -> bool {
-    let lines: Vec<&str> = screen.lines().collect();
-    let bottom = &lines[lines.len().saturating_sub(rows)..];
-    bottom.iter().any(|l| {
+    last_rows(screen, rows).lines().any(|l| {
         let l = clean(l).to_lowercase();
         spec.choosing.iter().any(|m| !m.is_empty() && l.contains(m.as_str()))
     })
@@ -181,10 +186,10 @@ fn clean(line: &str) -> String {
 }
 
 /// `❯ 1. Yes` / `2. No` / `3 (●) Yes, proceed` / `▸ 1. Allow once` (Hermes) / `▶ 1. Approve once` (Kimi) /
-/// `● 1. Allow once` (Gemini CLI) → 编号和文字。
+/// `● 1. Allow once` (Gemini CLI) / `→ 1. Allow once` (ZCode): the number and the text.
 fn option_of(line: &str) -> Option<Choice> {
-    let marked = line.starts_with(['❯', '>', '›', '▸', '▶', '●']);
-    let line = line.trim_start_matches(['❯', '>', '›', '▸', '▶', '●', ' ']);
+    let marked = line.starts_with(['❯', '>', '›', '▸', '▶', '●', '→']);
+    let line = line.trim_start_matches(['❯', '>', '›', '▸', '▶', '●', '→', ' ']);
     let digits = line.find(|c: char| !c.is_ascii_digit())?;
     let n: usize = line[..digits].parse().ok()?;
     let rest = &line[digits..];

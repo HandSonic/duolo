@@ -10,19 +10,83 @@
   <a href="LICENSE"><img alt="Giấy phép: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
-<p align="center"><a href="https://duolo.ottermind.cn/?lang=vi">Trang web</a> · <a href="#cài-đặt">Cài đặt</a> · <a href="#vì-sao-chọn-duolo">Vì sao chọn Duolo</a> · <a href="#so-sánh-duolo-với-orca">So sánh Duolo với Orca</a> · <a href="docs/guide.md">Hướng dẫn (tiếng Anh)</a> · <a href="#cộng-đồng">Cộng đồng</a></p>
+<p align="center"><a href="https://duolo.ottermind.cn/?lang=vi">Trang web</a> · <a href="#cài-đặt">Cài đặt</a> · <a href="#bắt-đầu-nhanh">Bắt đầu nhanh</a> · <a href="#vì-sao-chọn-duolo">Vì sao chọn Duolo</a> · <a href="#so-sánh-duolo-với-orca">So sánh Duolo với Orca</a> · <a href="docs/guide.md">Hướng dẫn (tiếng Anh)</a> · <a href="#cộng-đồng">Cộng đồng</a></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <a href="README.tr.md">Türkçe</a> · <b>Tiếng Việt</b> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
-<p align="center"><img src="server/site/shots/desktop.webp" width="900" alt="Toàn bộ cửa sổ Duolo: bốn tác vụ cạnh nhau, Claude Code đang viết, Codex đang chờ bạn phê duyệt, thay đổi của Gemini CLI đang được review và một bản review của Claude Code tìm ra hai vấn đề"></p>
-
-<p align="center">
-  <img src="server/site/shots/phone-bot.webp" height="420" alt="Duolo Bot trên iPhone: bạn nói việc cần làm, nó cho bạn biết những gì đang chờ bạn">
-  &nbsp;&nbsp;
-  <img src="server/site/shots/phone-tasks.webp" height="420" alt="Duolo trên iPhone: tác vụ của mọi dự án, hai trong số đó đang chờ bạn">
-</p>
+<p align="center"><img src="docs/images/tasks.webp" width="900" alt="Duolo với tám tác vụ của hai dự án ở bên trái và hai tác vụ chạy cạnh nhau: Claude Code trong khung chat và Codex trong terminal"></p>
 
 Duolo là ứng dụng máy tính để chạy song song các agent lập trình. Mỗi tác vụ có nhánh git và worktree riêng, bên trong là CLI thật của agent. Một mô hình thứ hai review công việc, và một bot duy nhất có thể điều phối tất cả thay bạn. Mọi thứ chạy trên máy tính hoặc máy chủ của chính bạn, bằng tài khoản của chính bạn. Hỗ trợ macOS, Windows và Linux, cùng ứng dụng cho [iPhone](https://apps.apple.com/vn/app/duolo/id6839929556) và [Android](https://play.google.com/store/apps/details?id=io.duolo.app).
+
+<p align="center">
+  <a href="https://github.com/OtterMind/duolo"><img src="docs/images/star.svg" width="220" height="72" alt="Star"></a><br>
+  Nếu Duolo giúp bạn tiết kiệm thời gian, một sao sẽ giúp người khác tìm thấy nó.
+</p>
+
+## Cài đặt
+
+| macOS 12+ | Windows 10 / 11 | Linux |
+|---|---|---|
+| **[Tải về .dmg](https://duolo.ottermind.cn/download/mac)** | **[Tải về .exe](https://duolo.ottermind.cn/download/windows)** | **[Tải về .AppImage](https://duolo.ottermind.cn/download/appimage)** |
+| Apple silicon và Intel | x64 · [.msi](https://duolo.ottermind.cn/download/windows-msi) | x86_64 · [.deb](https://duolo.ottermind.cn/download/deb) · [.rpm](https://duolo.ottermind.cn/download/rpm) · [ARM và mọi gói cài đặt](https://github.com/OtterMind/duolo/releases/latest) |
+
+Thích dùng dòng lệnh hơn? Một lệnh cũng cài được.
+
+**macOS và Linux**, trong terminal:
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh
+```
+
+**Homebrew** (macOS):
+
+```sh
+brew install --cask ottermind/duolo/duolo
+```
+
+**Windows**, trong PowerShell:
+
+```powershell
+irm https://duolo.ottermind.cn/install.ps1 | iex
+```
+
+Script chọn bản phù hợp với hệ thống của bạn, kiểm tra nó, cài ứng dụng và đưa lệnh `duolo` vào PATH. Duolo tự cập nhật.
+
+**Điện thoại:** quét mã QR tải về trong Cài đặt → Điện thoại trên máy tính, hoặc tải Duolo từ [App Store](https://apps.apple.com/vn/app/duolo/id6839929556) hay [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (hoặc tệp `.apk` trong bản phát hành mới nhất). Sau đó ghép đôi bằng mã QR ở cùng chỗ.
+
+**Trên máy chủ Linux, để dùng từ trình duyệt:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # chạy cho đến khi bạn dừng
+duolo web link      # ở một terminal khác: in ra liên kết để đăng nhập trình duyệt
+```
+
+Nó lắng nghe ở `127.0.0.1:7420` của máy chủ. Cách truy cập từ nơi khác, systemd và Docker có trong [Hướng dẫn](docs/guide.md#duolo-in-a-browser) (tiếng Anh).
+
+Bạn cũng cần git và ít nhất một CLI agent. Duolo có thể cài Claude Code và Codex cho bạn và đăng nhập bằng tài khoản Claude hoặc ChatGPT. Các tùy chọn cài đặt, mọi gói, cài chỉ dòng lệnh cho máy chủ và build từ mã nguồn có trong [Hướng dẫn](docs/guide.md#install) (tiếng Anh).
+
+## Bắt đầu nhanh
+
+1. **Thêm dự án** (`⌘O`): mở một thư mục, clone một hoặc nhiều kho từ GitHub hoặc GitLab, hoặc chọn một kho mà Duolo tìm thấy trên máy tính của bạn. Với việc làm một lần không cần dự án, nhấn `⌘⌥N` để tạo tác vụ nhanh.
+2. **Mô tả tác vụ** (`⌘N`): gõ hoặc nói điều bạn muốn rồi nhấn Enter. Duolo tạo nhánh và worktree rồi khởi động agent. Hoặc nói với Duolo Bot, nó sẽ khởi động các tác vụ thay bạn.
+3. **Review** (`⌘⇧R`): một agent thứ hai review thay đổi và bạn gửi lại các phát hiện. Sau đó mở Thay đổi để merge nhánh hoặc tạo pull request.
+
+Từ dòng lệnh:
+
+```sh
+cd ~/code/shop
+duolo                                                  # mở Duolo với kho này
+duolo new "Xuất đơn hàng ra CSV, lọc theo ngày"        # tạo tác vụ mà không mở ứng dụng
+duolo new --issue 123                                  # tạo tác vụ từ issue #123 trên GitHub hoặc GitLab
+duolo new --repo api --repo web "Đổi tên userId"       # một tác vụ trên hai kho
+duolo new --no-project "Chuyển các tệp CSV này sang JSON"   # tác vụ nhanh, không dự án, không git
+duolo review 3 -r codex                                # nhờ Codex review tác vụ 3
+duolo handoff 3 --to gemini --fork                     # Gemini thử trong một tác vụ mới; tác vụ 3 vẫn tiếp tục
+duolo pr 3                                             # push nhánh của tác vụ 3 và mở pull request
+duolo tui                                              # giao diện terminal, tiện khi dùng SSH
+duolo serve --web                                      # dùng Duolo trong trình duyệt, từ máy chủ của bạn
+```
 
 ## Nguyên tắc thiết kế
 
@@ -35,7 +99,7 @@ Duolo là ứng dụng máy tính để chạy song song các agent lập trình
 
 ### Mọi agent của bạn, ở cùng một nơi
 
-- **Mọi agent CLI và mọi agent ACP, đúng bản gốc.** Tích hợp sẵn 44 agent: Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot, OpenCode, Grok, Qwen Code, Kimi Code, Droid, Kiro, Aider, Amp và nhiều hơn nữa. Các agent dòng lệnh khác được thêm trong Cài đặt → Agent bằng lệnh của nó, hoặc bằng [một tệp duy nhất](docs/agents.md). Mọi agent hỗ trợ [Agent Client Protocol](https://agentclientprotocol.com) cũng được thêm ở đó, bằng lệnh hoặc một cú nhấp từ ACP Registry. Mỗi agent chạy đúng như chính nó, trong terminal riêng hoặc trong chế độ xem trò chuyện của cùng phiên, với mô hình bạn chọn cho tác vụ.
+- **Mọi agent CLI và mọi agent ACP, đúng bản gốc.** Tích hợp sẵn 45 agent: Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot, OpenCode, Grok, Qwen Code, Kimi Code, Droid, Kiro, Aider, Amp và nhiều hơn nữa. Các agent dòng lệnh khác được thêm trong Cài đặt → Agent bằng lệnh của nó, hoặc bằng [một tệp duy nhất](docs/agents.md). Mọi agent hỗ trợ [Agent Client Protocol](https://agentclientprotocol.com) cũng được thêm ở đó, bằng lệnh hoặc một cú nhấp từ ACP Registry. Mỗi agent chạy đúng như chính nó, trong terminal riêng hoặc trong chế độ xem trò chuyện của cùng phiên, với mô hình bạn chọn cho tác vụ.
 - **Mọi tác vụ chạy song song.** Mỗi tác vụ có nhánh và worktree riêng, nên các agent không bao giờ giẫm chân nhau hay đụng vào bản làm việc của bạn. Theo dõi tối đa sáu tác vụ cùng lúc.
 - **Tác vụ vừa với công việc.** Một tác vụ có thể sửa nhiều kho cùng lúc, tất cả trên cùng một nhánh, và merge hay mở pull request đều áp dụng cho tất cả. Tác vụ nhanh không cần dự án hay git: nó có thư mục trống riêng, và sau này bạn có thể giữ lại thành dự án.
 - **Tiếp tục từ chỗ đã dừng.** Nhập một phiên bạn bắt đầu bên ngoài Duolo, từ bất kỳ agent đã cài và bất kỳ thư mục nào, và nó tiếp tục ngay tại chỗ, với lịch sử của chính nó.
@@ -47,9 +111,29 @@ Duolo là ứng dụng máy tính để chạy song song các agent lập trình
 
 Bạn không cần tự đọc từng diff. Bất kỳ agent nào cũng có thể review công việc của agent khác trong một bản sao dùng một lần có cả các thay đổi chưa commit. Các phát hiện được đánh số, từ P0 (hỏng sau khi merge) đến P2, và được gửi lại cho người viết chỉ bằng một cú nhấp. Người viết trả lời từng mục: đã sửa, hoặc không sửa và lý do. Bạn quyết định những mục bị từ chối. Vòng tiếp theo kiểm tra các bản sửa và những gì đã thay đổi kể từ đó, không mở lại những gì đã chốt. Khi hài lòng, hãy merge hoặc mở pull request ngay trong cùng cửa sổ.
 
+<p align="center"><img src="docs/images/review.webp" width="900" alt="Bản review của Codex bên cạnh phần việc của Claude Code: một điểm cần sửa, gửi trả lại bằng một cú nhấp"></p>
+
 ### Một bot cho mọi tác vụ
 
 Được ghim ở đầu thanh bên, Duolo Bot là nơi bạn bắt đầu. Hãy nói với nó điều bạn muốn, trên tất cả các dự án. Nó chia công việc thành các tác vụ, giữ các bước phụ thuộc nhau trong cùng một tác vụ, chọn agent, khởi động chúng và báo cho bạn trong một dòng ai nhận việc gì. Sau đó nó theo dõi: tự đặt lời nhắc, kiểm tra các tác vụ khi chúng dừng, và chỉ quay lại với bạn khi cần một quyết định. Kế hoạch lớn chờ bạn phê duyệt. Merge, push, pull request và cài plugin luôn chờ, và quy tắc này được thực thi bằng mã, không phó mặc cho bot. Nó chạy trên agent bạn chọn, ghi nhớ cách bạn thích làm việc trong một tệp `memory.md` bạn có thể sửa, và trên điện thoại, đó là màn hình đầu tiên bạn thấy.
+
+<p align="center"><img src="docs/images/bot.webp" width="900" alt="Duolo Bot: một tin nhắn thành ba tác vụ cho ba agent, và nó cho biết từng việc đang đến đâu"></p>
+
+### Điện thoại của bạn, mã hóa đầu cuối
+
+Theo dõi tác vụ, trả lời agent, tạo tác vụ mới, merge hoặc mở pull request, và mở trang của máy chủ phát triển. Xem terminal của bất kỳ agent nào đúng như trên máy tính và gõ trực tiếp vào đó. Máy chủ Duolo chỉ chuyển tiếp những tin nhắn mà nó không đọc được.
+
+<p align="center">
+  <img src="docs/images/phone-bot.webp" width="23%" alt="Duolo Bot trên iPhone: hỏi tiến độ, nó cho bạn biết việc gì đang chờ bạn">
+  &nbsp;
+  <img src="docs/images/phone-ask.webp" width="23%" alt="iPhone: Claude Code xin chạy kiểm thử, bạn cho phép hoặc từ chối">
+  &nbsp;
+  <img src="docs/images/phone-review.webp" width="23%" alt="iPhone: bản review của Codex, có nút gửi vấn đề cho Claude Code">
+  &nbsp;
+  <img src="docs/images/phone-tokens.webp" width="23%" alt="iPhone: số token đã dùng trong 7 ngày qua, theo ngày và theo mô hình">
+</p>
+
+<p align="center"><sub>Hỏi tiến độ · Cho phép một lệnh · Gửi trả bản review · Xem lượng token đã dùng</sub></p>
 
 ### Trên máy chủ của bạn, từ bất kỳ trình duyệt nào
 
@@ -71,7 +155,6 @@ Duolo là lõi Rust trong vỏ Tauri dùng WebView sẵn có của hệ thống,
 - **Không dừng ở giới hạn sử dụng.** Đăng nhập nhiều tài khoản Claude hoặc ChatGPT. Khi một tài khoản hết hạn mức, tác vụ chuyển sang tài khoản tiếp theo và tiếp tục cùng cuộc trò chuyện.
 - **Biết token đi đâu.** Một trang cho thấy số token agent của bạn đã dùng trong một ngày, một tuần hoặc tối đa 90 ngày, theo từng agent và mô hình, tính cả các phiên chạy bên ngoài Duolo.
 - **Không mất gì cả.** Đóng một tác vụ sẽ commit các thay đổi chưa commit vào nhánh của nó trước. Merge không bao giờ đụng vào bản làm việc của bạn nếu việc đó có thể làm mất thứ gì.
-- **Điện thoại của bạn, mã hóa đầu cuối.** Theo dõi tác vụ, trả lời agent, tạo tác vụ mới, merge hoặc mở pull request, và mở trang của máy chủ phát triển. Xem terminal của bất kỳ agent nào đúng như trên máy tính và gõ trực tiếp vào đó. Máy chủ Duolo chỉ chuyển tiếp những tin nhắn mà nó không đọc được.
 - **Tự động hóa.** Chạy việc theo lịch. Bạn cũng có thể chỉ cần nói với agent "mỗi ngày làm việc lúc 9 giờ, …".
 - **14 ngôn ngữ** trong ứng dụng, dòng lệnh, giao diện terminal và ứng dụng điện thoại.
 
@@ -115,64 +198,6 @@ Một ứng dụng Electron mang theo Chromium và Node.js riêng; cửa sổ c�
 
 Đo trên máy Mac Apple silicon bằng [scripts/measure-resources.py](scripts/measure-resources.py): Duolo 0.2.34 so với Orca 1.4.301, mỗi bên mười tác vụ Claude Code, tính các tiến trình riêng của ứng dụng và các lệnh git nó chạy, không tính agent. Kích thước tải về là của Duolo 0.2.30 và Orca 1.4.309; kích thước điện thoại là kích thước trên App Store và APK đa năng. Tính năng của Orca được lấy từ README và trang web của nó vào tháng 12 năm 2026; "–" nghĩa là chúng tôi không tìm thấy ở đó.
 
-## Cài đặt
-
-**macOS và Linux**, trong terminal:
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh
-```
-
-**Homebrew** (macOS):
-
-```sh
-brew install --cask ottermind/duolo/duolo
-```
-
-**Windows**, trong PowerShell:
-
-```powershell
-irm https://duolo.ottermind.cn/install.ps1 | iex
-```
-
-Script chọn bản phù hợp với hệ thống của bạn, kiểm tra nó, cài ứng dụng và đưa lệnh `duolo` vào PATH. Bạn cũng có thể tải một gói (`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) từ [bản phát hành mới nhất](https://github.com/OtterMind/duolo/releases/latest). Duolo tự cập nhật.
-
-**Điện thoại:** quét mã QR tải về trong Cài đặt → Điện thoại trên máy tính, hoặc tải Duolo từ [App Store](https://apps.apple.com/vn/app/duolo/id6839929556) hay [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app) (hoặc tệp `.apk` trong bản phát hành mới nhất). Sau đó ghép đôi bằng mã QR ở cùng chỗ.
-
-**Trên máy chủ Linux, để dùng từ trình duyệt:**
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
-duolo serve --web   # chạy cho đến khi bạn dừng
-duolo web link      # ở một terminal khác: in ra liên kết để đăng nhập trình duyệt
-```
-
-Nó lắng nghe ở `127.0.0.1:7420` của máy chủ. Cách truy cập từ nơi khác, systemd và Docker có trong [Hướng dẫn](docs/guide.md#duolo-in-a-browser) (tiếng Anh).
-
-Bạn cũng cần git và ít nhất một CLI agent. Duolo có thể cài Claude Code và Codex cho bạn và đăng nhập bằng tài khoản Claude hoặc ChatGPT. Các tùy chọn cài đặt, mọi gói, cài chỉ dòng lệnh cho máy chủ và build từ mã nguồn có trong [Hướng dẫn](docs/guide.md#install) (tiếng Anh).
-
-## Bắt đầu nhanh
-
-1. **Thêm dự án** (`⌘O`): mở một thư mục, clone một hoặc nhiều kho từ GitHub hoặc GitLab, hoặc chọn một kho mà Duolo tìm thấy trên máy tính của bạn. Với việc làm một lần không cần dự án, nhấn `⌘⌥N` để tạo tác vụ nhanh.
-2. **Mô tả tác vụ** (`⌘N`): gõ hoặc nói điều bạn muốn rồi nhấn Enter. Duolo tạo nhánh và worktree rồi khởi động agent. Hoặc nói với Duolo Bot, nó sẽ khởi động các tác vụ thay bạn.
-3. **Review** (`⌘⇧R`): một agent thứ hai review thay đổi và bạn gửi lại các phát hiện. Sau đó mở Thay đổi để merge nhánh hoặc tạo pull request.
-
-Từ dòng lệnh:
-
-```sh
-cd ~/code/shop
-duolo                                                  # mở Duolo với kho này
-duolo new "Xuất đơn hàng ra CSV, lọc theo ngày"        # tạo tác vụ mà không mở ứng dụng
-duolo new --issue 123                                  # tạo tác vụ từ issue #123 trên GitHub hoặc GitLab
-duolo new --repo api --repo web "Đổi tên userId"       # một tác vụ trên hai kho
-duolo new --no-project "Chuyển các tệp CSV này sang JSON"   # tác vụ nhanh, không dự án, không git
-duolo review 3 -r codex                                # nhờ Codex review tác vụ 3
-duolo handoff 3 --to gemini --fork                     # Gemini thử trong một tác vụ mới; tác vụ 3 vẫn tiếp tục
-duolo pr 3                                             # push nhánh của tác vụ 3 và mở pull request
-duolo tui                                              # giao diện terminal, tiện khi dùng SSH
-duolo serve --web                                      # dùng Duolo trong trình duyệt, từ máy chủ của bạn
-```
-
 ## Cộng đồng
 
 - **Ngay trong ứng dụng.** Nút hình người ở đầu thanh bên mở cộng đồng Duolo ngay cạnh các tác vụ của bạn. Báo lỗi, đề xuất tính năng và nhận câu trả lời ở đó, không phải rời khỏi công việc.
@@ -180,6 +205,26 @@ duolo serve --web                                      # dùng Duolo trong trìn
 - **GitHub.** Chúng tôi cũng đọc các [issue](https://github.com/OtterMind/duolo/issues).
 
 <p align="center"><img src="docs/images/wechat-group.png" width="280" alt="Mã QR nhóm WeChat của Duolo"></p>
+
+## Người đóng góp
+
+Cảm ơn tất cả những người đã giúp Duolo tốt hơn bằng pull request của mình:
+
+<p>
+  <a href="https://github.com/openai0229"><img src="https://github.com/openai0229.png?size=96" width="48" height="48" alt="openai0229" title="openai0229"></a>
+  <a href="https://github.com/veyliss"><img src="https://github.com/veyliss.png?size=96" width="48" height="48" alt="veyliss" title="veyliss"></a>
+  <a href="https://github.com/HandSonic"><img src="https://github.com/HandSonic.png?size=96" width="48" height="48" alt="HandSonic" title="HandSonic"></a>
+  <a href="https://github.com/InsaneLighter"><img src="https://github.com/InsaneLighter.png?size=96" width="48" height="48" alt="InsaneLighter" title="InsaneLighter"></a>
+  <a href="https://github.com/shanhexi"><img src="https://github.com/shanhexi.png?size=96" width="48" height="48" alt="shanhexi" title="shanhexi"></a>
+  <a href="https://github.com/psxjoy"><img src="https://github.com/psxjoy.png?size=96" width="48" height="48" alt="psxjoy" title="psxjoy"></a>
+  <a href="https://github.com/wolfboys"><img src="https://github.com/wolfboys.png?size=96" width="48" height="48" alt="wolfboys" title="wolfboys"></a>
+  <a href="https://github.com/krasuschen"><img src="https://github.com/krasuschen.png?size=96" width="48" height="48" alt="krasuschen" title="krasuschen"></a>
+  <a href="https://github.com/liuyaanng"><img src="https://github.com/liuyaanng.png?size=96" width="48" height="48" alt="liuyaanng" title="liuyaanng"></a>
+  <a href="https://github.com/Pika-Yalei"><img src="https://github.com/Pika-Yalei.png?size=96" width="48" height="48" alt="Pika-Yalei" title="Pika-Yalei"></a>
+  <a href="https://github.com/wavexzore"><img src="https://github.com/wavexzore.png?size=96" width="48" height="48" alt="wavexzore" title="wavexzore"></a>
+  <a href="https://github.com/xiangmingAI"><img src="https://github.com/xiangmingAI.png?size=96" width="48" height="48" alt="xiangmingAI" title="xiangmingAI"></a>
+  <a href="https://github.com/Yuzuru0822"><img src="https://github.com/Yuzuru0822.png?size=96" width="48" height="48" alt="Yuzuru0822" title="Yuzuru0822"></a>
+</p>
 
 ## Đóng góp
 

@@ -25,3 +25,14 @@ it("tells the lines of a query that changed", () => {
   expect(lines("", "SELECT 1")).toEqual(["+SELECT 1"]);
   expect(lines("a\nb", "a\nb")).toEqual([" a", " b"]);
 });
+
+it("plots the requested column even when another measure differs only in case", () => {
+  const rows = [["a", "1", "10"], ["b", "2", "20"]];
+  const data = result(["name", "sales", "Sales"], rows);
+  expect(shapeOf(data, "Sales")?.values).toEqual([10, 20]);
+  expect(shapeOf(data, "SALES")).toBeNull();
+  expect(shapeOf(data, "missing")).toBeNull();
+  expect(shapeOf(data)?.values).toEqual([1, 2]);
+  expect(shapeOf(result(["name", "sales", "sales"], rows), "sales")).toBeNull();
+  expect(shapeOf(result(["name", "sales", "Sales"], [["a", "1", null], ["b", "2", "20"]]), "Sales")).toBeNull();
+});

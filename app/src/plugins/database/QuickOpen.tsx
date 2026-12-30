@@ -72,7 +72,7 @@ export function QuickOpen({ connections, connection, catalog, saved, onClose, on
         onKeyDown={(e) => {
           if (composing(e.nativeEvent)) return;
           if (e.key === "Escape") onClose();
-          else if (e.key === "ArrowDown") setAt(Math.min(items.length - 1, on + 1));
+          else if (e.key === "ArrowDown") setAt(items.length ? Math.min(items.length - 1, on + 1) : 0);
           else if (e.key === "ArrowUp") setAt(Math.max(0, on - 1));
           else if (e.key === "Enter") pick(items[on]);
           else return;

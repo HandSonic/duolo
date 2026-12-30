@@ -103,6 +103,33 @@ describe("sidePanel state", () => {
     expect(failed.active).toBe("files");
   });
 
+  it("does not assign another new shell to an in-flight terminal request", () => {
+    const pending = openTab(initialSidePanelState(), "terminal");
+    const another = openTab(pending, shellTabId(43));
+    const snapshot = reconcileShellTabs(another, [43], true);
+    expect(resolveTerminalTab(snapshot, 42)).toMatchObject({ tabs: ["shell:42", "shell:43"], active: "shell:43" });
+  });
+
+  it("promotes a pending shell in place without taking focus back from another tab", () => {
+    const pending = openTab(initialSidePanelState(), "terminal");
+    const files = openTab(pending, "files");
+    expect(resolveTerminalTab(files, 42)).toMatchObject({ tabs: ["shell:42", "files"], active: "files" });
+    expect(resolveTerminalTab(togglePanel(pending), 42)).toMatchObject({ open: false, active: "shell:42" });
+  });
+
+  it("respects closing, docking or switching after the shell snapshot arrives first", () => {
+    const pending = openTab(initialSidePanelState(), "terminal");
+    const promoted = reconcileShellTabs(pending, [42]);
+    for (const state of [
+      closeTab(pending, "terminal"),
+      dockTerminalToBottom(pending),
+      openTab(promoted, "files"),
+      closeTab(promoted, "shell:42"),
+    ]) {
+      expect(resolveTerminalTab(state, 42)).toEqual(state);
+    }
+  });
+
   it("toggles width expansion and round-trips plugin tab ids", () => {
     const s = toggleExpand(initialSidePanelState());
     expect(s.expanded).toBe(true);

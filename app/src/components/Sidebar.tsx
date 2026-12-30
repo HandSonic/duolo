@@ -28,6 +28,7 @@ import { api, type AppUpdate, type NativeView, type PluginEntry, type Snapshot, 
 import { allTasks, findTask, isLive, listOf, reviewState, userProjects, writerOf } from "../lib/format";
 import type { AgentUpdate } from "../lib/agentUpdates";
 import { LogsDialog } from "./ErrorReports";
+import { RenameInput } from "./RenameInput";
 import { UpdatesButton } from "./UpdatesButton";
 import type { ConfirmSpec } from "./Confirm";
 import type { View } from "../App";
@@ -836,7 +837,7 @@ function TaskRow({
         if (!renaming && !(e.target as Element).closest("button, input")) beginPaneDrag(e, task.id, title);
       }}
       onDoubleClick={() => setRenaming(true)}
-      onKeyDown={(e) => e.key === "Enter" && !renaming && onOpenTask(task.id)}
+      onKeyDown={(e) => e.currentTarget === e.target && e.key === "Enter" && !renaming && onOpenTask(task.id)}
       onContextMenu={(e) => {
         e.preventDefault();
         setMenu({ x: e.clientX, y: e.clientY });
@@ -923,7 +924,7 @@ function TaskRow({
         tabIndex={0}
         title={shell.setup ? t("shell.setupTab") : t("shell.tab", { n: i + 1 })}
         onClick={() => onOpenShellTab(task.id, shell.id)}
-        onKeyDown={(e) => e.key === "Enter" && onOpenShellTab(task.id, shell.id)}
+        onKeyDown={(e) => e.currentTarget === e.target && e.key === "Enter" && onOpenShellTab(task.id, shell.id)}
       >
         <div className="task-line">
           <SquareTerminal {...ICON} className="dim" />
@@ -1033,33 +1034,6 @@ function ReviewableState({ task, onOpen }: { task: Task; onOpen(): void }) {
     >
       <StateIcon task={task} />
     </button>
-  );
-}
-
-function RenameInput({ initial, onDone }: { initial: string; onDone(next: string | null): void }) {
-  const [value, setValue] = useState(initial);
-  const done = useRef(false);
-  const finish = (next: string | null) => {
-    if (done.current) return;
-    done.current = true;
-    onDone(next?.trim() || null);
-  };
-  return (
-    <input
-      className="rename-input grow"
-      autoFocus
-      value={value}
-      onClick={(e) => e.stopPropagation()}
-      onFocus={(e) => e.currentTarget.select()}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={() => finish(value)}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (composing(e.nativeEvent)) return;
-        if (e.key === "Enter") finish(value);
-        if (e.key === "Escape") finish(null);
-      }}
-    />
   );
 }
 

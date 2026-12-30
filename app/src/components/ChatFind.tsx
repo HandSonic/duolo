@@ -4,19 +4,21 @@ import { ArrowDown, ArrowUp, X } from "lucide-react";
 import { useT } from "../i18n";
 import { composing, isMac, matches } from "../lib/platform";
 
+// U+0130 lowercases to two code points. Leave it intact so offsets still refer to the original text.
+function lower(text: string) {
+  return text.replace(/[^\u0130]+/g, (run) => run.toLowerCase());
+}
+
 /** Every place `word` is in the text under `root`, whatever its case; not across blocks. */
 export function findText(root: Node, word: string): Range[] {
   const found: Range[] = [];
-  const wanted = word.toLowerCase();
+  const wanted = lower(word);
   if (!wanted) return found;
   // Runs of text nodes in one block are read as one: a word may be partly bold.
   let nodes: Text[] = [];
   let block: Element | null = null;
   const look = () => {
-    const text = nodes.map((n) => n.data).join("");
-    const lower = text.toLowerCase();
-    // A few letters change length in lower case: then places in one are not places in the other.
-    const hay = lower.length === text.length ? lower : text;
+    const hay = lower(nodes.map((n) => n.data).join(""));
     const place = (at: number): [Text, number] => {
       let left = at;
       for (const node of nodes) {

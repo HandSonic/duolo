@@ -65,11 +65,14 @@ export function useModels(
       asked.current++;
     };
   }, [agent, account, listed, task]);
+  const recheck = () => {
+    if (!loading) void load("never");
+  };
   // Session-only catalogs may arrive after the footer was mounted. Recheck the cache on demand.
   const onOpen = () => {
-    if (!loading && (!models || !models.canList)) void load("never");
+    if (!models || !models.canList) recheck();
   };
-  return { models, loading, onOpen, refresh: () => void load("now") };
+  return { models, loading, onOpen, recheck, refresh: () => void load("now") };
 }
 
 /**
@@ -105,7 +108,7 @@ export function ModelMenu({
     if (surface === "terminal" && value && !value.typed && (value.chatOnly || models?.terminal === false && models.models.length > 0)) {
       onPick(null);
     }
-  }, [surface, value, models?.terminal]);
+  }, [surface, value, models?.terminal, models?.models.length]);
 
   const chosen = value && list.find((m) => m.id === value.id);
   const label = value ? (chosen ? modelName(chosen) : value.id) : t("model.default");

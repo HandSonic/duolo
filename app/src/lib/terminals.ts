@@ -128,6 +128,10 @@ interface Entry {
   composing: boolean;
   /** Reflow the cursor's line when the terminal gets narrower (see `reflowsCursorLine`); set by `mount`. */
   reflowCursorLine: boolean;
+  /** Since when (`Date.now()`) the attached session has shown nothing at all; null once it did, or before attaching. */
+  emptySince: number | null;
+  /** Told when `emptySince` changes. */
+  emptyListeners: Set<() => void>;
   /** Keep the prompt pinned to the bottom (agent TUIs); disabled for normal interactive shells. */
   bottomAlign: boolean;
 }
@@ -160,16 +164,10 @@ onTerminalFontSizeChange(() => {
   }
 });
 
-// xterm halves the target for dim text. A 4.75:1 target also covers ANSI white on the
-// light background, which would otherwise be painted at half opacity.
-const terminalContrast = () => getComputedStyle(document.documentElement).colorScheme === "light" ? 9.5 : 1;
-
 /** Repaints every terminal in the current theme's colors, including the input block's decorations. */
 export function refreshTerminalColors() {
   const theme = terminalTheme();
-  const contrast = terminalContrast();
   for (const entry of pool.values()) {
-    entry.term.options.minimumContrastRatio = contrast;
     entry.term.options.theme = theme;
     entry.input = { key: "", decorations: entry.input.decorations };
     schedulePaint(entry);
@@ -359,7 +357,6 @@ function create(ref: AgentRef): Entry {
     allowProposedApi: true,
     macOptionClickForcesSelection: true,
     theme: terminalTheme(),
-    minimumContrastRatio: terminalContrast(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -538,7 +535,7 @@ function create(ref: AgentRef): Entry {
     paintFrame: null, deferredPaint: false, attachment: null, wanted: null, webgl: null, follow: true,
     blockListeners: new Set(), shift: 0, lastRows: 0, holdShiftUntil: 0, shiftTimer: null,
     hint: null, sent: [], composing: false, reflowCursorLine: false,
-    bottomAlign: true,
+    bottomAlign: true, emptySince: null, emptyListeners: new Set(),
   };
   term.onData((data) => {
     entry.sent.push({ data, at: performance.now() });
@@ -550,7 +547,10 @@ function create(ref: AgentRef): Entry {
     const fromWheel = wheelScroll && /^(?:\x1b(?:\[|O)[AB])+$/.test(data);
     void (fromWheel ? api.write(ref, data, true) : api.write(ref, data)).catch(() => {});
   });
-  term.onWriteParsed(() => schedulePaint(entry));
+  term.onWriteParsed(() => {
+    if (entry.emptySince !== null && hasText(term)) setEmptySince(entry, null);
+    schedulePaint(entry);
+  });
   term.onRender(() => {
     if (!entry.deferredPaint || entry.term.modes.synchronizedOutputMode) return;
     entry.deferredPaint = false;
@@ -655,10 +655,27 @@ function drawWithWebgl(entry: Entry) {
     });
     entry.term.loadAddon(addon);
     webgl.canvases = [...entry.el.querySelectorAll("canvas")].filter((canvas) => !before.has(canvas));
+    webgl.canvases.forEach(keepTextOpaque);
     entry.webgl = webgl;
   } catch {
     // Without WebGL the default renderer draws.
   }
+}
+
+/**
+ * Makes the WebGL renderer draw translucent text (dim words, the soft edges of every letter) as dark as it should be.
+ *
+ * It blends the canvas's opacity the way it blends colors, so half-transparent text leaves the canvas more transparent
+ * than it was, even over a cell with a background of its own, and the page behind shines through. Behind a dark theme
+ * that adds next to nothing; behind a light one it bleached dim text to about a quarter of its strength.
+ */
+function keepTextOpaque(canvas: HTMLCanvasElement) {
+  // The link layer is a 2D canvas, for which this returns null.
+  const gl = canvas.getContext("webgl2") as WebGL2RenderingContext | null;
+  if (!gl) return;
+  // Replaced on the context, not only set once: the renderer sets it again after the system restores a lost context.
+  gl.blendFunc = (source, destination) => gl.blendFuncSeparate(source, destination, gl.ONE, destination);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 }
 
 /**
@@ -694,6 +711,27 @@ export function terminalFor(ref: AgentRef): Entry | null {
   return entry;
 }
 
+function hasText(term: Terminal) {
+  const buffer = term.buffer.active;
+  for (let y = 0; y < buffer.length; y++) if (buffer.getLine(y)?.translateToString(true).trim()) return true;
+  return false;
+}
+
+function setEmptySince(entry: Entry, since: number | null) {
+  entry.emptySince = since;
+  entry.emptyListeners.forEach((listener) => listener());
+}
+
+/** Since when the agent's current session has shown nothing (see `Entry.emptySince`). */
+export const emptySince = (ref: AgentRef) => pool.get(agentKey(ref))?.emptySince ?? null;
+
+/** Calls back when `emptySince` changes; returns how to stop. */
+export function onEmptyChange(ref: AgentRef, callback: () => void): () => void {
+  const listeners = terminalFor(ref)?.emptyListeners;
+  listeners?.add(callback);
+  return () => listeners?.delete(callback);
+}
+
 /** Subscribe once per session and discard late messages from an earlier channel. */
 export async function attach(ref: AgentRef, session: number) {
   const entry = terminalFor(ref);
@@ -703,6 +741,7 @@ export async function attach(ref: AgentRef, session: number) {
   entry.wanted = session;
   entry.directories.reset();
   entry.term.reset();
+  setEmptySince(entry, Date.now());
   try {
     await api.attach(ref, session, (bytes) => {
       if (entry.attachment === attachment) entry.term.write(bytes);
@@ -710,6 +749,7 @@ export async function attach(ref: AgentRef, session: number) {
   } catch (err) {
     if (entry.attachment !== attachment) return;
     entry.attachment = null;
+    setEmptySince(entry, null);
     // The page says so itself, and asks for its terminals again (below).
     if (__WEB__ && (err as { code?: string } | null)?.code === "webOffline") return;
     throw err;
@@ -857,7 +897,6 @@ function paintInputBlock(entry: Entry, forceAlign = false) {
   const runs = found ? Array.from({ length: bottom - top - 1 }, (_, i) => plainRuns(term, top + 1 + i)) : [];
   const key = found ? `${top}:${bottom}:${term.cols}:${JSON.stringify(runs)}` : "";
   if (key === entry.input.key) return;
-  const webgl = entry.input.key ? null : entry.webgl;
   entry.input.decorations.forEach((d) => d.dispose());
   entry.input = { key, decorations: [] };
   if (!found) return;
@@ -874,13 +913,6 @@ function paintInputBlock(entry: Entry, forceAlign = false) {
   // 中间的行铺上同样的底色，透明背景上的字形渲染才不会带出黑底。只铺默认背景的格子：装饰的底色会盖掉格子
   // 自己的背景色，Claude Code 选择题上的标签（蓝底黑字）就只剩黑字了。
   runs.forEach((row, i) => row.forEach(([x, width]) => add(top + 1 + i, { x, width, backgroundColor: inputBg })));
-  // WebGL can finish drawing before the first decorations (or their new theme colors) are ready.
-  // An idle prompt may receive no further output to repaint it.
-  if (webgl) requestAnimationFrame(() => {
-    if (entry.webgl === webgl && term.element?.isConnected && !document.hidden && !term.modes.synchronizedOutputMode) {
-      term.refresh(0, term.rows - 1);
-    }
-  });
 }
 
 /** 一行里用默认背景的几段（开始的列、列数）。有自己背景色的格子、反色显示的格子不算。 */

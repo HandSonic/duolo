@@ -152,6 +152,7 @@ export function useDocument(options: DocumentOptions) {
 
   const reload = useCallback(() => setReloads((n) => n + 1), []);
   const changedOutside = useCallback(() => {
+    window.clearTimeout(timers.current.live);
     setOutside((n) => n + 1);
     setLive(null);
   }, []);
@@ -224,6 +225,8 @@ export function useDocument(options: DocumentOptions) {
       .finally(() => {
         if (call === latest.current) setReading(false);
       });
+    // Closing the document or its panel need not start another read.
+    return () => { latest.current++; };
   }, [shown, line, stamp, reloads]);
 
   // Another app may have changed it while Duolo was in the background.
@@ -238,6 +241,7 @@ export function useDocument(options: DocumentOptions) {
   fileVersion.current = loaded === shown ? file?.version || null : null;
   useEffect(() => {
     if (!path || loaded !== shown) return;
+    // A refresh between polls can restore a removed file. Forget the previous result, including null, on a new version.
     let asked: string | null | undefined;
     let asking = false;
     const timer = window.setInterval(() => {
@@ -255,7 +259,7 @@ export function useDocument(options: DocumentOptions) {
         .finally(() => (asking = false));
     }, WATCH_EVERY);
     return () => window.clearInterval(timer);
-  }, [shown, loaded, reload]);
+  }, [shown, loaded, file?.version, reload]);
 
   const current = path && loaded === shown ? file : null;
   const unsaved = path ? unsavedOf(place, path) : undefined;

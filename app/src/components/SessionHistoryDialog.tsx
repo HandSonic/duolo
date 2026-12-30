@@ -116,6 +116,8 @@ export function SessionHistoryDialog(props: Props) {
     let active = true;
     setAgents(null);
     setListings({});
+    setCommands({});
+    setCopied("");
     setError(null);
     setSelected("");
     setLimit(PAGE);
@@ -133,7 +135,11 @@ export function SessionHistoryDialog(props: Props) {
           },
         );
       }
-    }, (err) => { if (active) setError(err); });
+    }, (err) => {
+      if (!active) return;
+      setAgents([]);
+      setError(err);
+    });
     return () => { active = false; };
   }, [scopeProject, scopeHost, all, revision]);
 
@@ -148,12 +154,13 @@ export function SessionHistoryDialog(props: Props) {
   const more = Object.values(listings).some((listing) => listing.state === "done" && listing.more);
 
   const projectName = (row: HistoricalSession) => (row.project ? byId.get(row.project)?.name ?? "" : "");
-  /** The project and the folder inside it; the full folder when it is in none. */
+  /** The project and the folder inside it; the full folder when it is in none, or in a worktree elsewhere. */
   const where = (row: HistoricalSession) => {
     const name = projectName(row);
     if (!name || row.inside == null) return row.folder;
     const inside = row.inside;
     if (scope === "project") return inside;
+    if (inside === row.folder) return `${name} · ${row.folder}`;
     return inside ? `${name} / ${inside}` : name;
   };
 
@@ -179,7 +186,11 @@ export function SessionHistoryDialog(props: Props) {
     return rows.sort((a, b) => order.get(groupOf(a))! - order.get(groupOf(b))!);
   }, [sessions, view, query, names, byId]);
   const shown = matches.slice(0, limit);
-  const current = matches.find((row) => keyOf(row) === selected) ?? null;
+  // A slower agent's results can push the selection off the page. Enter must only resume a visible row.
+  const current = shown.find((row) => keyOf(row) === selected) ?? null;
+  useEffect(() => {
+    if (selected && !current) setSelected("");
+  }, [selected, current]);
   const groupTitle = (row: HistoricalSession) =>
     view.group === "agent" ? names.get(row.kind) ?? row.kind : view.group === "folder" ? where(row) || row.folder : "";
 
@@ -388,8 +399,8 @@ export function SessionHistoryDialog(props: Props) {
           </span>
         </div>
         <div className="history-list" ref={list}>
-          {error != null && !agents ? <p role="alert">{errorMessage(t, error)}</p>
-            : !agents ? <p role="status">{t("changes.loading")}</p>
+          {!agents ? <p role="status">{t("changes.loading")}</p>
+            : !agents.length && error != null ? <p role="alert">{errorMessage(t, error)}</p>
             : !agents.length ? <p>{t("history.noAgents")}</p>
             : !matches.length ? (loading ? null : <p>{t(sessions.length ? "settings.noMatch" : scope === "project" ? "history.empty" : "history.emptyAll")}</p>)
             : shown.map((row, index) => {
@@ -443,7 +454,7 @@ export function SessionHistoryDialog(props: Props) {
             <AlertCircle size={13} /> {t("history.failed", { names: failed.join(", ") })}
           </p>
         )}
-        {error != null && agents && (
+        {error != null && !!agents?.length && (
           <p className="history-warn" role="alert"><AlertCircle size={13} /> {errorMessage(t, error)}</p>
         )}
         {current && details && (

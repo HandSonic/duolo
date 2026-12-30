@@ -313,6 +313,48 @@ it("does not recreate or reconnect a closed shell when a stale snapshot remounts
   }
 });
 
+it("draws dim text at half strength on a light page, on the terminal's background and on a cell's own", async () => {
+  const ref = { task: 16, agent: 0 };
+  const root = document.documentElement;
+  root.style.setProperty("--bg", "#ffffff"); // fixed: a light theme
+  root.style.setProperty("--term-foreground", "#202020"); // fixed: the same
+  const host = document.body.appendChild(document.createElement("div"));
+  host.style.cssText = "width: 600px; height: 300px";
+  const unmount = mount(ref, host);
+  const { term, webgl } = terminalFor(ref)!;
+  try {
+    term.resize(20, 5);
+    // Solid blocks, so the middle of a cell is the text's color whatever the font.
+    await new Promise<void>((resolve) => term.write("\x1b[2m██\x1b[48;2;240;240;240m██\x1b[0m██\r\n", resolve));
+    const canvas = webgl!.canvases.find((c) => c.getContext("webgl2"))!;
+    // The canvas over a white page. It can only be read right after it is drawn.
+    const shown = () => new Promise<number[]>((resolve) => {
+      const drawn = term.onRender(() => {
+        drawn.dispose();
+        const page = document.createElement("canvas");
+        page.width = canvas.width;
+        page.height = canvas.height;
+        const context = page.getContext("2d")!;
+        context.fillStyle = "white";
+        context.fillRect(0, 0, page.width, page.height);
+        context.drawImage(canvas, 0, 0);
+        const cell = { width: canvas.width / term.cols, height: canvas.height / term.rows };
+        resolve([0, 2, 4].map((x) => context.getImageData(Math.floor((x + 0.5) * cell.width), Math.floor(cell.height / 2), 1, 1).data[0]));
+      });
+      term.refresh(0, term.rows - 1);
+    });
+    const near = (value: number) => expect.closeTo(value, -1); // within 5 of 255
+    // Halfway from #202020 to white, halfway from #202020 to #f0f0f0, and #202020 itself.
+    await expect.poll(shown).toEqual([near(0x90), near(0x88), near(0x20)]);
+  } finally {
+    unmount();
+    disposeTask(ref.task);
+    host.remove();
+    root.style.removeProperty("--bg");
+    root.style.removeProperty("--term-foreground");
+  }
+});
+
 it("gives the WebGL context back when taken out or while the window is hidden", async () => {
   const ref = { task: 15, agent: 0 };
   const host = document.body.appendChild(document.createElement("div"));
@@ -742,64 +784,33 @@ it("gives a server its terminals' sizes again once it is back, but only those on
   }
 });
 
-it("repaints an idle WebGL prompt after its input decorations change theme", async () => {
-  const ref = { task: 92, agent: 0 };
-  const host = document.body.appendChild(document.createElement("div"));
-  host.style.cssText = "width: 600px; height: 300px";
-  const unmount = mount(ref, host);
-  const { term } = terminalFor(ref)!;
-  const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
-  const rule = "─".repeat(30);
-  try {
-    await new Promise<void>((done) => term.write(`${rule}\r\ninput\r\n${rule}\x1b[A`, done));
-    await frame();
-    await frame();
-    expect(inputBlock(ref)).not.toBeNull();
-    const refresh = vi.spyOn(term, "refresh");
-    refreshTerminalColors();
-    await frame();
-    await frame();
-    expect(refresh).toHaveBeenCalledWith(0, term.rows - 1);
-    refresh.mockClear();
-    refreshTerminalColors();
-    await frame();
-    unmount();
-    await frame();
-    expect(refresh).not.toHaveBeenCalled();
-  } finally {
-    if (host.firstChild) unmount();
-    disposeTask(ref.task);
-    host.remove();
-    vi.restoreAllMocks();
-  }
-});
-
-it("keeps dim hints readable on a light terminal and resets contrast when the theme changes", async () => {
+it("outlines the light input block without recoloring the terminal's ANSI palette", async () => {
   const ref = { task: 91, agent: 0 };
   const host = document.body.appendChild(document.createElement("div"));
   const style = document.documentElement.style;
   const original = style.cssText;
   try {
     style.colorScheme = "light";
-    style.setProperty("--bg", "#ffffff"); // fixed: light theme fixture
-    style.setProperty("--term-white", "#6e7781"); // fixed: dim ANSI text in the light theme
-    style.setProperty("--term-bright-white", "#8c959f"); // fixed: dim ANSI text in the light theme
-    const { term } = terminalFor(ref)!;
-    // Use xterm's DOM renderer to check the colors painted over an explicit input background.
-    term.open(host);
-    await new Promise<void>((done) => term.write("\x1b[48;2;242;242;242;2;97mHint\x1b[0;2;37mMuted\x1b[0m", done));
-    const hint = () => host.querySelector(".xterm-rows span")!;
-    await expect.poll(() => hint()?.textContent).toBe("Hint");
-    expect(getComputedStyle(hint()).backgroundColor).toBe("rgb(242, 242, 242)"); // fixed: the application's background
-    // Neither hint should retain the faint half-opacity color, with or without the explicit background.
-    for (const span of [hint(), hint().nextElementSibling!]) expect(getComputedStyle(span).color).toMatch(/^rgb\(/);
-    expect(term.options.minimumContrastRatio).toBe(9.5);
+    style.setProperty("--bg", "#ffffff"); // fixed: the light theme
+    style.setProperty("--line-strong", "#d0d7de"); // fixed: the light theme
+    style.setProperty("--term-blue", "#0969da"); // fixed: ANSI blue
+    style.setProperty("--term-bright-blue", "#218bff"); // fixed: bright ANSI blue
+    const { term, block, el } = terminalFor(ref)!;
+    // Open the DOM renderer to inspect the colors of the text and the prompt independently.
+    host.appendChild(el);
+    term.open(el);
+    const rule = "─".repeat(30);
+    await new Promise<void>((done) => term.write(`\x1b[34mBlue\x1b[94mBright\x1b[0m\r\n${rule}\r\ninput\r\n${rule}\x1b[A`, done));
+    await expect.poll(() => inputBlock(ref)).not.toBeNull();
+    const shadow = () => getComputedStyle(block).boxShadow;
+    expect(shadow()).toContain("rgb(208, 215, 222)"); // fixed: outline in the light theme
+    const blue = () => host.querySelector(".xterm-rows span")!;
+    await expect.poll(() => blue()?.textContent).toBe("Blue");
+    expect(getComputedStyle(blue()).color).toBe("rgb(9, 105, 218)"); // fixed: ANSI blue
+    expect(getComputedStyle(blue().nextElementSibling!).color).toBe("rgb(33, 139, 255)"); // fixed: bright ANSI blue
     style.colorScheme = "dark";
     refreshTerminalColors();
-    expect(term.options.minimumContrastRatio).toBe(1);
-    style.colorScheme = "light";
-    refreshTerminalColors();
-    expect(term.options.minimumContrastRatio).toBe(9.5);
+    expect(shadow()).not.toContain("rgb(208, 215, 222)"); // fixed: no light outline
   } finally {
     disposeTask(ref.task);
     host.remove();

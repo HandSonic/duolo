@@ -10,19 +10,83 @@
   <a href="LICENSE"><img alt="라이선스: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
-<p align="center"><a href="https://duolo.ottermind.cn/?lang=ko">웹사이트</a> · <a href="#설치">설치</a> · <a href="#왜-duolo인가">왜 Duolo인가</a> · <a href="#orca와-비교">Orca와 비교</a> · <a href="docs/guide.md">가이드(영어)</a> · <a href="#커뮤니티">커뮤니티</a></p>
+<p align="center"><a href="https://duolo.ottermind.cn/?lang=ko">웹사이트</a> · <a href="#설치">설치</a> · <a href="#빠른-시작">빠른 시작</a> · <a href="#왜-duolo인가">왜 Duolo인가</a> · <a href="#orca와-비교">Orca와 비교</a> · <a href="docs/guide.md">가이드(영어)</a> · <a href="#커뮤니티">커뮤니티</a></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <b>한국어</b> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a> · <a href="README.pt-BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> · <a href="README.it.md">Italiano</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.vi.md">Tiếng Việt</a> · <a href="README.id.md">Bahasa Indonesia</a></p>
 
-<p align="center"><img src="server/site/shots/desktop.webp" width="900" alt="Duolo 전체 창: 작업 네 개가 나란히, Claude Code는 코드를 쓰고, Codex는 승인을 기다리고, Gemini CLI의 변경은 리뷰 중이며, Claude Code의 리뷰가 문제 두 개를 찾아냄"></p>
-
-<p align="center">
-  <img src="server/site/shots/phone-bot.webp" height="420" alt="iPhone의 Duolo Bot: 할 일을 말하면 나를 기다리는 것을 알려 줌">
-  &nbsp;&nbsp;
-  <img src="server/site/shots/phone-tasks.webp" height="420" alt="iPhone의 Duolo: 모든 프로젝트의 작업, 그중 두 개가 나를 기다리는 중">
-</p>
+<p align="center"><img src="docs/images/tasks.webp" width="900" alt="Duolo: 왼쪽에는 두 프로젝트의 작업 여덟 개, 오른쪽에는 나란히 실행 중인 작업 두 개. Claude Code는 채팅, Codex는 터미널"></p>
 
 Duolo는 코딩 에이전트를 병렬로 실행하는 데스크톱 앱입니다. 작업마다 자체 git 브랜치와 worktree가 있고, 그 안에서 에이전트의 실제 CLI가 실행됩니다. 완성된 작업은 다른 모델이 리뷰하며, 이 모든 일을 하나의 봇에 맡길 수도 있습니다. 모든 것이 여러분의 컴퓨터나 서버에서, 여러분의 계정으로 실행됩니다. macOS, Windows, Linux를 지원하며 [iPhone](https://apps.apple.com/kr/app/duolo/id6839929556)과 [Android](https://play.google.com/store/apps/details?id=io.duolo.app) 앱도 있습니다.
+
+<p align="center">
+  <a href="https://github.com/OtterMind/duolo"><img src="docs/images/star.svg" width="220" height="72" alt="Star"></a><br>
+  Duolo가 시간을 아껴 주었다면 스타를 눌러 주세요. 다른 사람들이 Duolo를 찾는 데 도움이 됩니다.
+</p>
+
+## 설치
+
+| macOS 12+ | Windows 10 / 11 | Linux |
+|---|---|---|
+| **[다운로드 .dmg](https://duolo.ottermind.cn/download/mac)** | **[다운로드 .exe](https://duolo.ottermind.cn/download/windows)** | **[다운로드 .AppImage](https://duolo.ottermind.cn/download/appimage)** |
+| Apple 실리콘 및 Intel | x64 · [.msi](https://duolo.ottermind.cn/download/windows-msi) | x86_64 · [.deb](https://duolo.ottermind.cn/download/deb) · [.rpm](https://duolo.ottermind.cn/download/rpm) · [ARM 및 모든 패키지](https://github.com/OtterMind/duolo/releases/latest) |
+
+명령줄이 편하다면 명령 하나로도 설치할 수 있습니다.
+
+**macOS와 Linux**, 터미널에서:
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh
+```
+
+**Homebrew**(macOS):
+
+```sh
+brew install --cask ottermind/duolo/duolo
+```
+
+**Windows**, PowerShell에서:
+
+```powershell
+irm https://duolo.ottermind.cn/install.ps1 | iex
+```
+
+스크립트가 시스템에 맞는 빌드를 골라 검증하고, 앱을 설치하고, `duolo` 명령을 PATH에 넣습니다. Duolo는 스스로 업데이트합니다.
+
+**휴대폰:** 컴퓨터의 설정 → 휴대폰에 있는 다운로드 QR 코드를 스캔하거나, [App Store](https://apps.apple.com/kr/app/duolo/id6839929556)나 [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)(또는 최신 릴리스의 `.apk`)에서 Duolo를 받으세요. 그런 다음 같은 곳의 QR 코드로 페어링하세요.
+
+**Linux 서버에 설치해 브라우저로 사용하기:**
+
+```sh
+curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
+duolo serve --web   # 멈출 때까지 계속 실행됩니다
+duolo web link      # 다른 터미널에서: 브라우저를 로그인시키는 링크 출력
+```
+
+서버의 `127.0.0.1:7420`에서 대기합니다. 다른 곳에서 접속하는 방법, systemd, Docker는 [가이드](docs/guide.md#duolo-in-a-browser)(영어)에 있습니다.
+
+git과 에이전트 CLI가 하나 이상 필요합니다. Duolo가 Claude Code와 Codex를 대신 설치하고 Claude나 ChatGPT 계정으로 로그인시켜 줄 수 있습니다. 설치 옵션, 모든 패키지, 서버용 명령줄 전용 설치, 소스에서 빌드하기는 [가이드](docs/guide.md#install)(영어)에 있습니다.
+
+## 빠른 시작
+
+1. **프로젝트 추가**(`⌘O`): 폴더를 열거나, GitHub나 GitLab에서 저장소를 하나 이상 클론하거나, Duolo가 컴퓨터에서 찾은 저장소를 고릅니다. 프로젝트 없이 한 번만 할 일이라면 `⌘⌥N`으로 빠른 작업을 만드세요.
+2. **작업 설명**(`⌘N`): 원하는 것을 입력하거나 말하고 Enter를 누릅니다. Duolo가 브랜치와 worktree를 만들고 에이전트를 시작합니다. Duolo Bot에게 말하면 작업 시작까지 맡아 줍니다.
+3. **리뷰**(`⌘⇧R`): 다른 에이전트가 변경을 리뷰하고, 여러분이 지적 사항을 돌려보냅니다. 그다음 변경 사항을 열어 브랜치를 병합하거나 풀 리퀘스트를 만듭니다.
+
+명령줄에서:
+
+```sh
+cd ~/code/shop
+duolo                                                 # 이 저장소로 Duolo 열기
+duolo new "주문을 CSV로 내보내기, 날짜로 필터"        # 앱을 열지 않고 작업 만들기
+duolo new --issue 123                                 # GitHub 또는 GitLab 이슈 #123으로 작업 만들기
+duolo new --repo api --repo web "userId 이름 바꾸기"  # 저장소 두 개에 걸친 작업 하나
+duolo new --no-project "이 CSV들을 JSON으로 변환"     # 빠른 작업, 프로젝트도 git도 없이
+duolo review 3 -r codex                               # Codex에게 작업 3 리뷰 맡기기
+duolo handoff 3 --to gemini --fork                    # Gemini가 새 작업에서 시도, 작업 3은 계속 진행
+duolo pr 3                                            # 작업 3의 브랜치를 푸시하고 풀 리퀘스트 열기
+duolo tui                                             # 터미널 UI, SSH에서 편리
+duolo serve --web                                     # 내 서버의 Duolo를 브라우저에서 사용
+```
 
 ## 설계 원칙
 
@@ -35,7 +99,7 @@ Duolo는 코딩 에이전트를 병렬로 실행하는 데스크톱 앱입니다
 
 ### 모든 에이전트를 한곳에
 
-- **모든 CLI 에이전트와 ACP 에이전트를, 진짜 그대로.** 44종 내장: Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot, OpenCode, Grok, Qwen Code, Kimi Code, Droid, Kiro, Aider, Amp 등. 그 밖의 명령줄 에이전트는 설정 → Agent에서 명령을 입력하거나 [파일 하나](docs/agents.md)로 추가합니다. [Agent Client Protocol](https://agentclientprotocol.com)을 지원하는 에이전트도 같은 곳에서 명령을 입력하거나 ACP Registry에서 클릭 한 번으로 추가합니다. 각 에이전트는 자기 자신 그대로, 자체 터미널이나 같은 세션의 채팅 보기에서, 작업마다 고른 모델로 실행됩니다.
+- **모든 CLI 에이전트와 ACP 에이전트를, 진짜 그대로.** 45종 내장: Claude Code, Codex, Gemini CLI, Cursor, GitHub Copilot, OpenCode, Grok, Qwen Code, Kimi Code, Droid, Kiro, Aider, Amp 등. 그 밖의 명령줄 에이전트는 설정 → Agent에서 명령을 입력하거나 [파일 하나](docs/agents.md)로 추가합니다. [Agent Client Protocol](https://agentclientprotocol.com)을 지원하는 에이전트도 같은 곳에서 명령을 입력하거나 ACP Registry에서 클릭 한 번으로 추가합니다. 각 에이전트는 자기 자신 그대로, 자체 터미널이나 같은 세션의 채팅 보기에서, 작업마다 고른 모델로 실행됩니다.
 - **모든 작업을 나란히.** 작업마다 브랜치와 worktree가 따로 있어서, 에이전트끼리 부딪히거나 여러분의 체크아웃을 건드리지 않습니다. 최대 6개를 동시에 볼 수 있습니다.
 - **일에 맞는 크기의 작업.** 작업 하나로 여러 저장소를 같은 브랜치에서 한꺼번에 바꿀 수 있고, 병합이나 풀 리퀘스트도 모두에 한 번에 적용됩니다. 간단한 일은 프로젝트도 git도 필요 없습니다: 전용 빈 폴더가 생기고, 나중에 프로젝트로 남길 수도 있습니다.
 - **하던 곳에서 이어서.** Duolo 밖에서 시작한 세션을, 설치된 어떤 에이전트든 어떤 폴더든 가져오면 자체 기록과 함께 그 자리에서 이어집니다.
@@ -47,9 +111,29 @@ Duolo는 코딩 에이전트를 병렬로 실행하는 데스크톱 앱입니다
 
 모든 diff를 직접 읽을 필요가 없습니다. 어떤 에이전트든 커밋하지 않은 변경까지 포함한 임시 복사본에서 다른 에이전트의 작업을 리뷰할 수 있습니다. 지적 사항은 P0(병합하면 깨짐)부터 P2까지 번호가 붙고, 클릭 한 번으로 작성자에게 돌아갑니다. 작성자는 하나씩 답합니다: 고쳤음, 또는 바꾸지 않음과 그 이유. 거절한 항목은 여러분이 결정합니다. 다음 라운드에서는 수정 사항과 그 이후의 변경을 확인하고, 이미 정리된 것은 다시 꺼내지 않습니다. 만족하면 같은 창에서 병합하거나 풀 리퀘스트를 엽니다.
 
+<p align="center"><img src="docs/images/review.webp" width="900" alt="Claude Code의 작업 옆에 있는 Codex의 리뷰: 고칠 것 하나, 클릭 한 번으로 돌려보냄"></p>
+
 ### 모든 작업을 하나의 봇으로
 
 사이드바 맨 위에 고정된 Duolo Bot이 출발점입니다. 원하는 일을 모든 프로젝트에 걸쳐 말해 주세요. 봇은 일을 작업으로 나누고(서로 의존하는 단계는 한 작업에 묶고), 에이전트를 골라 시작한 뒤, 누가 무엇을 맡았는지 한 줄로 알려 줍니다. 그다음에도 계속 챙깁니다. 스스로 알림을 설정하고, 작업이 멈추면 확인하러 가고, 결정이 필요할 때만 여러분에게 돌아옵니다. 큰 계획은 여러분의 승인을 기다립니다. 병합, 푸시, 풀 리퀘스트, 플러그인 설치는 항상 승인을 기다리며, 이 규칙은 봇에게 맡기지 않고 코드로 강제됩니다. 봇은 여러분이 고른 에이전트 위에서 돌아가고, 여러분의 작업 방식은 직접 편집할 수 있는 `memory.md`에 기억하며, 휴대폰에서는 첫 화면이 바로 이 봇입니다.
+
+<p align="center"><img src="docs/images/bot.webp" width="900" alt="Duolo Bot: 메시지 하나를 작업 세 개로 나눠 에이전트 셋에 맡기고, 각각의 진행 상황을 알려 줌"></p>
+
+### 휴대폰은 종단 간 암호화
+
+작업 확인, 에이전트에 답하기, 새 작업 시작, 병합이나 풀 리퀘스트, 개발 서버 페이지 열기까지 됩니다. 어떤 에이전트의 터미널이든 컴퓨터에서와 똑같이 보고 바로 입력할 수 있습니다. Duolo 서버는 읽을 수 없는 메시지를 중계할 뿐입니다.
+
+<p align="center">
+  <img src="docs/images/phone-bot.webp" width="23%" alt="iPhone의 Duolo Bot: 진행 상황을 물으면 나를 기다리는 것을 알려 줌">
+  &nbsp;
+  <img src="docs/images/phone-ask.webp" width="23%" alt="iPhone: Claude Code가 테스트 실행을 요청하고, 내가 허용하거나 거부함">
+  &nbsp;
+  <img src="docs/images/phone-review.webp" width="23%" alt="iPhone: Codex의 리뷰. 버튼 하나로 지적 사항을 Claude Code에 보냄">
+  &nbsp;
+  <img src="docs/images/phone-tokens.webp" width="23%" alt="iPhone: 최근 7일 동안 쓴 토큰을 날짜별, 모델별로 표시">
+</p>
+
+<p align="center"><sub>진행 상황 묻기 · 명령 허용하기 · 리뷰 돌려보내기 · 토큰 사용량 보기</sub></p>
 
 ### 내 서버에 두고, 어떤 브라우저에서나
 
@@ -71,7 +155,6 @@ Duolo는 Rust 코어를 Tauri 셸에 담아 시스템 자체의 WebView를 사�
 - **사용 한도에서 멈추지 않습니다.** Claude나 ChatGPT 계정을 여러 개 로그인해 두세요. 하나가 소진되면 작업이 다음 계정으로 옮겨 같은 대화를 이어 갑니다.
 - **토큰이 어디에 쓰이는지.** 하루, 일주일, 최대 90일 동안 에이전트가 쓴 토큰을 에이전트별, 모델별로 한 페이지에 보여 줍니다. Duolo 밖에서 실행한 세션도 포함됩니다.
 - **아무것도 잃지 않습니다.** 작업을 닫기 전에 커밋하지 않은 변경을 해당 브랜치에 먼저 커밋합니다. 무언가를 잃을 수 있다면 병합은 여러분의 체크아웃을 건드리지 않습니다.
-- **휴대폰은 종단 간 암호화.** 작업 확인, 에이전트에 답하기, 새 작업 시작, 병합이나 풀 리퀘스트, 개발 서버 페이지 열기까지 됩니다. 어떤 에이전트의 터미널이든 컴퓨터에서와 똑같이 보고 바로 입력할 수 있습니다. Duolo 서버는 읽을 수 없는 메시지를 중계할 뿐입니다.
 - **자동화.** 일정에 따라 실행합니다. 에이전트에게 "평일 매일 9시에…"라고 말하기만 해도 됩니다.
 - 앱, 명령줄, 터미널 UI, 휴대폰 앱 모두 **14개 언어**를 지원합니다.
 
@@ -115,64 +198,6 @@ Electron 앱은 자체 Chromium과 Node.js를 싣고 다니지만, Duolo의 창�
 
 Apple 실리콘 Mac에서 [scripts/measure-resources.py](scripts/measure-resources.py)로 측정: Duolo 0.2.34와 Orca 1.4.301에서 각각 Claude Code 작업 10개를 실행하고, 에이전트를 제외한 앱 자체 프로세스와 앱이 실행하는 git 명령을 셌습니다. 다운로드 크기는 Duolo 0.2.30과 Orca 1.4.309, 휴대폰 크기는 App Store 표시 크기와 유니버설 APK입니다. Orca의 기능은 2026년 12월 기준 README와 웹사이트를 참고했으며, "–"는 그곳에서 찾지 못했다는 뜻입니다.
 
-## 설치
-
-**macOS와 Linux**, 터미널에서:
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh
-```
-
-**Homebrew**(macOS):
-
-```sh
-brew install --cask ottermind/duolo/duolo
-```
-
-**Windows**, PowerShell에서:
-
-```powershell
-irm https://duolo.ottermind.cn/install.ps1 | iex
-```
-
-스크립트가 시스템에 맞는 빌드를 골라 검증하고, 앱을 설치하고, `duolo` 명령을 PATH에 넣습니다. [최신 릴리스](https://github.com/OtterMind/duolo/releases/latest)에서 패키지(`.dmg`, `.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`)를 내려받을 수도 있습니다. Duolo는 스스로 업데이트합니다.
-
-**휴대폰:** 컴퓨터의 설정 → 휴대폰에 있는 다운로드 QR 코드를 스캔하거나, [App Store](https://apps.apple.com/kr/app/duolo/id6839929556)나 [Google Play](https://play.google.com/store/apps/details?id=io.duolo.app)(또는 최신 릴리스의 `.apk`)에서 Duolo를 받으세요. 그런 다음 같은 곳의 QR 코드로 페어링하세요.
-
-**Linux 서버에 설치해 브라우저로 사용하기:**
-
-```sh
-curl -fsSL https://duolo.ottermind.cn/install.sh | sh -s -- --cli-only
-duolo serve --web   # 멈출 때까지 계속 실행됩니다
-duolo web link      # 다른 터미널에서: 브라우저를 로그인시키는 링크 출력
-```
-
-서버의 `127.0.0.1:7420`에서 대기합니다. 다른 곳에서 접속하는 방법, systemd, Docker는 [가이드](docs/guide.md#duolo-in-a-browser)(영어)에 있습니다.
-
-git과 에이전트 CLI가 하나 이상 필요합니다. Duolo가 Claude Code와 Codex를 대신 설치하고 Claude나 ChatGPT 계정으로 로그인시켜 줄 수 있습니다. 설치 옵션, 모든 패키지, 서버용 명령줄 전용 설치, 소스에서 빌드하기는 [가이드](docs/guide.md#install)(영어)에 있습니다.
-
-## 빠른 시작
-
-1. **프로젝트 추가**(`⌘O`): 폴더를 열거나, GitHub나 GitLab에서 저장소를 하나 이상 클론하거나, Duolo가 컴퓨터에서 찾은 저장소를 고릅니다. 프로젝트 없이 한 번만 할 일이라면 `⌘⌥N`으로 빠른 작업을 만드세요.
-2. **작업 설명**(`⌘N`): 원하는 것을 입력하거나 말하고 Enter를 누릅니다. Duolo가 브랜치와 worktree를 만들고 에이전트를 시작합니다. Duolo Bot에게 말하면 작업 시작까지 맡아 줍니다.
-3. **리뷰**(`⌘⇧R`): 다른 에이전트가 변경을 리뷰하고, 여러분이 지적 사항을 돌려보냅니다. 그다음 변경 사항을 열어 브랜치를 병합하거나 풀 리퀘스트를 만듭니다.
-
-명령줄에서:
-
-```sh
-cd ~/code/shop
-duolo                                                 # 이 저장소로 Duolo 열기
-duolo new "주문을 CSV로 내보내기, 날짜로 필터"        # 앱을 열지 않고 작업 만들기
-duolo new --issue 123                                 # GitHub 또는 GitLab 이슈 #123으로 작업 만들기
-duolo new --repo api --repo web "userId 이름 바꾸기"  # 저장소 두 개에 걸친 작업 하나
-duolo new --no-project "이 CSV들을 JSON으로 변환"     # 빠른 작업, 프로젝트도 git도 없이
-duolo review 3 -r codex                               # Codex에게 작업 3 리뷰 맡기기
-duolo handoff 3 --to gemini --fork                    # Gemini가 새 작업에서 시도, 작업 3은 계속 진행
-duolo pr 3                                            # 작업 3의 브랜치를 푸시하고 풀 리퀘스트 열기
-duolo tui                                             # 터미널 UI, SSH에서 편리
-duolo serve --web                                     # 내 서버의 Duolo를 브라우저에서 사용
-```
-
 ## 커뮤니티
 
 - **앱 안에서.** 사이드바 위쪽의 사람 모양 버튼을 누르면 작업 옆에 Duolo 커뮤니티가 열립니다. 버그 신고, 기능 요청, 질문과 답변까지 하던 일을 떠나지 않고 할 수 있습니다.
@@ -180,6 +205,26 @@ duolo serve --web                                     # 내 서버의 Duolo를 �
 - **GitHub.** [이슈](https://github.com/OtterMind/duolo/issues)도 읽고 있습니다.
 
 <p align="center"><img src="docs/images/wechat-group.png" width="280" alt="Duolo WeChat 그룹 QR 코드"></p>
+
+## 기여자
+
+풀 리퀘스트로 Duolo를 더 좋게 만들어 주신 모든 분께 감사드립니다.
+
+<p>
+  <a href="https://github.com/openai0229"><img src="https://github.com/openai0229.png?size=96" width="48" height="48" alt="openai0229" title="openai0229"></a>
+  <a href="https://github.com/veyliss"><img src="https://github.com/veyliss.png?size=96" width="48" height="48" alt="veyliss" title="veyliss"></a>
+  <a href="https://github.com/HandSonic"><img src="https://github.com/HandSonic.png?size=96" width="48" height="48" alt="HandSonic" title="HandSonic"></a>
+  <a href="https://github.com/InsaneLighter"><img src="https://github.com/InsaneLighter.png?size=96" width="48" height="48" alt="InsaneLighter" title="InsaneLighter"></a>
+  <a href="https://github.com/shanhexi"><img src="https://github.com/shanhexi.png?size=96" width="48" height="48" alt="shanhexi" title="shanhexi"></a>
+  <a href="https://github.com/psxjoy"><img src="https://github.com/psxjoy.png?size=96" width="48" height="48" alt="psxjoy" title="psxjoy"></a>
+  <a href="https://github.com/wolfboys"><img src="https://github.com/wolfboys.png?size=96" width="48" height="48" alt="wolfboys" title="wolfboys"></a>
+  <a href="https://github.com/krasuschen"><img src="https://github.com/krasuschen.png?size=96" width="48" height="48" alt="krasuschen" title="krasuschen"></a>
+  <a href="https://github.com/liuyaanng"><img src="https://github.com/liuyaanng.png?size=96" width="48" height="48" alt="liuyaanng" title="liuyaanng"></a>
+  <a href="https://github.com/Pika-Yalei"><img src="https://github.com/Pika-Yalei.png?size=96" width="48" height="48" alt="Pika-Yalei" title="Pika-Yalei"></a>
+  <a href="https://github.com/wavexzore"><img src="https://github.com/wavexzore.png?size=96" width="48" height="48" alt="wavexzore" title="wavexzore"></a>
+  <a href="https://github.com/xiangmingAI"><img src="https://github.com/xiangmingAI.png?size=96" width="48" height="48" alt="xiangmingAI" title="xiangmingAI"></a>
+  <a href="https://github.com/Yuzuru0822"><img src="https://github.com/Yuzuru0822.png?size=96" width="48" height="48" alt="Yuzuru0822" title="Yuzuru0822"></a>
+</p>
 
 ## 기여하기
 

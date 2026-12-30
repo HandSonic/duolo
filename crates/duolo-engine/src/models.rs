@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use duolo_agent::{Account, Plugin};
+use duolo_agent::{Account, ModelSwitch, Plugin};
 use duolo_chat::{Chat, Protocol};
 use duolo_core::models::ModelInfo;
 use duolo_core::process::{output_within, OneShot, Prompted};
-use duolo_core::{AgentKey, AgentKind, AgentRole, Settings, TaskModel, UserError};
+use duolo_core::{AgentKey, AgentKind, AgentRole, Settings, TaskModel, UserEnv, UserError};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
@@ -102,11 +102,33 @@ impl ModelList {
         self
     }
 
+    /// This list with the reasoning levels `known` has for the models it tells none of.
+    fn with_efforts_of(mut self, known: &ModelList) -> Self {
+        for m in self.models.iter_mut().filter(|m| m.efforts.is_empty()) {
+            if let Some(k) = known.models.iter().find(|k| k.id == m.id) {
+                m.efforts.clone_from(&k.efforts);
+            }
+        }
+        self
+    }
+
+    /// The one of `id`, or the default.
+    fn find(&self, id: Option<&str>) -> Option<&ModelInfo> {
+        self.models.iter().find(|m| id.map_or(m.default, |id| m.id == id))
+    }
+
+    /// The agent says it works with `in_use`, which is another model of the list than `chosen`.
+    fn is_another(&self, in_use: &str, chosen: Option<&ModelInfo>) -> bool {
+        let is = |m: &ModelInfo| {
+            // Records leave the variant some agents add in brackets out (Claude's `[1m]`).
+            let base = |id: &str| id.split('[').next().unwrap_or_default().to_string();
+            base(&m.id) == base(in_use) || m.resolved.as_deref().is_some_and(|r| base(r) == base(in_use))
+        };
+        chosen.is_some_and(|m| !is(m)) && self.models.iter().any(is)
+    }
+
     fn supports_effort(&self, model: Option<&str>, effort: &str) -> bool {
-        self.models
-            .iter()
-            .find(|m| model.map_or(m.default, |id| m.id == id))
-            .is_some_and(|m| m.efforts.iter().any(|level| level == effort))
+        self.find(model).is_some_and(|m| m.efforts.iter().any(|level| level == effort))
     }
 }
 
@@ -140,6 +162,7 @@ impl Inner {
         change(&mut lists);
         if let Err(err) = duolo_core::store::save_json(&self.file, &lists) {
             eprintln!("cannot save the model lists: {err:#}");
+            duolo_core::errors::failed("models.save", &err);
         }
         self.lists = Some(lists);
     }
@@ -170,8 +193,9 @@ fn can_list(plugin: &Plugin) -> bool {
 pub struct ModelTarget {
     plugin: Plugin,
     account: Account,
-    /// The variables it starts with: the user's for this kind of agent, then the account's.
-    env: Vec<(String, String)>,
+    set: UserEnv,
+    /// With the user's variables for this kind of agent.
+    run: duolo_agent::RunAs,
     env_remove: Vec<String>,
     version: Option<String>,
     /// The settings file its default model comes from.
@@ -206,6 +230,21 @@ impl ModelTarget {
         handshake(&self.plugin)
     }
 
+    /// Runs a command listing the models in `dir`.
+    fn run_list(&self, command: OneShot, dir: &std::path::Path) -> Result<Vec<ModelInfo>> {
+        let command = OneShot { env_remove: self.env_remove.clone(), ..self.run.command(command) };
+        let run = Prompted::new_in(&command, None, Some(dir)).context("cannot run the model list")?;
+        let run = match self.plugin.model_list_input() {
+            Some(input) => run.with_stdin(format!("{input}\n")),
+            None => run,
+        };
+        let (status, out) = output_within(run, TIMEOUT)?;
+        if !status.success() {
+            bail!("the model list failed: {status}");
+        }
+        Ok(self.plugin.parse_models(&out))
+    }
+
     /// Looks the list up: runs the agent, for seconds.
     fn look_up(&self) -> Result<ModelList> {
         // An empty folder of its own: nothing of a project is read, and nothing is left in one.
@@ -214,30 +253,23 @@ impl ModelTarget {
         // Before it is read: written meanwhile, the list is stale.
         let settings = self.settings.as_deref().map(written_at);
         let (models, source, terminal) = if let Some(command) = self.plugin.model_list() {
-            let mut env = command.env.clone();
-            env.extend(self.env.iter().cloned());
-            let command = OneShot { env, env_remove: self.env_remove.clone(), ..command };
-            let run = Prompted::new_in(&command, None, Some(&dir)).context("cannot run the model list")?;
-            let run = match self.plugin.model_list_input() {
-                Some(input) => run.with_stdin(format!("{input}\n")),
-                None => run,
+            let detailed = self.plugin.model_list_efforts().and_then(|command| self.run_list(command, &dir).ok());
+            let mut models = match detailed.filter(|models| !models.is_empty()) {
+                Some(models) => models,
+                None => self.run_list(command, &dir)?,
             };
-            let (status, out) = output_within(run, TIMEOUT)?;
-            if !status.success() {
-                bail!("the model list failed: {status}");
-            }
-            let mut models = self.plugin.parse_models(&out);
             if let Some(file) = &self.settings {
                 self.plugin.mark_configured_model(file, &mut models);
             }
             (models, ListSource::Command, true)
-        } else if let Some((protocol, launch)) = self.handshake() {
+        } else if let Some((protocol, mut launch)) = self.handshake() {
+            self.run.launch(&mut launch.args, &mut launch.env);
             let spec = duolo_chat::Spec {
                 protocol,
                 acp_model_list: self.plugin.acp_model_list().map(String::from),
                 program: launch.program,
                 args: launch.args,
-                env: launch.env.into_iter().chain(self.env.iter().cloned()).collect(),
+                env: launch.env,
                 env_remove: self.env_remove.clone(),
                 cwd: dir,
                 ..Default::default()
@@ -356,6 +388,12 @@ impl ModelCache {
                 match found {
                     Ok(list) => {
                         inner.failed.remove(&key);
+                        // One that tells no levels at all (OpenCode 2) doesn't take back those its chats told.
+                        let told = list.models.iter().any(|m| !m.efforts.is_empty());
+                        let list = match inner.lists().get(&key).filter(|_| !told) {
+                            Some(known) => list.with_efforts_of(known),
+                            None => list,
+                        };
                         inner.change(|lists| {
                             lists.insert(key.clone(), list);
                         });
@@ -380,7 +418,7 @@ impl ModelCache {
     /// listed or failed just now: each task made with a model the agent doesn't list would wait for it again. Takes
     /// seconds: never with the engine's lock held.
     pub fn confirm(&self, target: &ModelTarget, model: &str) {
-        if !target.plugin.strict_models(&target.account) {
+        if !target.plugin.strict_models(&target.account, &target.set) {
             return;
         }
         let key = key_of(&target.kind(), &target.account_id());
@@ -421,16 +459,13 @@ impl Engine {
     pub fn model_target(&self, kind: &AgentKind, account: Option<&str>) -> Result<ModelTarget> {
         let plugin = self.agents.get(kind)?.clone();
         let account = match account {
-            Some(id) => self
-                .accounts_of(kind)?
-                .into_iter()
-                .find(|a| a.id() == id)
-                .ok_or(duolo_core::UserError::AccountNotFound)?,
+            Some(id) => self.account_at(kind, id).ok_or(duolo_core::UserError::AccountNotFound)?,
             None => self.chosen_account(kind),
         };
         let settings = Settings::load(&self.paths.settings_file()).unwrap_or_default();
-        let env: Vec<_> = settings.env_for(&kind.0).into_iter().chain(plugin.account_vars(&account)).collect();
-        let home = self.live.home.with_vars(plugin.start_env().into_iter().chain(env.iter().cloned()));
+        let set = settings.env_for(&kind.0);
+        let run = plugin.run_as(&account, &set);
+        let home = plugin.home_for(&self.live.home, &account, &set);
         let version = plugin.version();
         let args = settings.args_for(&kind.0);
         Ok(ModelTarget {
@@ -439,7 +474,8 @@ impl Engine {
             settings: plugin.model_settings_file(&home),
             plugin,
             account,
-            env,
+            set,
+            run,
             env_remove: self.agents.env_remove(),
             version,
         })
@@ -467,9 +503,10 @@ impl Engine {
         }
         let account = self.accounts.used.get(&key).map(Account::id).unwrap_or_default();
         let model = (!settings.id.is_empty()).then_some(settings.id.as_str());
-        // In chat a resumed thread's default may differ from the catalog: a driver that sends the level with the
-        // turn checks it on open. One passed as a start argument (Claude's) is checked here, as in the terminal.
-        if model.is_none() && self.runs_in_chat(key) && plugin.chat_checks_effort() {
+        // In chat a resumed thread's default may differ from the catalog, which may also not know a model's levels
+        // before a session was on it: a driver that sets the level through the protocol checks it on open. One passed
+        // as a start argument (Claude's) is checked here, as in the terminal.
+        if self.runs_in_chat(key) && plugin.chat_checks_effort() {
             return Some(effort.to_owned());
         }
         if let Some(list) = self.models.lock().lists().get(&key_of(&settings.agent, &account)) {
@@ -491,9 +528,94 @@ impl Engine {
         plugin.effort_args(&effort, extra, false)
     }
 
-    /// Whether the running chat takes new model settings at the next turn boundary.
-    pub fn can_set_model_live(&self, key: AgentKey) -> bool {
-        self.chats.get(&key).is_some_and(Chat::can_set_model)
+    /// Whether the running agent takes new model settings without a restart: a chat at the next turn boundary, a
+    /// terminal by the agent's own commands (`[models.switch]`).
+    pub fn can_set_model_live(&mut self, key: AgentKey) -> bool {
+        match self.chats.get(&key) {
+            Some(chat) => chat.can_set_model(),
+            None => self.is_running(key) && self.plugin_of(key).is_ok_and(Plugin::switches_model),
+        }
+    }
+
+    /// Whether the running terminal has a menu of its own for the model, or the reasoning level, that Duolo opens
+    /// instead ([`Engine::open_model_menu`]).
+    pub fn has_model_menu(&mut self, key: AgentKey, effort: bool) -> bool {
+        !self.runs_in_chat(key)
+            && self.is_running(key)
+            && self.plugin_of(key).is_ok_and(|p| p.switch_menu(effort).is_some())
+    }
+
+    /// Opens the agent's own menu of models, or of reasoning levels, in its terminal; the user chooses there.
+    pub fn open_model_menu(&mut self, key: AgentKey, effort: bool) -> Result<()> {
+        self.check_open(key.task)?;
+        if self.writer_key(key.task)? != key || !self.has_model_menu(key, effort) {
+            return Err(UserError::TaskChanged.into());
+        }
+        let command = self.plugin_of(key)?.switch_menu(effort).unwrap_or_default().to_string();
+        if !self.takes_command(key) {
+            return Err(UserError::ModelSwitchWait.into());
+        }
+        self.type_menu(key, &command)
+    }
+
+    /// The user chose a model in the agent's own menu, or the one chosen here never got to it: the session is picked up
+    /// again on the model it is on, which the agent's next reply tells.
+    pub(crate) fn drop_model_choice(&mut self, key: AgentKey) {
+        self.forget_model_in_use(key);
+        let dropped = self.update(|state| {
+            if let Some(task) = state.task_mut(key.task) {
+                task.model = None;
+            }
+            Ok(())
+        });
+        if let Err(err) = dropped {
+            eprintln!("task {} agent {}: cannot drop its model: {err:#}", key.task, key.agent);
+        }
+        self.changes.raise();
+    }
+
+    fn forget_model_in_use(&self, key: AgentKey) {
+        if let Some(watch) = self.live.watchers.get(&key) {
+            watch.forget_in_use();
+        }
+    }
+
+    /// The commands that change the running terminal from what it works with to `model` and `effort`. None when the
+    /// default would have to be named and isn't known.
+    fn switch_commands(&mut self, key: AgentKey, model: Option<&str>, effort: Option<&str>) -> Option<Vec<String>> {
+        let in_use = self.model_in_use(key);
+        let (old_model, old_effort) = (self.chosen_model(key), self.model_settings(key).and_then(|m| m.effort.clone()));
+        let plugin = self.plugin_of(key).ok()?;
+        // The project's own default goes before the agent's, which is what its word for the default means.
+        let project = self.state.task(key.task).and_then(|t| plugin.project_model(t.folder()));
+        let account = self.accounts.used.get(&key).map(Account::id).unwrap_or_default();
+        let list = self.models.get(&plugin.kind(), &account);
+        let named = model.or(project.as_deref());
+        let target = list.as_ref().and_then(|l| l.find(named));
+        let listed_effort = target.and_then(|m| m.default_effort.as_deref());
+        // Changed in its own terminal since: the same choice as before goes back to it.
+        let moved = |(id, _): &(String, _)| list.as_ref().is_some_and(|l| l.is_another(id, target));
+        let model_changes = old_model.as_deref() != model || in_use.as_ref().is_some_and(moved);
+        let level = in_use.as_ref().and_then(|(_, level)| level.as_deref());
+        let effort_changes = old_effort.as_deref() != effort
+            || level.is_some_and(|level| match effort {
+                Some(effort) => effort != level,
+                // Another model has its own level; only going back to it on this one is said.
+                None => {
+                    !model_changes
+                        && listed_effort.map_or(plugin.switch_names_default_effort(), |own| {
+                            own != level && plugin.switch_sets_effort()
+                        })
+                }
+            });
+        plugin.switch_commands(&ModelSwitch {
+            model: named,
+            model_changes,
+            effort,
+            effort_changes,
+            listed_model: target.filter(|m| m.default).map(|m| m.id.as_str()),
+            listed_effort,
+        })
     }
 
     pub fn model_defaults(&self, key: AgentKey) -> (Option<String>, Option<String>) {
@@ -527,7 +649,8 @@ impl Engine {
             return Err(UserError::TaskChanged.into());
         }
         let running = self.is_running(key);
-        let relaunch = running && !self.can_set_model_live(key);
+        let live = running && self.can_set_model_live(key);
+        let relaunch = running && !live;
         if relaunch && !restart {
             return Err(UserError::TaskChanged.into());
         }
@@ -571,12 +694,36 @@ impl Engine {
                 return Err(UserError::ModelRestartUnsafe.into());
             }
         }
+        let commands = match live && !chat {
+            true => {
+                let commands = self.switch_commands(key, model.as_deref(), effort.as_deref());
+                let commands = commands.ok_or(UserError::ModelDefaultUnknown)?;
+                if !commands.is_empty() && !self.takes_switch(key) {
+                    return Err(UserError::ModelSwitchWait.into());
+                }
+                commands
+            }
+            false => Vec::new(),
+        };
+        // A chat picked up again doesn't know the default: it has to be named, or the session would stay on its model.
+        let asks_default = |c: &Chat| model.is_none() && c.model_defaults().0.is_none();
+        let named = match self.chats.get(&key).filter(|c| live && asks_default(c)) {
+            Some(chat) => {
+                let named = self.listed_default(key, true);
+                if named.is_none() && chat.model_in_use().is_some() && self.chosen_model(key).is_some() {
+                    return Err(UserError::ModelDefaultUnknown.into());
+                }
+                named
+            }
+            None => None,
+        };
         let since = self.live.log.last_seq(key.task);
         // Changed in the agent's own terminal since: the same choice as before goes back to it.
         let moved = relaunch && self.model_in_use(key).is_some();
         if relaunch {
             self.ready_folder(key)?;
         }
+        let before = self.state.task(key.task).and_then(|t| t.model.clone());
         let changed = self.update(|state| {
             let task = state.task_mut(key.task).ok_or(UserError::TaskNotFound)?;
             if !task.agent(key.agent).is_some_and(|a| a.role == AgentRole::Writer && a.kind == kind) {
@@ -602,9 +749,24 @@ impl Engine {
         })?;
         if relaunch && (changed || moved) {
             self.relaunch(key)?;
-        } else if changed && running {
-            if let Some(chat) = self.chats.get(&key) {
-                chat.set_model(model, effort);
+        } else if running && !relaunch {
+            // The same choice too: the session may be on another one by now, which the user goes back from.
+            match self.chats.get(&key) {
+                Some(chat) => chat.set_model(model.or(named), effort),
+                None if !commands.is_empty() => {
+                    if let Err(err) = self.type_switch(key, commands) {
+                        // It never got there: the task doesn't claim it, and the same choice is typed again.
+                        self.update(|state| {
+                            if let Some(task) = state.task_mut(key.task) {
+                                task.model = before;
+                            }
+                            Ok(())
+                        })?;
+                        return Err(err);
+                    }
+                    self.forget_model_in_use(key);
+                }
+                None => {}
             }
         }
         Ok(())
@@ -612,18 +774,23 @@ impl Engine {
 
     /// The default model, when the user chose it and the agent has to be told: its session would stay on the last one.
     pub(crate) fn default_to_name(&self, key: AgentKey, chat: bool) -> Option<String> {
-        let settings = self.model_settings(key).filter(|m| m.id.is_empty())?;
+        self.model_settings(key).filter(|m| m.id.is_empty())?;
         let resumes = self.state.task(key.task)?.agent(key.agent)?.launched;
-        let plugin = self.plugin_of(key).ok()?;
-        if !resumes || !plugin.resume_keeps_model() {
+        if !resumes || !self.plugin_of(key).ok()?.resume_keeps_model() {
             return None;
         }
+        self.listed_default(key, chat)
+    }
+
+    /// The default model of the agent in this task's folder, as far as its list tells.
+    fn listed_default(&self, key: AgentKey, chat: bool) -> Option<String> {
+        let plugin = self.plugin_of(key).ok()?;
         if let Some(own) = plugin.project_model(self.state.task(key.task)?.folder()) {
             return Some(own);
         }
         let account = self.accounts.used.get(&key).map(Account::id).unwrap_or_default();
         let mut cache = self.models.lock();
-        let list = cache.lists().get(&key_of(&settings.agent, &account)).filter(|l| chat || l.terminal)?;
+        let list = cache.lists().get(&key_of(&plugin.kind(), &account)).filter(|l| chat || l.terminal)?;
         list.models.iter().find(|m| m.default).map(|m| m.id.clone())
     }
 
@@ -640,7 +807,7 @@ impl Engine {
         if !plugin.picks_model() || plugin.sets_model(&self.launch_prefs(key).args) {
             return none;
         }
-        let account = self.accounts.used.get(&key).cloned().unwrap_or_else(Account::default_account);
+        let account = self.used_account(key);
         let cache_key = key_of(&plugin.kind(), &account.id());
         let list = {
             let mut cache = self.models.lock();
@@ -653,7 +820,7 @@ impl Engine {
             }
             list.clone()
         };
-        if !can_list(plugin) || !plugin.strict_models(&account) {
+        if !can_list(plugin) || !plugin.strict_models(&account, &self.user_env(&plugin.kind())) {
             return given;
         }
         if list.stale(plugin.version().as_deref(), unix_now()) {
@@ -669,6 +836,8 @@ impl Engine {
     pub(crate) fn chat_models(&self, key: AgentKey, models: Vec<ModelInfo>) {
         let Ok(plugin) = self.plugin_of(key) else { return };
         let account = self.accounts.used.get(&key).map(Account::id).unwrap_or_default();
+        let protocol = plugin.chat().and_then(|launch| Protocol::from_name(&launch.protocol));
+        let tells_efforts = protocol.is_none_or(Protocol::lists_efforts);
         let list = ModelList {
             models,
             checked_at: unix_now(),
@@ -677,6 +846,17 @@ impl Engine {
             terminal: plugin.chat_model_ids(),
             includes_efforts: true,
             settings: None,
+        };
+        let list = match self.models.get(&plugin.kind(), &account) {
+            _ if tells_efforts => list,
+            // Its own command tells the levels of all models: that list is due when it was.
+            Some(known) if plugin.model_list_efforts().is_some() => {
+                let (checked_at, version, includes_efforts) =
+                    (known.checked_at, known.version.clone(), known.includes_efforts);
+                ModelList { checked_at, version, includes_efforts, ..list.with_efforts_of(&known) }
+            }
+            Some(known) => list.with_efforts_of(&known),
+            None => ModelList { includes_efforts: plugin.model_list_efforts().is_none(), ..list },
         };
         // Nor does a session picked up again tell the default: it goes on with a model of its own.
         let told = list.models.iter().any(|m| m.default);
@@ -762,6 +942,31 @@ mod tests {
         assert_eq!(ids, [("opus", false), ("own", true)]);
     }
 
+    /// An ACP session tells the levels of the model it is on only.
+    #[test]
+    fn a_chats_list_keeps_the_levels_known_of_other_models() {
+        let (_dir, mut engine, project) = crate::engine::tests::engine_with_repo();
+        let kind = AgentKind("opencode".into());
+        let opts = crate::TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "x", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        let of = |ids: &[(&str, &[&str])]| -> Vec<ModelInfo> {
+            let efforts = |levels: &[&str]| levels.iter().map(|l| l.to_string()).collect();
+            ids.iter().map(|(id, levels)| ModelInfo { efforts: efforts(levels), ..ModelInfo::new(*id) }).collect()
+        };
+        let kept = |engine: &Engine| engine.models.get(&kind, "").unwrap();
+
+        engine.chat_models(key, of(&[("a/one", &["low"]), ("a/two", &[])]));
+        assert!(!kept(&engine).includes_efforts, "its command, not asked yet, tells those of all models");
+        let listed = ModelList { models: of(&[("a/one", &["low"]), ("a/two", &["max"])]), ..list(&[], 7, None) };
+        engine.models.put(&kind, "", listed);
+        engine.chat_models(key, of(&[("a/one", &["low", "high"]), ("a/two", &[]), ("a/new", &[])]));
+        let list = kept(&engine);
+        assert_eq!(list.models, of(&[("a/one", &["low", "high"]), ("a/two", &["max"]), ("a/new", &[])]));
+        assert_eq!((list.checked_at, list.includes_efforts), (7, true), "due again when it was");
+        engine.shutdown();
+    }
+
     #[test]
     fn a_list_goes_stale_with_another_version_or_a_day() {
         let now = 1_000_000;
@@ -791,7 +996,7 @@ mod tests {
         catalog.models[0].efforts = vec!["medium".into(), "high".into()];
         catalog.models[1].efforts = vec!["low".into()];
         engine.models.put(&kind, "", catalog);
-        let args = |engine: &Engine| engine.session_spec(key, false, None).unwrap().0.args;
+        let args = |engine: &Engine| engine.session_spec(key, false, None, None).unwrap().0.args;
 
         let typed = crate::TaskOptions { model: Some("--help".into()), ..opts.clone() };
         let invalid = engine.create_task_with(&project, "y", &typed).unwrap_err();
@@ -848,7 +1053,7 @@ mod tests {
         catalog.models[0].default = true;
         catalog.models[0].efforts = vec!["high".into()];
         engine.models.put(&kind, "", catalog);
-        let args = |engine: &Engine| engine.session_spec(key, false, None).unwrap().0.args;
+        let args = |engine: &Engine| engine.session_spec(key, false, None, None).unwrap().0.args;
         let names = |args: &[String], model: &str| args.windows(2).any(|pair| pair == ["--model", model]);
         engine
             .update(|state| {
@@ -869,12 +1074,24 @@ mod tests {
         engine.shutdown();
     }
 
-    #[test]
-    fn a_running_terminal_keeps_its_session_until_restart_is_confirmed() {
-        let (_dir, mut engine, project) = crate::engine::tests::engine_with_repo();
-        let task = engine.create_task(&project, "x").unwrap();
+    /// A task whose agent is running and has no command changing its model.
+    fn restarting_agent() -> (tempfile::TempDir, Engine, AgentKey) {
+        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+        drop(engine);
+        let config = "[agents.codebuddy]\ncommand = \"sh\"\nargs = [\"-c\", \"cat\", \"agent\"]\n";
+        std::fs::write(dir.path().join("home/config.toml"), config).unwrap();
+        let mut engine = Engine::open(duolo_core::Paths::at(dir.path().join("home"))).unwrap();
+        let opts = crate::TaskOptions { writer: Some(AgentKind("codebuddy".into())), ..Default::default() };
+        let task = engine.create_task_with(&project, "x", &opts).unwrap();
         let key = engine.writer_key(task).unwrap();
         engine.start_agent(key).unwrap();
+        assert!(!engine.can_set_model_live(key) && !engine.has_model_menu(key, false));
+        (dir, engine, key)
+    }
+
+    #[test]
+    fn a_running_terminal_keeps_its_session_until_restart_is_confirmed() {
+        let (_dir, mut engine, key) = restarting_agent();
         let before = engine.session_id(key).unwrap();
         assert!(engine.set_task_model(key, Some("fast".into()), None, false).is_err());
         assert_eq!(engine.session_id(key), Some(before));
@@ -888,16 +1105,405 @@ mod tests {
         engine.shutdown();
     }
 
+    /// A task whose writer reports itself idle and writes what is typed into it down in the file returned.
+    #[cfg(unix)]
+    fn listening_agent(switch: &str) -> (tempfile::TempDir, Engine, AgentKey, PathBuf) {
+        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+        drop(engine);
+        let (toy, heard) = (dir.path().join("toy"), dir.path().join("heard"));
+        let script = format!(
+            "#!/bin/sh\nstty raw -echo; printf '\\033]7501;state=idle\\033\\\\> '; exec cat > '{}'\n",
+            heard.display()
+        );
+        crate::engine::tests::write_script(&toy, script);
+        duolo_core::process::remember(toy.to_str().unwrap(), &["--version".into()], "toy 2.0.0");
+        let plugin = dir.path().join("home/agents/toy");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let manifest = format!(
+            "schema = 1\nid = \"toy\"\nname = \"Toy\"\ncommand = {:?}\n[start]\nprompt = \"argument\"\n\
+             [screen]\napproval = []\nbusy = []\nchoosing = []\n\
+             [models]\nargs = [\"--model\", \"{{model}}\"]\neffort_args = [\"--effort\", \"{{effort}}\"]\n\
+             settings = \"toy.json\"\nsettings_key = \"model\"\nproject_settings = [\"toy.json\"]\n\
+             [models.switch]\nsince = \"2.0.0\"\n{switch}\n",
+            toy.display().to_string()
+        );
+        std::fs::write(plugin.join("agent.toml"), manifest).unwrap();
+        let mut engine = Engine::open(duolo_core::Paths::at(dir.path().join("home"))).unwrap();
+        engine.set_agent_home(dir.path().join("user-home"));
+        let kind = AgentKind("toy".into());
+        let opts = crate::TaskOptions { writer: Some(kind.clone()), ..Default::default() };
+        let task = engine.create_task_with(&project, "", &opts).unwrap();
+        let key = engine.writer_key(task).unwrap();
+        let mut catalog = list(&["base", "fast"], unix_now(), None);
+        catalog.models[0].default = true;
+        for model in &mut catalog.models {
+            model.efforts = vec!["low".into(), "high".into()];
+        }
+        engine.models.put(&kind, "", catalog);
+        engine.start_agent(key).unwrap();
+        until(&mut engine, "ready", |engine| engine.takes_command(key));
+        (dir, engine, key, heard)
+    }
+
+    /// What isn't typed by then waits for something else than time.
+    #[cfg(unix)]
+    const LONG_ENOUGH: Duration = crate::live::SWITCH_SETTLES.saturating_add(crate::live::TYPING_PAUSE);
+
+    #[cfg(unix)]
+    fn until(engine: &mut Engine, what: &str, mut done: impl FnMut(&mut Engine) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !done(engine) {
+            assert!(Instant::now() < deadline, "{what}");
+            engine.poll_events();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(unix)]
+    fn typed(heard: &std::path::Path) -> Vec<String> {
+        let text = std::fs::read_to_string(heard).unwrap_or_default();
+        let text = text.replace("\u{1b}[200~", "").replace("\u{1b}[201~", "");
+        text.split_terminator('\r').map(str::to_string).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_running_terminal_changes_model_and_effort_by_its_own_commands() {
+        let (_dir, mut engine, key, heard) =
+            listening_agent("model = \"/model {model}\"\neffort = \"/effort {effort}\"\ndefault_effort = \"auto\"");
+        let session = engine.session_id(key);
+        assert!(engine.can_set_model_live(key));
+
+        engine.set_task_model(key, Some("fast".into()), Some("low".into()), false).unwrap();
+        until(&mut engine, "the model", |_| typed(&heard) == ["/model fast"]);
+        engine.poll_events();
+        assert_eq!(typed(&heard).len(), 1, "it may ask about the model first");
+        engine.set_task_model(key, Some("fast".into()), Some("high".into()), false).unwrap();
+        until(&mut engine, "the last level chosen", |_| typed(&heard) == ["/model fast", "/effort high"]);
+        until(&mut engine, "ready again", |engine| engine.takes_command(key));
+        engine.set_task_model(key, Some("fast".into()), Some("high".into()), false).unwrap();
+        engine.set_task_model(key, Some("fast".into()), None, false).unwrap();
+        until(&mut engine, "only the level", |_| typed(&heard).len() == 3);
+        assert_eq!(typed(&heard)[2], "/effort auto");
+        until(&mut engine, "ready again", |engine| engine.takes_command(key));
+        engine.set_task_model(key, None, None, false).unwrap();
+        until(&mut engine, "the default, by its name", |_| typed(&heard).last().unwrap() == "/model base");
+        assert_eq!(engine.session_id(key), session, "never restarted");
+
+        // It would be sent as the end of what the user is writing.
+        until(&mut engine, "ready again", |engine| engine.takes_command(key));
+        engine.paste(key, "my draft", false).unwrap();
+        let held = engine.set_task_model(key, Some("fast".into()), None, false).unwrap_err();
+        assert_eq!(held.downcast_ref::<UserError>(), Some(&UserError::ModelSwitchWait));
+        assert_eq!(engine.chosen_model(key), None, "a refused change isn't kept");
+        engine.shutdown();
+    }
+
+    /// Its word for the default means the user's own: a project's goes before that, as when it starts there.
+    #[cfg(unix)]
+    #[test]
+    fn going_back_to_the_default_takes_the_projects_own() {
+        let (_dir, mut engine, key, heard) = listening_agent("model = \"/model {model}\"\ndefault_model = \"default\"");
+        choose_fast(&mut engine, key);
+        engine.set_task_model(key, None, None, false).unwrap();
+        until(&mut engine, "the default", |_| typed(&heard) == ["/model default"]);
+        until(&mut engine, "ready again", |engine| engine.takes_command(key));
+        let folder = engine.state.task(key.task).unwrap().folder().to_path_buf();
+        std::fs::write(folder.join("toy.json"), r#"{"model":"own"}"#).unwrap();
+        choose_fast(&mut engine, key);
+        engine.set_task_model(key, None, None, false).unwrap();
+        until(&mut engine, "the project's", |_| typed(&heard) == ["/model default", "/model own"]);
+        engine.shutdown();
+    }
+
+    /// A click tells nothing of where it went: only the menu gone after it, or another there, is a choice.
+    #[cfg(unix)]
+    #[test]
+    fn a_click_that_leaves_the_menu_there_chooses_nothing() {
+        let (_dir, mut engine, key, heard) =
+            listening_agent("model_menu = \"/models\"\nmenus = [\"select model esc\", \"select level esc\"]");
+        choose_fast(&mut engine, key);
+        engine.open_model_menu(key, false).unwrap();
+        let entered = |_: &mut Engine| std::fs::read_to_string(&heard).is_ok_and(|text| text.ends_with("/models\r"));
+        until(&mut engine, "its command", entered);
+        engine.write(key, b"gpt").unwrap();
+        assert!(!engine.live.held.contains_key(&key), "typed right as it opened, into its search");
+
+        let click = |engine: &mut Engine| {
+            engine.write(key, b"\x1b[<0;5;5M").unwrap();
+            engine.write(key, b"\x1b[<0;5;5m").unwrap();
+            let end = Instant::now() + LONG_ENOUGH;
+            while Instant::now() < end {
+                engine.poll_events();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        show(&engine, key, "\x1b[2J\x1b[H  Select model     esc\r\n");
+        engine.submit(key, "later").unwrap();
+        click(&mut engine);
+        assert_eq!(engine.chosen_model(key).as_deref(), Some("fast"), "still choosing");
+        assert!(!typed(&heard).concat().contains("later"));
+
+        engine.write(key, b"\x1b[<0;5;5M").unwrap();
+        show(&engine, key, "\x1b[2J\x1b[H  Select level     esc\r\n");
+        until(&mut engine, "the choice, with the menu of levels after it", |engine| engine.chosen_model(key).is_none());
+        choose_fast(&mut engine, key);
+        engine.write(key, b"\x1b[<0;5;5M").unwrap();
+        show(&engine, key, "\x1b[2J\x1b[H");
+        until(&mut engine, "the choice that closed it", |engine| engine.chosen_model(key).is_none());
+        until(&mut engine, "the message", |_| typed(&heard).concat().contains("later"));
+        engine.shutdown();
+    }
+
+    /// The question it asks before it switches is answered once, unless the user is at it.
+    #[cfg(unix)]
+    #[test]
+    fn the_question_whether_to_switch_is_answered_for_the_user_once() {
+        let (_dir, mut engine, key, heard) =
+            listening_agent("model = \"/model {model}\"\nconfirm = [\"switch model?\", \"is cached\"]");
+        show(&engine, key, "\r\nSwitch model?\r\nThis is\r\ncached\r\n");
+        engine.poll_events();
+        assert!(typed(&heard).is_empty(), "Duolo changed nothing");
+
+        engine.set_task_model(key, Some("fast".into()), None, false).unwrap();
+        until(&mut engine, "the answer", |_| typed(&heard) == ["/model fast", ""]);
+        for _ in 0..10 {
+            engine.poll_events();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(typed(&heard).len(), 2, "still on the screen, answered once");
+
+        until(&mut engine, "over", |engine| engine.live.switched.is_empty());
+        engine.type_switch(key, vec!["/model base".into()]).unwrap();
+        engine.write(key, b"\x1b[B").unwrap();
+        for _ in 0..10 {
+            engine.poll_events();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(typed(&heard)[2..], ["/model base", "\u{1b}[B"], "the user is choosing");
+        engine.shutdown();
+    }
+
+    #[cfg(unix)]
+    fn tty_of(pid: u32) -> Option<PathBuf> {
+        let out = std::process::Command::new("ps").args(["-o", "tty=", "-p", &pid.to_string()]).output().ok()?;
+        let tty = String::from_utf8(out.stdout).ok()?;
+        Some(PathBuf::from("/dev").join(tty.trim()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_with_only_a_menu_for_its_model_has_that_opened() {
+        let (_dir, mut engine, key, heard) = listening_agent("model_menu = \"/models\"\neffort_menu = \"/variants\"");
+        choose_fast(&mut engine, key);
+        assert!(!engine.can_set_model_live(key) && engine.has_model_menu(key, false));
+        engine.open_model_menu(key, true).unwrap();
+        until(&mut engine, "the menu", |engine| engine.live.typing.is_empty());
+        until(&mut engine, "its command", |_| typed(&heard) == ["\u{15}/variants"]);
+        engine.submit(key, "later").unwrap();
+        engine.write(key, b"\x1b[B").unwrap();
+        for _ in 0..10 {
+            engine.poll_events();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!typed(&heard).concat().contains("later"), "its Enter would choose in the menu");
+        assert_eq!(engine.chosen_model(key).as_deref(), Some("fast"), "nothing chosen yet");
+        engine.write(key, b"\r").unwrap();
+        assert_eq!(engine.chosen_model(key), None, "chosen there from now on");
+        engine.poll_events();
+        std::thread::sleep(Duration::from_millis(300));
+        engine.poll_events();
+        assert!(!typed(&heard).concat().contains("later"), "another list may follow");
+        until(&mut engine, "the message, once the menu is left", |_| typed(&heard).concat().contains("later"));
+        let events = engine.events_since(key.task, 0).unwrap();
+        assert!(!format!("{events:?}").contains("/variants"), "not something the user said");
+        engine.shutdown();
+    }
+
+    #[cfg(unix)]
+    fn show(engine: &Engine, key: AgentKey, text: &str) {
+        let tty = engine.session(key).unwrap().pid().and_then(tty_of).unwrap();
+        std::fs::write(tty, text).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    #[cfg(unix)]
+    fn choose_fast(engine: &mut Engine, key: AgentKey) {
+        let model = TaskModel { agent: AgentKind("toy".into()), id: "fast".into(), effort: None, since: 0 };
+        engine
+            .update(|state| {
+                state.task_mut(key.task).unwrap().model = Some(model);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Leaving the menu keeps the task's model, choosing there drops it, from the desktop and a phone alike; and
+    /// messages go on either way.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_choice_in_the_agents_own_menu_replaces_the_tasks_model() {
+        let (_dir, mut engine, key, heard) =
+            listening_agent("model_menu = \"/models\"\nmenus = [\"select level esc\"]");
+        choose_fast(&mut engine, key);
+        let open = |engine: &mut Engine| {
+            engine.stop_awaiting_reports(key);
+            until(engine, "ready", |engine| engine.takes_command(key));
+            engine.open_model_menu(key, false).unwrap();
+            until(engine, "the menu", |engine| engine.live.typing.is_empty() && !engine.takes_command(key));
+        };
+
+        open(&mut engine);
+        engine.submit(key, "after esc").unwrap();
+        engine.write(key, b"\x1b").unwrap();
+        until(&mut engine, "the first message", |_| typed(&heard).concat().contains("after esc"));
+        assert_eq!(engine.chosen_model(key).as_deref(), Some("fast"), "only looked at");
+
+        // Stopped by its button, not by a key in its terminal.
+        open(&mut engine);
+        engine.interrupt(key.task).unwrap();
+        until(&mut engine, "ready after the stop", |engine| engine.takes_command(key));
+        assert_eq!(engine.chosen_model(key).as_deref(), Some("fast"));
+
+        // It opened none, and nobody pressed a key.
+        open(&mut engine);
+        engine.submit(key, "after a while").unwrap();
+        let long_ago = Instant::now().checked_sub(crate::live::MENU_STAYS).unwrap();
+        engine.live.in_menu.get_mut(&key).unwrap().used = long_ago;
+        until(&mut engine, "the second message", |_| typed(&heard).concat().contains("after a while"));
+        assert_eq!(engine.chosen_model(key).as_deref(), Some("fast"));
+
+        // Another menu follows the choice, wherever it is on the screen.
+        open(&mut engine);
+        engine.submit(key, "after both").unwrap();
+        show(&engine, key, "\x1b[2J\x1b[H  Select level     esc\r\n  Search\r\n");
+        engine.write(key, b"\x1b").unwrap();
+        let end = Instant::now() + LONG_ENOUGH;
+        while Instant::now() < end {
+            engine.poll_events();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        engine.write(key, b"hi").unwrap();
+        assert!(!engine.live.held.contains_key(&key), "typed into the menu's search, not the input box");
+        assert!(!typed(&heard).concat().contains("after both"), "it would go into the menu that followed");
+        show(&engine, key, "\x1b[2J\x1b[H");
+        engine.write(key, b"\x1b").unwrap();
+        until(&mut engine, "the third message", |_| typed(&heard).concat().contains("after both"));
+
+        // A number is a choice in a numbered list only: elsewhere it goes into a search field.
+        open(&mut engine);
+        engine.write(key, b"2").unwrap();
+        assert_eq!(engine.chosen_model(key).as_deref(), Some("fast"));
+        show(&engine, key, "\r\nSelect Model\r\n\r\n\u{203a} 1. one (current)\r\n  2. two\r\n");
+        engine.write(key, b"2").unwrap();
+        assert_eq!(engine.chosen_model(key), None, "chosen there from now on");
+        engine.shutdown();
+    }
+
+    /// The level waits for what is in the input box, the user's or a message whose Enter is still due, to be sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_level_chosen_with_the_model_waits_for_the_input_box() {
+        let (_dir, mut engine, key, heard) =
+            listening_agent("model = \"/model {model}\"\neffort = \"/effort {effort}\"\ndefault_effort = \"auto\"");
+        let settle = |engine: &mut Engine| {
+            let end = Instant::now() + LONG_ENOUGH;
+            while Instant::now() < end {
+                engine.poll_events();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        engine.set_task_model(key, Some("fast".into()), Some("low".into()), false).unwrap();
+        engine.paste(key, "my draft", false).unwrap();
+        settle(&mut engine);
+        assert_eq!(typed(&heard), ["/model fast", "my draft"]);
+        engine.write(key, b"\r").unwrap();
+        until(&mut engine, "the level", |_| typed(&heard) == ["/model fast", "my draft", "/effort low"]);
+
+        until(&mut engine, "over", |engine| engine.live.switched.is_empty());
+        engine.set_task_model(key, Some("fast".into()), Some("high".into()), false).unwrap();
+        engine.set_task_model(key, Some("base".into()), Some("low".into()), false).unwrap();
+        let process = engine.session_id(key);
+        let due = crate::live::Submitting::new("a message", None, Duration::from_secs(60), process, 0);
+        engine.live.submitting.insert(key, due);
+        settle(&mut engine);
+        assert_eq!(typed(&heard).last().unwrap(), "/effort high", "not behind the message");
+        engine.live.submitting.remove(&key);
+        until(&mut engine, "the rest", |_| typed(&heard).last().unwrap() == "/effort low");
+        assert!(typed(&heard).contains(&"/model base".to_string()));
+
+        // It never got there: the task doesn't claim it, and the same choice is typed again.
+        until(&mut engine, "over", |engine| engine.live.switched.is_empty());
+        engine.set_task_model(key, Some("fast".into()), Some("high".into()), false).unwrap();
+        engine.paste(key, "a long draft", false).unwrap();
+        let long_ago = Instant::now().checked_sub(crate::live::SWITCH_WAITS).unwrap();
+        engine.live.switched.get_mut(&key).unwrap().at = long_ago;
+        engine.poll_events();
+        assert_eq!((engine.chosen_model(key), engine.chosen_effort(key)), (None, None));
+        engine.shutdown();
+    }
+
+    /// The level was changed in the terminal: going back to the model's own is typed, though the task has none.
+    #[cfg(unix)]
+    #[test]
+    fn the_models_own_level_is_restored_after_a_change_in_the_terminal() {
+        let (dir, mut engine, key, heard) = listening_agent(
+            "model = \"/model {model}\"\neffort = \"/effort {effort}\"\ndefault_effort = \"auto\"\n\
+             [transcript]\nformat = \"claude\"\nhome = \".claude\"",
+        );
+        let folder = engine.state().task(key.task).unwrap().worktree.display().to_string();
+        let folder: String =
+            folder.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+        let sessions = dir.path().join("user-home/.claude/projects").join(folder);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let reply = "{\"type\":\"assistant\",\"timestamp\":\"2100-01-01T00:00:00Z\",\"effort\":\"max\",\
+                     \"message\":{\"model\":\"base\",\"content\":[]}}\n";
+        std::fs::write(sessions.join("aaaa-1.jsonl"), reply).unwrap();
+        until(&mut engine, "its reply", |engine| engine.model_in_use(key) == Some(("base".into(), Some("max".into()))));
+        until(&mut engine, "ready", |engine| engine.takes_command(key));
+        engine.set_task_model(key, None, None, false).unwrap();
+        until(&mut engine, "the level", |_| typed(&heard) == ["/effort auto"]);
+        engine.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changing_a_running_terminals_model_runs_nothing_slow_under_the_lock() {
+        // The fewest of a few tries: other tests change the places looked in, which forgets what was found.
+        fn slow_calls(engine: Engine, key: AgentKey, mut change: impl FnMut(&mut Engine, usize)) -> usize {
+            let engine = Mutex::new(engine);
+            let fewest = (0..3).map(|i| {
+                until(&mut crate::held::lock(&engine), "ready", |engine| engine.takes_command(key));
+                let before = crate::held::slow_calls();
+                change(&mut crate::held::lock(&engine), i);
+                crate::held::slow_calls() - before
+            });
+            let fewest = fewest.min().unwrap();
+            crate::held::lock(&engine).shutdown();
+            fewest
+        }
+        let (_dir, engine, key, _) =
+            listening_agent("model = \"/model {model}\"\neffort = \"/effort {effort}\"\ndefault_effort = \"auto\"");
+        let calls = slow_calls(engine, key, |engine, i| {
+            let model = ["fast", "base"][i % 2];
+            engine.set_task_model(key, Some(model.into()), None, false).unwrap();
+        });
+        assert_eq!(calls, 0, "typed");
+        let (_dir, engine, key, _) = listening_agent("model_menu = \"/models\"");
+        let calls = slow_calls(engine, key, |engine, _| {
+            engine.open_model_menu(key, false).unwrap();
+            engine.interrupt(key.task).unwrap();
+        });
+        assert_eq!(calls, 0, "its menu opened");
+    }
+
     #[test]
     fn switching_models_never_resumes_an_unidentified_session_in_a_shared_folder() {
-        let (_dir, mut engine, project) = crate::engine::tests::engine_with_repo();
-        let task = engine.create_task(&project, "x").unwrap();
-        let key = engine.writer_key(task).unwrap();
-        engine.start_agent(key).unwrap();
+        let (_dir, mut engine, key) = restarting_agent();
         let before = engine.session_id(key).unwrap();
         engine
             .update(|state| {
-                let task = state.task_mut(task).unwrap();
+                let task = state.task_mut(key.task).unwrap();
                 let writer = task.agent_mut(key.agent).unwrap();
                 writer.session = None;
                 let mut reviewer = writer.clone();
@@ -924,7 +1530,7 @@ mod tests {
         let chosen = engine.state().task(task).unwrap().model.clone();
         assert_eq!(chosen, Some(TaskModel { agent: claude.clone(), id: "opus".into(), effort: None, since: 0 }));
         let model_arg = |engine: &Engine| {
-            let (spec, _) = engine.session_spec(key, true, None).unwrap();
+            let (spec, _) = engine.session_spec(key, true, None, None).unwrap();
             spec.args.windows(2).find(|w| w[0] == "--model").map(|w| w[1].clone())
         };
         // No list: given as it is, the agent tells.

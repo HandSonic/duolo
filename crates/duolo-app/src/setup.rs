@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use duolo_core::{t, tf, AgentKind, UserError};
-use duolo_engine::install::{self, Cause, NodeNeed};
+use duolo_engine::install::{self, Cause, NodeNeed, Tool};
 use duolo_engine::{
-    helpers, npm_install_of, start_fix, start_login_command, start_setup, Account, AccountSource, OutputSink, Registry,
-    Session, SetupStep, Size,
+    helpers, npm_install_of, start_copy_update, start_fix, start_limit_reset, start_login_command, start_setup,
+    Account, AccountSource, OutputSink, Registry, Session, SetupStep, Size,
 };
 use duolo_host::agent_path;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -50,22 +50,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// 开始的这一次：第几次，登录到新账号时还有新账号的文件夹（登录没成功时界面用它删掉）。
+/// The run just started: its number, and signing in to a new account, that one's folder (the UI removes it when signing
+/// in fails). `signs_in`: the account being signed in to ([`Account::id`]); the one new tasks use may change meanwhile.
 #[derive(Debug, serde::Serialize)]
 pub struct SetupRun {
     run: u64,
     account: Option<String>,
+    #[serde(rename = "signsIn", skip_serializing_if = "Option::is_none")]
+    signs_in: Option<String>,
 }
 
 /// How a run ended, for the UI.
 #[derive(Debug, Default, Clone, serde::Serialize)]
 struct Outcome {
     success: bool,
-    /// Why it failed, when known: `nodeNeeded` (checked before installing), `nodeMissing`, `nodeTooOld`, `permission`,
-    /// `network`.
+    /// Why it failed, when known: `nodeNeeded` and `toolTooOld` (checked before installing), `nodeMissing`,
+    /// `nodeTooOld`, `permission`, `network`.
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<&'static str>,
-    /// What goes with the cause: the Node it needs.
+    /// What goes with the cause: the Node, or the other command and its version, it needs.
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
     /// Agents on this computer that could install it instead.
@@ -129,8 +132,8 @@ impl Output {
 
 /// Starts installing (`step` is `install`), updating (`update`) or signing in (`login`) `agent`, signing in the
 /// way task `task`'s chat-mode writer offered (`chatLogin`, its method `method`), or having agent `helper` install it
-/// (`fix`). One still running is ended first. Signing in, `account` is the account (see `Account::id`), `new` a new
-/// one; none: the default account.
+/// (`fix`), or opening it to use a usage-limit reset (`limitReset`). One still running is ended first. Signing in and
+/// resetting, `account` is the account (see `Account::id`), `new` a new one; none: the one new tasks use.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn setup_start(
@@ -151,25 +154,26 @@ pub fn setup_start(
         "update" => SetupStep::Update,
         "chatLogin" => SetupStep::ChatLogin,
         "fix" => SetupStep::Fix,
+        "limitReset" => SetupStep::LimitReset,
         _ => SetupStep::Login,
     };
     let size = Size::new(rows.max(4), cols.max(20));
     let kind = AgentKind(agent);
-    let (account, added) = {
+    let (reader, chosen) = {
         let engine = state.engine();
         engine.available_agent(&kind)?;
-        match account.as_deref() {
-            None | Some("") => (None, None),
-            Some("new") => {
-                let dir = engine.new_account_dir(&kind)?;
-                let added = dir.display().to_string();
-                (Some(Account { dir: Some(dir), source: AccountSource::Duolo }), Some(added))
-            }
-            Some(id) => {
-                let found = engine.accounts_of(&kind)?.into_iter().find(|a| a.id() == id);
-                (Some(found.ok_or(UserError::AccountNotFound)?), None)
-            }
+        (engine.account_reader(&kind)?, engine.chosen_account_id(&kind))
+    };
+    let (account, added) = match account.as_deref() {
+        None if step == SetupStep::Login => (Some(reader.selected(chosen).0), None),
+        None => (None, None),
+        Some("") => (Some(Account::default_account()), None),
+        Some("new") => {
+            let dir = state.engine().new_account_dir(&kind)?;
+            let added = dir.display().to_string();
+            (Some(Account { dir: Some(dir), source: AccountSource::Duolo }), Some(added))
         }
+        Some(id) => (Some(reader.at(id).ok_or(UserError::AccountNotFound)?), None),
     };
     let chat_login = match (step, task, method) {
         (SetupStep::ChatLogin, Some(task), Some(method)) => {
@@ -183,6 +187,11 @@ pub fn setup_start(
         (SetupStep::Fix, None) => return Err(UserError::CommandNotFound { program: kind.0.clone() }.into()),
         _ => None,
     };
+    if step == SetupStep::LimitReset {
+        let id = account.as_ref().map(Account::id).unwrap_or_default();
+        duolo_host::accounts::limit_reset_opened(&state.host, &kind, &id);
+    }
+    let signs_in = account.as_ref().filter(|_| step == SetupStep::Login).map(Account::id);
     let setup = &state.setup;
     let id = setup.next.fetch_add(1, Ordering::Relaxed);
     if let Some((_, Some(mut old))) = lock(&setup.running).replace((id, None)) {
@@ -199,13 +208,22 @@ pub fn setup_start(
                     .map_err(|e| e.to_string())
                     .and_then(|session| run.wait(session).ok_or_default())
             }
+            (SetupStep::LimitReset, ..) => run.limit_reset(&kind, account.as_ref()),
             (SetupStep::Fix, _, Some(helper)) => run.fix(&kind, &helper, &failed),
             (SetupStep::Install | SetupStep::Update, ..) => run.install(&kind, step, account.as_ref(), &failed),
             _ => {
                 let agents = run.agents();
-                start_setup(&agents, &kind, step, account.as_ref(), run.size, run.output.sink(run.size))
-                    .map_err(|e| e.to_string())
-                    .and_then(|session| run.wait(session).ok_or_default())
+                start_setup(
+                    &agents,
+                    &kind,
+                    step,
+                    account.as_ref(),
+                    &run.user_env(&kind),
+                    run.size,
+                    run.output.sink(run.size),
+                )
+                .map_err(|e| e.to_string())
+                .and_then(|session| run.wait(session).ok_or_default())
             }
         };
         let mut outcome = match outcome {
@@ -242,7 +260,7 @@ pub fn setup_start(
         event["run"] = id.into();
         let _ = app.emit(EXIT_EVENT, event);
     });
-    Ok(SetupRun { run: id, account: added })
+    Ok(SetupRun { run: id, account: added, signs_in })
 }
 
 /// Turns "stopped" (None) into an empty error, which ends the run without telling the UI.
@@ -310,12 +328,35 @@ impl Run {
         account: Option<&Account>,
         failed: &Mutex<Option<(String, String)>>,
     ) -> Result<Outcome, String> {
-        let agents = self.agents();
+        let mut agents = self.agents();
         // An update that installs again needs the same Node.
         let installs = step == SetupStep::Install
             || (step == SetupStep::Update && agents.get(kind).is_ok_and(|p| p.updates_by_installing()));
-        if let (true, Some(npm)) = (installs, npm_install_of(&agents, kind)) {
+        let name = agents.get(kind).map(|p| p.name().to_string()).unwrap_or_else(|_| kind.0.clone());
+        let mut along = None;
+        if installs && npm_install_of(&agents, kind).is_some() {
             self.output.say(&t("setup.checkingNode"));
+            agents = install::matched(agents, kind);
+            let mut tools = install::tools(&agents, kind);
+            // As with Node below: the user may just have installed it.
+            if tools.iter().any(|(_, tool)| *tool != Tool::Met) && agent_path::refresh_path() {
+                tools = install::tools(&agents, kind);
+            }
+            if let Some((old, _)) = tools.iter().find(|(_, tool)| *tool == Tool::TooOld) {
+                let need = format!("{} {}", old.command, old.minimum_version.as_deref().unwrap_or_default());
+                let why = tf("setup.cause.toolTooOld", &[("agent", &name), ("need", &need)]);
+                *lock(failed) = Some((kind.0.clone(), format!("{}\n{why}", self.output.text().trim_end())));
+                return Ok(Outcome::failed("toolTooOld", Some(need)));
+            }
+            tools.retain(|(_, tool)| *tool == Tool::Missing);
+            if !tools.is_empty() {
+                let packages: Vec<&str> = tools.iter().map(|(need, _)| need.package.as_str()).collect();
+                agents = install::with_packages(agents, kind, &packages);
+                let commands: Vec<&str> = tools.iter().map(|(need, _)| need.command.as_str()).collect();
+                along = Some(tf("setup.alsoInstalls", &[("agent", &name), ("tool", &commands.join(", "))]));
+            }
+        }
+        if let (true, Some(npm)) = (installs, npm_install_of(&agents, kind)) {
             let ranges = install::node_ranges(&npm.packages);
             let mut have = install::user_node();
             // Told to install Node, the user may just have (nvm changes only the login shell's PATH): read it again.
@@ -328,7 +369,6 @@ impl Run {
                     Some((Outcome::failed("nodeMissing", None), t("setup.cause.nodeMissing")))
                 }
                 NodeNeed::Missing { need } | NodeNeed::TooOld { need, .. } => {
-                    let name = agents.get(kind).map(|p| p.name().to_string()).unwrap_or_else(|_| kind.0.clone());
                     let why = tf("setup.cause.nodeNeeded", &[("agent", &name), ("need", &need)]);
                     Some((Outcome::failed("nodeNeeded", Some(need)), why))
                 }
@@ -343,19 +383,28 @@ impl Run {
             }
         }
         self.output.clear();
-        let session = start_setup(&agents, kind, step, account, self.size, self.output.sink(self.size))
-            .map_err(|e| e.to_string())?;
-        let outcome = self.wait(session).ok_or_default()?;
+        if let Some(along) = along {
+            self.output.say(&along);
+        }
+        let session =
+            start_setup(&agents, kind, step, account, &self.user_env(kind), self.size, self.output.sink(self.size))
+                .map_err(|e| e.to_string())?;
+        let mut outcome = self.wait(session).ok_or_default()?;
+        if outcome.success {
+            agent_path::refresh_path();
+            // The program may run from a copy of its own that the install left as it was.
+            let copy = installs.then(|| start_copy_update(&agents, kind, self.size, self.output.sink(self.size)));
+            if let Some(session) = copy.transpose().map_err(|e| e.to_string())?.flatten() {
+                outcome = self.wait(session).ok_or_default()?;
+            }
+        }
         let printed = self.output.text();
         // Kept when it succeeds too: the command may still not be found, and what it printed says where it went.
         *lock(failed) = Some((kind.0.clone(), install::last_lines(&printed, PROMPT_LINES, PROMPT_CHARS)));
-        if outcome.success {
-            agent_path::refresh_path();
-            // `curl … | sh` ends well when the download failed (the shell was given nothing to run): why, when it
-            // still isn't found.
-            if agents.get(kind).is_ok_and(|p| p.is_installed()) {
-                return Ok(outcome);
-            }
+        // `curl … | sh` ends well when the download failed (the shell was given nothing to run): why, when it still
+        // isn't found, or can't be run.
+        if outcome.success && agents.get(kind).is_ok_and(duolo_engine::agent_usable_now) {
+            return Ok(outcome);
         }
         let cause = install::diagnose(&printed).map(|cause| match cause {
             Cause::NodeMissing => "nodeMissing",
@@ -364,6 +413,22 @@ impl Run {
             Cause::Network => "network",
         });
         Ok(cause.map_or(outcome, |cause| Outcome::failed(cause, None)))
+    }
+
+    fn user_env(&self, kind: &AgentKind) -> duolo_core::UserEnv {
+        let file = self.app.state::<AppState>().paths().settings_file();
+        duolo_core::Settings::load(&file).unwrap_or_default().env_for(&kind.0)
+    }
+
+    /// `kind` opens as `account`, with its command for using a usage-limit reset.
+    fn limit_reset(&self, kind: &AgentKind, account: Option<&Account>) -> Result<Outcome, String> {
+        let dir = self.app.state::<AppState>().paths().root().join("setup-help");
+        let account = account.cloned().unwrap_or_else(Account::default_account);
+        let sink = self.output.sink(self.size);
+        let set = self.user_env(kind);
+        let session = start_limit_reset(&self.agents(), kind, &account, &set, &dir, self.size, sink)
+            .map_err(|e| format!("{e:#}"))?;
+        self.wait(session).ok_or_default()
     }
 
     /// `helper` installs `kind`, told what failed; then what it installed is looked for.
@@ -376,8 +441,9 @@ impl Run {
         let agents = self.agents();
         let prompt = fix_prompt(&agents, kind, failed);
         let dir = self.app.state::<AppState>().paths().root().join("setup-help");
-        let session = start_fix(&agents, helper, &prompt, &dir, self.size, self.output.sink(self.size))
-            .map_err(|e| e.to_string())?;
+        let session =
+            start_fix(&agents, helper, &self.user_env(helper), &prompt, &dir, self.size, self.output.sink(self.size))
+                .map_err(|e| e.to_string())?;
         let outcome = self.wait(session).ok_or_default()?;
         agent_path::refresh_path();
         Ok(outcome)
@@ -425,17 +491,23 @@ pub async fn setup_ai_prompt(state: State<'_, AppState>, agent: String) -> Res<S
     tauri::async_runtime::spawn_blocking(move || fix_prompt(&agents, &AgentKind(agent), &failed)).await.or_internal()
 }
 
-/// 现在登录了没有（登录过程中界面隔一会儿问一次）：`account` 是登录的账号，没有时是默认账号。不知道时为 null。
+/// Whether it is signed in now (the UI asks now and then while signing in): `account` as in [`setup_start`]. Null when
+/// that can't be told.
 #[tauri::command]
 pub async fn setup_signed_in(state: State<'_, AppState>, agent: String, account: Option<String>) -> Res<Option<bool>> {
-    let agents = state.engine().agents().clone();
     let kind = AgentKind(agent);
-    tauri::async_runtime::spawn_blocking(move || match account.filter(|a| !a.is_empty()) {
-        None => duolo_engine::signed_in(&agents, &kind),
-        Some(dir) => {
-            let account = Account { dir: Some(dir.into()), source: AccountSource::Duolo };
-            duolo_engine::account_status(&agents, &kind, &account).signed_in
-        }
+    let (agents, reader, chosen, set) = {
+        let engine = state.engine();
+        let chosen = engine.chosen_account_id(&kind);
+        (engine.agents().clone(), engine.account_reader(&kind)?, chosen, engine.user_env(&kind))
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let account = match account {
+            None => reader.selected(chosen).0,
+            Some(id) if id.is_empty() => Account::default_account(),
+            Some(dir) => Account { dir: Some(dir.into()), source: AccountSource::Duolo },
+        };
+        duolo_engine::account_status(&agents, &kind, &account, &set).signed_in
     })
     .await
     .or_internal()

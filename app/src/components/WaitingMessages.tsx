@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUp, GripVertical, Pencil, X } from "lucide-react";
 
 import { useT } from "../i18n";
@@ -25,13 +25,16 @@ export function WaitingMessages({
   const t = useT();
   const [busy, setBusy] = useState<number | null>(null);
   // The one being dragged, and the one it would go before (null: behind all).
-  const [drag, setDrag] = useState<{ id: number; before: number | null } | null>(null);
+  const [drag, setDrag] = useState<{ id: number; pointer: number; before: number | null } | null>(null);
   const rows = useRef(new Map<number, HTMLElement>());
   const waiting = agent.waiting ?? [];
-  if (waiting.length === 0) return null;
-
   // Those the agent was handed already come first and stay where they are.
   const movable = waiting.filter((m) => m.movable);
+  // A new snapshot can remove the handle that captured the pointer before it is released.
+  const lost = drag && (movable.length < 2 || !movable.some((m) => m.id === drag.id));
+  useEffect(() => { if (lost) setDrag(null); }, [lost]);
+  if (waiting.length === 0) return null;
+
   const ref = { task, agent: agent.id };
   const act = (message: WaitingMessage, action: () => Promise<unknown>) => {
     setBusy(message.id);
@@ -75,16 +78,20 @@ export function WaitingMessages({
                 aria-label={t("chat.moveWaiting")}
                 disabled={busy !== null}
                 onPointerDown={(e) => {
-                  if (e.button !== 0) return;
+                  if (e.button !== 0 || drag) return;
                   e.currentTarget.setPointerCapture(e.pointerId);
-                  setDrag({ id: message.id, before: message.id });
+                  setDrag({ id: message.id, pointer: e.pointerId, before: message.id });
                 }}
-                onPointerMove={(e) => drag && setDrag({ id: drag.id, before: dropAt(e.clientY) })}
-                onPointerUp={() => {
+                onPointerMove={(e) => {
+                  if (drag?.id === message.id && drag.pointer === e.pointerId) setDrag({ ...drag, before: dropAt(e.clientY) });
+                }}
+                onPointerUp={(e) => {
+                  if (drag?.id !== message.id || drag.pointer !== e.pointerId) return;
                   setDrag(null);
-                  if (drag) move(message, drag.before);
+                  move(message, drag.before);
                 }}
-                onPointerCancel={() => setDrag(null)}
+                onLostPointerCapture={(e) => { if (drag?.pointer === e.pointerId) setDrag(null); }}
+                onPointerCancel={(e) => { if (drag?.pointer === e.pointerId) setDrag(null); }}
                 onKeyDown={(e) => {
                   const at = movable.indexOf(message);
                   if (e.key === "ArrowUp" && at > 0) move(message, movable[at - 1].id);
