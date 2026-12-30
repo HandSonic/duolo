@@ -361,18 +361,18 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     }
   };
 
-  const sendText = async (value: string, includeContext = false) => {
+  const sendText = async (value: string) => {
     const said = value.trim();
     if (!pics.ready || (!said && pics.images.length === 0)) return;
-    const refs = includeContext ? workspace.refs : [];
-    if (includeContext && (workspace.unavailable || workspace.notice)) {
+    const refs = workspace.refs;
+    if (workspace.unavailable || workspace.notice) {
       onError(workspace.unavailable || workspace.notice);
       workspace.setNotice("");
       return;
     }
     const lookup = !task.host && referenceBytes(refs) > 2048;
-    const message = includeContext && !lookup ? workspace.message(said) : said;
-    const restore = includeContext ? workspace.take() : undefined;
+    const message = lookup ? said : workspace.message(said);
+    const restore = workspace.take();
     picker.close();
     slash.close();
     const images = pics.take();
@@ -394,10 +394,10 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
   useEffect(() => {
     if (!sendWhenReady.current || !pics.ready) return;
     sendWhenReady.current = false;
-    void sendText(textRef.current, true);
+    void sendText(textRef.current);
   }, [pics.ready, text]);
   const sendable = pics.ready && (!!text.trim() || pics.images.length > 0);
-  const send = () => sendText(text, true);
+  const send = () => sendText(text);
   const stop = () => void run({ type: "interrupt", task: task.id });
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -466,7 +466,7 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
           ))}
           {showEarlier && earlier.length > 0 && <div className="chat-divider">{t("bot.newConversation")}</div>}
           {bot && welcome && !showEarlier && (
-            <BotHome bot={bot} onSend={(value) => void sendText(value)} onPrefill={prefill} onError={onError} />
+            <BotHome bot={bot} onSend={(text) => void run({ type: "send_message", task: task.id, text })} onPrefill={prefill} onError={onError} />
           )}
           {!bot && items.length === 0 && !draft?.text && (
             <p className="chat-empty">
