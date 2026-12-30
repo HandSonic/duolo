@@ -180,12 +180,12 @@ export function Grid({ label, columns, rows, selected, onSelect, cursor, onCurso
       tabIndex={0}
       onKeyDown={key}
       onMouseDown={(e) => {
-        if ((e.target as Element).closest("button, input, th")) return;
+        if ((e.target as Element).closest("button, input, textarea, th")) return;
         const cell = at(e);
         if (cell) press(e, cell);
       }}
       onDoubleClick={(e) => {
-        const cell = (e.target as Element).closest("button, input") ? null : at(e);
+        const cell = (e.target as Element).closest("button, input, textarea") ? null : at(e);
         if (cell) edit(cell);
       }}
       onContextMenu={(e) => {
@@ -290,7 +290,8 @@ const Row = memo(function Row({ row, index, columns, picked, cursor, editing, st
 });
 
 function CellBox({ start, label, finish }: { start: string; label: string; finish: RowActions["finish"] }) {
-  const input = useRef<HTMLInputElement>(null);
+  const Box = /[\r\n]/.test(start) ? "textarea" : "input";
+  const input = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const done = useRef(false);
   const end = (value: string | null, move?: number) => {
     if (done.current) return;
@@ -302,8 +303,8 @@ function CellBox({ start, label, finish }: { start: string; label: string; finis
     input.current?.select();
   }, []);
   return (
-    <input
-      ref={input}
+    <Box
+      ref={(el: typeof input.current) => { input.current = el; }}
       className="db-cell-box"
       aria-label={label}
       defaultValue={start}
@@ -316,6 +317,7 @@ function CellBox({ start, label, finish }: { start: string; label: string; finis
         e.stopPropagation();
         if (composing(e.nativeEvent)) return;
         if (e.key === "Escape") end(null);
+        else if (e.key === "Enter" && e.shiftKey && Box === "textarea") return;
         else if (e.key === "Enter") end(e.currentTarget.value);
         else if (e.key === "Tab") end(e.currentTarget.value, e.shiftKey ? -1 : 1);
         else return;
