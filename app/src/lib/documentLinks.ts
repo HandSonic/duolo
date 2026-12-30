@@ -104,7 +104,7 @@ export function bindDocuments(
         if (document.text || document.preview) view(document, line);
         else await outside(path);
       } catch (err) {
-        onError(err);
+        if (call === latest) onError(err);
       }
     });
     const open = (path: string) => {
