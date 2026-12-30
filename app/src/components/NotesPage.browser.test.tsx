@@ -324,6 +324,23 @@ it("marks a note whose changes were refused when it was left", async () => {
   expect(rows().some((r) => r.querySelector(".notes-unsaved"))).toBe(true);
 });
 
+it("uses the selected preview mode when returning to a note created here", async () => {
+  await act(async () => root.render(<Page />));
+  await act(async () => button("New note").click());
+  await shows("");
+  await type("# Shopping");
+  await act(async () => button("Preview").click());
+  const heading = () => host.querySelector(".files-doc h1")?.textContent;
+  await until(() => heading() === "Shopping" && titles().includes("Shopping"));
+  const open = (title: string) =>
+    act(async () => [...host.querySelectorAll<HTMLButtonElement>(".notes-row-open")].find((r) => r.textContent?.includes(title))!.click());
+  await open("Ideas");
+  await until(() => heading() === "Ideas");
+  await open("Shopping");
+  await until(() => heading() === "Shopping");
+  expect(host.querySelector(".cm-editor")).toBeNull();
+});
+
 it("follows a link in a note's preview to another note", async () => {
   disk[`${DIR}/ideas.md`] = "[the plan](work/plan.md)\n";
   disk[`${DIR}/work/plan.md`] = "# Plan\n";

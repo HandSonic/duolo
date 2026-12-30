@@ -468,6 +468,21 @@ it("says once that a file is gone, and in its place", async () => {
   expect(host.querySelector(".files-viewer")?.textContent).toContain("notes.txt");
 });
 
+it("uses the selected preview mode when returning to a file created here", async () => {
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="New file"]')!.click());
+  await giveName("plan.md");
+  await editorShown();
+  await type("# Plan");
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Preview"]')!.click());
+  await until(() => host.querySelector(".files-doc h1")?.textContent === "Plan");
+  await open("notes.txt");
+  await act(async () => row("plan.md").click());
+  await until(() => host.querySelector(".files-doc h1")?.textContent === "Plan");
+  expect(host.querySelector(".cm-editor")).toBeNull();
+  expect(unsavedOf(task, "plan.md")?.content).toBe("# Plan");
+});
+
 it("draws only the beginning of a long Markdown file", async () => {
   disk["README.md"] = Array.from({ length: 5000 }, (_, i) => `- item ${i + 1}`).join("\n");
   await render();

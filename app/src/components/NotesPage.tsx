@@ -29,6 +29,8 @@ const LAST_KEY = "duolo.notes.last";
 interface Shown {
   path: string;
   note: boolean;
+  /** Opened by New note, only until the next selection. */
+  fresh?: boolean;
   /** The line a link pointed at, and a number that tells the times one was followed apart. */
   line?: number;
   opened?: number;
@@ -63,7 +65,6 @@ export function NotesPage({
   const [query, setQuery] = useState("");
   const [files, setFiles] = useState(openedFiles);
   const [shown, setShown] = useState<Shown | null>(lastShown);
-  const [fresh, setFresh] = useState<string | null>(null);
   const [naming, setNaming] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] } | null>(null);
   const [sending, setSending] = useState(false);
@@ -157,8 +158,7 @@ export function NotesPage({
         return onError(err);
       }
       setQuery("");
-      setFresh(name);
-      show({ path: name, note: true });
+      show({ path: name, note: true, fresh: true });
       return void load();
     }
   }, [notesPlace, show, load, onError]);
@@ -173,7 +173,7 @@ export function NotesPage({
     path: place && shown ? shown.path : null,
     line: shown?.line,
     opened: shown?.opened,
-    fresh: !!shown?.note && fresh === shown.path,
+    fresh: shown?.fresh,
     stamp: "",
     prefs,
     setPrefs,
@@ -425,7 +425,7 @@ export function NotesPage({
         </div>
         <div className="files-viewer">
           {shown && place ? (
-            <DocumentPane doc={doc} prefs={prefs} focus={fresh === shown.path} onOpenOutside={(path) => void api.openDocument(path, place).catch(onError)} />
+            <DocumentPane doc={doc} prefs={prefs} focus={shown.fresh} onOpenOutside={(path) => void api.openDocument(path, place).catch(onError)} />
           ) : (
             <div className="files-empty">
               <SquarePen size={22} strokeWidth={1.5} className="dim" />
