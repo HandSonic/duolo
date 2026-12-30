@@ -1129,7 +1129,7 @@ pub(crate) fn continue_message(from: &str, to: &str, limit: bool) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Engine {
     /// The start of `key` with account `to` just failed, and is due to be tried again.
     pub(crate) fn retry_soon(&mut self, key: AgentKey, from: &str, to: &Account) {
