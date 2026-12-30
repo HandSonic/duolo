@@ -212,6 +212,48 @@ it("watches a review in the background, and sends its failed checks to the agent
   expect(action.mock.calls.some((c) => c[3].kind === "fix")).toBe(false);
 });
 
+it("keeps an unsaved line comment across a diff error and retry for the same file", async () => {
+  vi.mocked(api.fileDiff).mockResolvedValue({
+    binary: false, tooLarge: false, truncated: false,
+    hunks: [{ section: "", oldStart: 0, newStart: 1, lines: [{ kind: "added", old: null, new: 1, text: "CREATE TABLE items;" }] }],
+  });
+  const draw = (stamp: string) => act(async () => root.render(
+    <ChangesPanel task={task} stamp={stamp} width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={vi.fn()} />,
+  ));
+  await draw("first");
+  act(() => host.querySelector<HTMLElement>(".diff-num.is-new")!.click());
+  const editor = () => host.querySelector<HTMLTextAreaElement>(".diff-compose textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), "unsaved");
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  vi.mocked(api.taskChanges).mockResolvedValueOnce({ ...changes });
+  vi.mocked(api.fileDiff).mockRejectedValueOnce("could not refresh the diff");
+  await draw("reload");
+  expect(host.querySelector(".changes-diff [role=alert]")?.textContent).toContain("could not refresh the diff");
+  await draw("retry");
+  expect(editor().value).toBe("unsaved");
+  expect(host.querySelector(".changes-diff [role=alert]")).toBeNull();
+});
+
+it("ignores late diff errors and replaces loading with the selected file's error", async () => {
+  let reject!: (err: unknown) => void;
+  const onError = vi.fn();
+  vi.mocked(api.fileDiff).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await act(async () => root.render(<ChangesPanel task={task} stamp="" width="600px" onClose={vi.fn()} onCloseTask={vi.fn()} onSent={vi.fn()} onError={onError} />));
+  const pick = (i: number) => act(async () => host.querySelectorAll<HTMLButtonElement>(".changes-file")[i].click());
+  await pick(1);
+  await act(async () => reject("obsolete diff"));
+  expect(onError).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain("obsolete diff");
+  vi.mocked(api.fileDiff).mockRejectedValueOnce("current diff failed");
+  await pick(2);
+  expect(host.querySelector(".changes-diff [role=alert]")?.textContent).toContain("current diff failed");
+  expect(host.querySelector(".changes-diff")?.textContent).not.toContain("Loading");
+  await pick(0);
+  expect(host.querySelector(".changes-diff [role=alert]")).toBeNull();
+});
+
 it("keeps an open review on the commit shown, and takes a newer push only when asked", async () => {
   const pr = { ...prs[0].pr!, forge: "gitlab" as const, url: "http://localhost:8930/a/b/-/merge_requests/4", head: "aaaa1111", base: "main" };
   vi.mocked(api.taskPullRequests).mockResolvedValue([{ ...prs[0], name: "", pr }]);

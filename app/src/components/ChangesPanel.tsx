@@ -156,12 +156,17 @@ export function ChangesPanel({
   };
   useEffect(load, [task.id, task.base, stamp]);
 
+  const [diffError, setDiffError] = useState<string | null>(null);
   const file = changes?.files.find((f) => f.path === picked) ?? null;
   useEffect(() => {
     setDiff(null);
+    setDiffError(null);
     if (!changes || !file) return;
     let alive = true;
-    api.fileDiff(task.id, changes.from, changes.to, file.path, file.oldPath).then((d) => alive && setDiff(d), onError);
+    api.fileDiff(task.id, changes.from, changes.to, file.path, file.oldPath).then(
+      (d) => alive && setDiff(d),
+      (err) => alive && setDiffError(errorMessage(t, err)),
+    );
     return () => {
       alive = false;
     };
@@ -239,6 +244,7 @@ export function ChangesPanel({
                   key={file.path}
                   file={file}
                   diff={diff}
+                  error={diffError}
                   comments={comments.filter((c) => c.path === file.path)}
                   onAdd={(c) => keepDrafts(task.id, [...draftsOf(task.id).comments, c])}
                   onRemove={remove}
