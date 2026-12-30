@@ -61,6 +61,29 @@ it("says when changes are too large to keep, and never brings back older ones", 
   expect(isKept(task, "big.json")).toBe(true);
 });
 
+it.each([2_000_000, 1_450_000])("keeps a pending edit when %i more characters cannot fit in the same flush", (size) => {
+  setUnsaved(task, "existing.txt", { content: "a".repeat(100_000), version: "v" });
+  setUnsaved(task, "first.txt", { content: "one", version: "v" });
+  setUnsaved(task, "first.txt", { content: "two", version: "v" });
+  setUnsaved(other, "huge.txt", { content: "x".repeat(size), version: null });
+  expect(isKept(task, "first.txt")).toBe(true);
+  expect(isKept(other, "huge.txt")).toBe(false);
+  resetUnsaved({ reload: true });
+  expect(unsavedOf(task, "existing.txt")?.content).toHaveLength(100_000);
+  expect(unsavedOf(task, "first.txt")?.content).toBe("two");
+  expect(unsavedOf(other, "huge.txt")).toBeUndefined();
+});
+
+it("does not exceed the storage budget when two pending edits grow together", () => {
+  setUnsaved(task, "a.txt", { content: "a", version: "v" });
+  setUnsaved(task, "b.txt", { content: "b", version: "v" });
+  setUnsaved(task, "a.txt", { content: "a".repeat(800_000), version: "v" });
+  setUnsaved(task, "b.txt", { content: "b".repeat(800_000), version: "v" });
+  resetUnsaved({ reload: true });
+  expect(unsavedIn(task)).toHaveLength(1);
+  expect(unsavedOf(task, unsavedIn(task)[0])?.content).toHaveLength(800_000);
+});
+
 it("tells the other panes showing a file of each change, not the one that made it", () => {
   const one = vi.fn();
   const two = vi.fn();
