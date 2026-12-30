@@ -2689,7 +2689,7 @@ impl Engine {
     }
 
     /// As when no Enter pressed so far is waited for any more ([`AWAITING_WORKING_WINDOW`]).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn stop_awaiting_reports(&mut self, key: AgentKey) {
         let long_ago = Instant::now().checked_sub(AWAITING_WORKING_WINDOW).unwrap();
         let waiting = self.live.enters.get_mut(&key).into_iter().flat_map(|turns| turns.waiting.iter_mut());
@@ -3582,6 +3582,7 @@ pub(crate) mod tests {
     }
 
     /// [`crate::ops::follow_chosen_account`], for a test that holds the engine itself.
+    #[cfg(unix)]
     fn follow(engine: &mut Engine, task: duolo_core::TaskId, account: &str) -> anyhow::Result<()> {
         let accounts = engine.accounts_of(&engine.writer_kind(task).unwrap())?;
         engine.follow_chosen_account(engine.writer_key(task)?, account, &accounts, false)
