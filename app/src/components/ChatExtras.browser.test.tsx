@@ -12,6 +12,7 @@ import { findText } from "./ChatFind";
 import { commandAt, matching } from "./ChatCommands";
 import { patchLines } from "./ToolCall";
 import { forgetDrafts, TaskContext } from "./TaskContext";
+import { useVoice, type VoiceTarget } from "../lib/voice";
 import "../styles.css";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -326,4 +327,30 @@ it("numbers the lines of a patch", () => {
     ["context", 9, 10],
     ["deleted", 10, undefined],
   ]);
+});
+
+it("inserts voice text at the draft caret from before the recording preview", async () => {
+  const task = { id: 7, inPlace: true, agents: [base] } as unknown as Task;
+  vi.spyOn(api, "taskEvents").mockResolvedValue([]);
+  vi.spyOn(api, "requestSystemPermission").mockResolvedValue("granted");
+  vi.spyOn(api, "voiceStart").mockResolvedValue(undefined);
+  vi.spyOn(api, "voiceFinish").mockResolvedValue({ raw: "again", organized: null });
+  let target: VoiceTarget | null = null;
+  const setTarget = (next: VoiceTarget | null) => { target = next; };
+  let active!: Voice;
+  function Chat() {
+    active = useVoice({ ready: true, context: {}, target: () => target, onError, onInserted: vi.fn(), onNoTarget: vi.fn() });
+    return <TaskContext task={task}>
+      <ChatView task={task} agent={base} voice={active} setVoiceTarget={setTarget} onError={onError} />
+    </TaskContext>;
+  }
+  await act(async () => root.render(<Chat />));
+  await type("Check before release");
+  const box = one(".chat-input textarea") as HTMLTextAreaElement;
+  box.setSelectionRange(5, 5);
+  await act(async () => active.toggle());
+  expect(active.phase.kind).toBe("recording");
+  expect(box.readOnly).toBe(true);
+  await act(async () => active.finish(false));
+  expect(box.value).toBe("Check again before release");
 });

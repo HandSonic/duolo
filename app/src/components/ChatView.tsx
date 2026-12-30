@@ -268,13 +268,19 @@ export function ChatView({ task, agent, voice, setVoiceTarget, bot, onHandoff, o
     if (agent.status === "not_started" && !starting && !failure) void start();
   }, [agent.status, task.id, agent.id]);
 
-  // 语音文字插到光标处；"插入并发送"时连同输入框里已有的一起发出去。
+  // Showing the live transcript changes the textarea's selection. Remember the caret before recording starts.
   useEffect(() => {
+    let caret: { text: string; at: number } | undefined;
     setVoiceTarget({
       kind: "text",
+      begin: () => {
+        const el = input.current;
+        caret = el ? { text: textRef.current, at: el.selectionStart } : undefined;
+      },
       insert: (said, submit) => {
         const el = input.current;
-        const at = el?.selectionStart ?? textRef.current.length;
+        const at = caret?.text === textRef.current ? caret.at : el?.selectionStart ?? textRef.current.length;
+        caret = undefined;
         const before = textRef.current.slice(0, at);
         const glue = before && !/\s$/.test(before) ? " " : "";
         const next = before + glue + said + textRef.current.slice(at);
