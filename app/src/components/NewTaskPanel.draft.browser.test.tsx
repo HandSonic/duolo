@@ -577,6 +577,37 @@ describe("new task panel draft", () => {
     expect(onCreate.mock.calls[0]).toMatchObject(["a", "", { repo: "/work/a/web", repos: ["/work/a/api"], base: null, bases: {} }]);
   });
 
+  it("only changes the main repository on a completed drag", async () => {
+    reposA = ["/work/a/api", "/work/a/web"];
+    const host = await open();
+    const toggle = () => act(async () => host.querySelector<HTMLButtonElement>(".chip[title='Repositories to change']")!.click());
+    const primary = () => host.querySelector(".repo-pill")!.firstChild!.textContent;
+    const down = () => act(() => {
+      host.querySelector(".scope-grip")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    const move = () => act(() => { window.dispatchEvent(new MouseEvent("mousemove", { clientY: window.innerHeight })); });
+    const up = () => act(() => { window.dispatchEvent(new MouseEvent("mouseup")); });
+    await toggle();
+    down();
+    up();
+    expect(primary()).toBe("api");
+    down();
+    move();
+    act(() => { input(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    up();
+    expect(primary()).toBe("api");
+    await toggle();
+    down();
+    move();
+    act(() => { window.dispatchEvent(new Event("blur")); });
+    up();
+    expect(primary()).toBe("api");
+    down();
+    move();
+    up();
+    expect(primary()).toBe("web");
+  });
+
   it("keeps each repository's branch when the order changes", async () => {
     reposA = ["/work/a/api", "/work/a/web"];
     const onCreate = vi.fn(async () => true);
