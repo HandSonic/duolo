@@ -104,30 +104,15 @@ struct TaskPanelSheet: View {
     }
 }
 
-/// The task page's empty-input hints (`ComposerHint`), the apps button drawn where a line names it.
-@MainActor
-func composerHints(_ order: [ComposerHint], _ t: Localizer) -> [Text] {
-    order.map { hint in
-        switch hint {
-        case .say: appsText(t("mobile.composer"))
-        case .terminal: appsText(t("mobile.hint.terminal", ["icon": appsMark]))
-        case .handoff: appsText(t("mobile.hint.handoff", ["icon": appsMark]))
-        case .changes: appsText(t("mobile.hint.changes", ["icon": appsMark]))
-        case .deliver: appsText(t("mobile.hint.deliver", ["icon": appsMark]))
-        case .images: appsText(t("mobile.hint.images", ["icon": appsMark]))
-        }
-    }
-}
-
 /// Stands for the apps button in a translated line (its `{icon}`), until `appsText` draws the button there.
 let appsMark = "\u{FFFC}"
 
-/// A line naming the apps button (`appsMark`), with the button drawn there.
+/// A line naming the apps button (`appsMark`), with the button drawn there, lowered to the middle of the words beside it.
 func appsText(_ text: String) -> Text {
     let parts = text.components(separatedBy: appsMark)
     var line = Text(parts[0])
     for part in parts.dropFirst() {
-        line = line + Text(Image("apps")).baselineOffset(-1) + Text(part)
+        line = line + Text(Image("apps")).baselineOffset(-2.5) + Text(part)
     }
     return line
 }
