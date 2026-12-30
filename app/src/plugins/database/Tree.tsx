@@ -150,7 +150,10 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
               aria-label={t("db.filterTables")}
               spellCheck={false}
               onChange={(e) => find(e.target.value)}
-              onBlur={(e) => !e.currentTarget.value && setSearching(false)}
+              onBlur={(e) => {
+                choice.current++;
+                if (!e.currentTarget.value) setSearching(false);
+              }}
               onKeyDown={(e) => {
                 if (composing(e.nativeEvent)) return;
                 if (e.key === "Escape") {
@@ -177,7 +180,11 @@ export function Tree({ connections, linked, connection, catalog, saved, current,
         {queries.length > 0 && <div className="db-cap">{t("db.savedQueries")}</div>}
         {queries.map((sql) => (
           <div key={sql} className="db-item">
-            <button title={sql} onClick={() => onSql(sql)}>
+            <button title={sql} onClick={() => {
+              // A saved query is available even while Enter is still waiting for the first matching table.
+              choice.current++;
+              onSql(sql);
+            }}>
               <Star size={13} strokeWidth={1.75} />
               <span className="ellipsis">{sql.replace(/\s+/g, " ")}</span>
             </button>

@@ -116,8 +116,10 @@ export function Connect({
   const file = driver?.defaultPort === null;
   const driverName = driver?.name ?? fields.kind;
   const kinds = allKinds ? drivers : drivers.filter((d, i) => i < COMMON || d.kind === fields.kind);
-  /** A change makes an earlier test result stale. */
+  /** A change makes an earlier test stale, even if it hasn't finished yet. */
+  const revision = useRef(0);
   const set = (patch: Partial<Fields>) => {
+    revision.current++;
     setFields((f) => ({ ...f, ...patch }));
     setChecked(null);
     setError("");
@@ -201,13 +203,17 @@ export function Connect({
     return linkedTo.length ? t("db.removeNoteLinked", { projects: linkedTo.join(", ") }) : t("db.removeNote");
   };
   const work = async (kind: "test" | "save") => {
+    const tested = revision.current;
     setBusy(kind);
     setError("");
     try {
-      if (kind === "test") setChecked(await db.test(editing?.id ?? null, target(), secrets()));
-      else if (editing) saved(await db.update(editing.id, name.trim(), target(), secrets()));
+      if (kind === "test") {
+        const result = await db.test(editing?.id ?? null, target(), secrets());
+        if (revision.current === tested) setChecked(result);
+      } else if (editing) saved(await db.update(editing.id, name.trim(), target(), secrets()));
       else saved(await db.add(project ? [project.id] : links, name.trim(), target(), secrets()));
     } catch (err) {
+      if (kind === "test" && revision.current !== tested) return;
       setChecked(null);
       setError(errorMessage(t, err));
     } finally {

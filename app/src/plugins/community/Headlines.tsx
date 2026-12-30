@@ -15,22 +15,26 @@ export function Headlines({ api }: { api: CommunityApi }) {
   const [items, setItems] = useState<Headline[] | null>(fresh);
   const [error, setError] = useState<string | null>(null);
 
-  const load = () => {
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
     setError(null);
+    setItems(fresh);
+    if (fresh) return;
+    // A different tab or language may already have loaded a newer list.
+    let live = true;
     api.headlines().then((list) => {
+      if (!live) return;
       cache = { at: Date.now(), locale, items: list };
       setItems(list);
-    }, (e) => setError(errorMessage(t, e)));
-  };
-  useEffect(() => {
-    if (!fresh) load();
-  }, [api, locale]);
+    }, (e) => live && setError(errorMessage(t, e)));
+    return () => { live = false; };
+  }, [api, locale, retry]);
 
   if (error) {
     return (
       <div className="community-empty">
         <p>{error}</p>
-        <button className="btn small" onClick={load}>{t("community.retry")}</button>
+        <button className="btn small" onClick={() => setRetry((n) => n + 1)}>{t("community.retry")}</button>
       </div>
     );
   }

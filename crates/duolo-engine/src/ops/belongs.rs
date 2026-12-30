@@ -531,7 +531,7 @@ mod tests {
 
         // Nor is it named as what a task in a worktree of it changes: agents would be told to trust all of it.
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = duolo_core::paths::real(dir.path()).unwrap();
         let (dotfiles, tree) = (root.join("home"), root.join("trees/dot"));
         std::fs::create_dir_all(&dotfiles).unwrap();
         duolo_git::init_repo(&dotfiles).unwrap();

@@ -1521,9 +1521,11 @@ mod tests {
             let waits = |choose, signed_out| {
                 said(AccountNoteView::Waiting { seq: 18, agent: "Test".into(), until: None, choose, signed_out })
             };
-            assert!(waits(false, false).contains("on every account"));
-            assert!(waits(false, true).contains("sign in again"), "{}", waits(false, true));
-            assert!(waits(true, true).contains("choose an account"), "{}", waits(true, true));
+            // In the language of the computer the test runs on.
+            let text = |key: &str| duolo_core::tf(key, &[("agent", &"Test")]);
+            assert_eq!(waits(false, false), text("notify.quotaWait"));
+            assert_eq!(waits(false, true), text("accountNote.waitingSignedOut"));
+            assert_eq!(waits(true, true), text("accountNote.choose"));
             let row = &mut snapshot.projects[0].tasks[0];
             row.account = Some("next".into());
             row.account_note = Some(AccountNoteView::Failed { seq: 19, agent: "Test".into(), to: "next".into() });

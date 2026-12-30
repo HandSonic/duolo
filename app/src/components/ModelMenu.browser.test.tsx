@@ -128,6 +128,18 @@ describe("ModelMenu", () => {
     expect(items().map((i) => i.textContent)).not.toContainEqual(expect.stringContaining("kilo/a"));
   });
 
+  it("rechecks a terminal selection when an empty chat-only catalog fills in", async () => {
+    const { picks } = await render(
+      (refresh) => refresh === "never" ? models({ terminal: false, models: [] }) : models({ terminal: false }),
+      "terminal",
+      { id: "haiku", typed: false },
+    );
+    expect(picks).toEqual([]);
+    act(() => chip().click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".model-title .icon-btn")!.click());
+    expect(picks).toEqual([null]);
+  });
+
   it("keeps a selection missing from a partial catalog", async () => {
     const { picks } = await render(models(), "terminal", { id: "custom", typed: false });
     expect(chip().textContent).toContain("custom");

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ExternalLink, RefreshCw, X } from "lucide-react";
 import { errorCode, errorMessage, useT } from "../i18n";
 import { api, type HostedAction, type HostedResult, type LineComment, type RepoPr } from "../lib/api";
+import { composing } from "../lib/platform";
 import { DiffView, FileRow } from "./DiffView";
 import { Dialog } from "./PublishDialogs";
 
@@ -31,7 +32,9 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
   const [log, setLog] = useState("");
   const [selected, select] = useState<string[]>([]);
   const [reply, setReply] = useState<Record<string, string>>({});
-  const [title, setTitle] = useState(pr.title);
+  // A refresh may bring a renamed review. Only an explicit edit should override its title.
+  const [editedTitle, setEditedTitle] = useState<string | null>(null);
+  const title = editedTitle ?? pr.title;
   const [body, setBody] = useState("");
   const [editedBody, setEditedBody] = useState(false);
   const [reviewers, setReviewers] = useState<string[]>([]);
@@ -48,7 +51,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
     setData(result);
     if (!editedBody) setBody(result.body ?? "");
     // Keep what is still there: a reload (checks finishing) doesn't undo a selection being made.
-    select((ids) => ids.filter((id) => result.threads.some((thread) => thread.id === id)));
+    select((ids) => ids.filter((id) => result.threads.some((thread) => thread.id === id && !thread.resolved)));
   };
   // Calls in flight, the reload below and the user's actions together: busy until the last one ends, so a reload
   // finishing first doesn't let a second merge go out while the first is on its way.
@@ -65,7 +68,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
     let live = true;
     start();
     setConfirm(null);
-    setFiles(null);
+    // The dialog is keyed by revision. Keep its diff and unfinished line comments during a status refresh.
     call({ kind: "details" }).then((result) => live && load(result), (e) => live && fail(e)).finally(end);
     return () => { live = false; };
   }, [task, repo, pr.url, pr.head, pr.checks, pr.state]);
@@ -81,7 +84,6 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
       success?.();
       if (action.kind === "log") setLog(result.log || t("hosted.noLog"));
       else if (action.kind === "files") setFiles(result.files);
-      else if (action.kind === "people") setPeople(result.people);
       else if (action.kind === "viewed") setFiles((f) => f && { ...f, files: f.files.map((x) =>
         x.file.path === action.path ? { ...x, viewed: action.viewed } : x) });
       else if (action.kind === "fix") setNotice(t("review.sentBack"));
@@ -117,6 +119,21 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
       )}>{t(thread ? "community.reply" : "changes.addComment")}</button>
     </div>;
   };
+  // Suggestions are optional. Disabling the fieldset on focus would immediately blur the input.
+  const lookingUp = useRef(false);
+  const [peopleError, setPeopleError] = useState("");
+  const suggest = async () => {
+    if (people || lookingUp.current) return;
+    lookingUp.current = true;
+    setPeopleError("");
+    try {
+      setPeople((await call({ kind: "people" })).people);
+    } catch (err) {
+      setPeopleError(errorMessage(t, err));
+    } finally {
+      lookingUp.current = false;
+    }
+  };
   const addPerson = () => {
     const name = person.trim().replace(/^@/, "");
     if (name && !reviewers.includes(name)) setReviewers([...reviewers, name]);
@@ -125,6 +142,11 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
   const fix = (ci: boolean, threads: string[], conflicts = false) => void run({ kind: "fix", ci, threads, conflicts });
   const failed = data?.checks.filter((c) => c.state === "failure") ?? [];
   const gitlab = pr.forge === "gitlab";
+  // A poll can change whether a merge is offered without changing the head or the checks.
+  const canMerge = open && !pr.draft && pr.mergeable !== "conflicts" && !data?.autoMerge;
+  useEffect(() => {
+    if (!canMerge && confirm === "merge") setConfirm(null);
+  }, [canMerge, confirm]);
   return <Dialog title={reviewNumber(pr) + " " + pr.title} onDone={onDone}>
     <div className="hosted-row">
       <span className="mono grow ellipsis">{pr.head?.slice(0, 8)} → {pr.base}</span>
@@ -148,7 +170,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
         </section>}
         <details>
           <summary>{t("menu.edit")}</summary>
-          <label className="changes-field">{t("changes.prFieldTitle")}<input className="text-input" value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+          <label className="changes-field">{t("changes.prFieldTitle")}<input className="text-input" value={title} onChange={(e) => setEditedTitle(e.target.value === pr.title ? null : e.target.value)} /></label>
           {data.body !== null && <label className="changes-field">{t("changes.prFieldBody")}<textarea className="text-input" rows={5} value={body} onChange={(e) => { setEditedBody(true); setBody(e.target.value); }} /></label>}
           <div className="hosted-row">{data.reviewers.map((name) =>
             <button key={name} className="btn small" title={t("context.remove", { name })} onClick={() => void run({kind: "removeReviewer", name})}>@{name}<X size={12} /></button>
@@ -159,12 +181,13 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
           {/* GitLab's free edition takes one reviewer; asking for a second replaces the first. */}
           {!(gitlab && reviewers.length > 0) && <div className="hosted-row">
             <input className="text-input grow" aria-label={t("hosted.reviewers")} placeholder={t("hosted.reviewers")} list={"people-" + pr.number}
-              value={person} onFocus={() => { if (!people) void run({ kind: "people" }); }} onChange={(e) => setPerson(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") addPerson(); }} />
+              value={person} onFocus={() => void suggest()} onChange={(e) => setPerson(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !composing(e.nativeEvent)) addPerson(); }} />
             <datalist id={"people-" + pr.number}>{people?.filter((p) => !data.reviewers.includes(p.login)).map((p) =>
               <option key={p.login} value={p.login}>{p.name}</option>)}</datalist>
             <button className="btn small" disabled={!person.trim()} onClick={addPerson}>{t("hosted.addReviewer")}</button>
           </div>}
+          {peopleError && <p className="changes-error" role="alert">{peopleError}</p>}
           <button className="btn small" disabled={!title.trim()}
             onClick={() => void run({ kind: "edit", title: title !== pr.title ? title : undefined, body: editedBody && data.body !== null && body !== data.body ? body : undefined,
               reviewers }, () => setReviewers([]))}>{t("community.save")}</button>
@@ -214,7 +237,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
             </div>
             {compose(thread.id)}
           </details>)}
-          {selected.length > 0 && <button className="btn small" onClick={() => fix(false, selected)}>{t("hosted.fixReview", { count: selected.length })}</button>}
+          {open && selected.length > 0 && <button className="btn small" onClick={() => fix(false, selected)}>{t("hosted.fixReview", { count: selected.length })}</button>}
           {compose()}
           {comments.map((c, i) => {
             if (c.old || (repo && !c.path.startsWith(repo + "/"))) return null;
@@ -229,7 +252,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
           {data.autoMerge ? <div className="hosted-row"><strong>{t("hosted.auto")}</strong>
             <button className="btn small" onClick={() => void run({ kind: "cancelAuto" })}>{t("common.cancel")}</button>
           </div> : pr.mergeable === "conflicts" ? <button className="btn" onClick={() => fix(false, [], true)}>{t("hosted.conflicts")}</button> :
-            !pr.draft && <>
+            canMerge && <>
               <div className="hosted-row">
                 <select className="text-input" aria-label={t("plan.merge")} value={how} onChange={(e) => setHow(e.target.value as typeof how)}>
                   <option value="merge">{t("plan.merge")}</option><option value="squash">{t("hosted.squash")}</option>
@@ -251,7 +274,7 @@ export function HostedReview({ task, repo, pr, newer, onNewer, comments, posted,
     {error && !(stale && newer) && <p className="changes-error selectable" role="alert">{error}</p>}
     <div className="dialog-actions">
       <span className="meta grow">{busy ? t("common.pleaseWait") : notice}</span>
-      {confirm ? <>
+      {confirm && (confirm !== "merge" || canMerge) ? <>
         <button className="btn" onClick={() => setConfirm(null)}>{t("common.cancel")}</button>
         <button className="btn primary" disabled={busy} onClick={() => void run(confirm === "merge" ? { kind: "merge", how, auto } : { kind: "open", open: false })}>
           {t(confirm === "merge" ? "plan.merge" : "hosted.close")} {reviewNumber(pr)} · {pr.head?.slice(0, 8)}

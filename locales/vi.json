@@ -1707,6 +1707,7 @@
   "changes.truncated": "Diff quá dài; phần còn lại không được hiển thị.",
   "changes.noContent": "Chỉ đổi tên hoặc quyền; nội dung giữ nguyên.",
   "changes.commentHint": "Bình luận dòng này (⇧ + bấm để chọn nhiều dòng)",
+  "changes.reselectLine": "Phần so sánh đã thay đổi. Nhấp vào số dòng để gắn bình luận của bạn.",
   "changes.commentPlaceholder": "Agent nên sửa gì ở đây? (⌘↵ để thêm)",
   "changes.addComment": "Thêm bình luận",
   "changes.deleteComment": "Xoá bình luận",

@@ -108,7 +108,7 @@ export function ModelMenu({
     if (surface === "terminal" && value && !value.typed && (value.chatOnly || models?.terminal === false && models.models.length > 0)) {
       onPick(null);
     }
-  }, [surface, value, models?.terminal]);
+  }, [surface, value, models?.terminal, models?.models.length]);
 
   const chosen = value && list.find((m) => m.id === value.id);
   const label = value ? (chosen ? modelName(chosen) : value.id) : t("model.default");

@@ -93,6 +93,7 @@ export function useImageDraft(onError: (err: unknown) => void, drop: DropOptions
           setImages((list) => list.map((d) => (d.key === key ? { key, image } : d)));
         },
         (err) => {
+          if (!alive.current || dropped.current.delete(key)) return;
           setImages((list) => list.filter((d) => d.key !== key));
           onError(err);
         },

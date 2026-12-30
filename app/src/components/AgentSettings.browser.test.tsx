@@ -420,3 +420,35 @@ it("takes the program the user chooses for an agent not found, says when it is a
     vi.restoreAllMocks();
   }
 });
+
+it.each(["edit", "reopen"])("keeps the custom agent draft if users %s the form while adding an agent", async (change) => {
+  const div = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(div);
+  vi.spyOn(api, "launchSettings").mockResolvedValue(settings);
+  const plugins = vi.spyOn(api, "agentPlugins").mockResolvedValue([]);
+  let finish!: (id: string) => void;
+  vi.spyOn(api, "addAgent").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const button = (name: string) => page.getByRole("button", { name, exact: true }).element();
+  try {
+    await loadPlugins();
+    await act(async () => root.render(<AgentSettings env={null} onRefreshEnv={() => {}} onError={(err) => { throw err; }} />));
+    await click(button("Add agent"));
+    await act(async () => userEvent.fill(page.getByPlaceholder("My Agent"), "My Agent"));
+    await act(async () => userEvent.fill(page.getByPlaceholder("my-agent --tui"), "my-agent --tui"));
+    await click(button("Add"));
+    if (change === "reopen") {
+      await click(button("Cancel"));
+      await click(button("Add agent"));
+    }
+    await act(async () => userEvent.fill(page.getByPlaceholder("My Agent"), "Next agent"));
+    plugins.mockResolvedValue([mine]);
+    await act(async () => finish(mine.id));
+    expect(div.textContent).toContain("My Agent");
+    expect(div.querySelector(".settings-fold-head")?.getAttribute("aria-expanded")).toBe("false");
+    expect(div.querySelector<HTMLInputElement>('[placeholder="My Agent"]')?.value).toBe("Next agent");
+  } finally {
+    act(() => root.unmount());
+    div.remove();
+    vi.restoreAllMocks();
+  }
+});

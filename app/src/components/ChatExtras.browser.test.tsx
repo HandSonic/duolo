@@ -1,16 +1,18 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { api, type Agent, type Task, type TaskEvent, type ToolDetail } from "../lib/api";
-import { isMac } from "../lib/platform";
+import { dropImages } from "../lib/images";
+import { imageUrl, isMac } from "../lib/platform";
 import type { Voice } from "../lib/voice";
 import { ChatView, keepItem } from "./ChatView";
 import { findText } from "./ChatFind";
 import { commandAt, matching } from "./ChatCommands";
 import { patchLines } from "./ToolCall";
 import { forgetDrafts, TaskContext } from "./TaskContext";
+import { useVoice, type VoiceTarget } from "../lib/voice";
 import "../styles.css";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -38,13 +40,13 @@ afterEach(async () => {
   document.body.innerHTML = "";
 });
 
-async function show(events: TaskEvent[], agent: Partial<Agent> = {}) {
+async function show(events: TaskEvent[], agent: Partial<Agent> = {}, id = 7) {
   vi.spyOn(api, "taskEvents").mockResolvedValue(events);
   const shown = { ...base, ...agent } as Agent;
-  const task = { id: 7, inPlace: true, agents: [shown] } as unknown as Task;
+  const task = { id, inPlace: true, agents: [shown] } as unknown as Task;
   await act(async () =>
     root.render(
-      <TaskContext task={task}>
+      <TaskContext key={id} task={task}>
         <div style={{ height: 600, width: 800, display: "flex" }}>
           <ChatView task={task} agent={shown} voice={voice} setVoiceTarget={() => {}} onError={onError} />
         </div>
@@ -65,6 +67,56 @@ const type = (value: string) =>
   });
 const press = (el: Element, key: string) =>
   act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+
+it.each(["on switch", "while away", "after returning"])("restores a failed send with its image to the original task (%s)", async (when) => {
+  mockConvertFileSrc("macos");
+  const image = { id: "diagram", mime: "image/png", width: 32, height: 24 };
+  const next = { ...image, id: "sketch" };
+  vi.spyOn(api, "saveImageFile").mockResolvedValueOnce(image).mockResolvedValueOnce(next);
+  const discard = vi.spyOn(api, "discardImage").mockImplementation(() => {});
+  let fail!: () => void;
+  const send = vi.spyOn(api, "execute").mockReturnValue(new Promise((resolve) => {
+    fail = () => resolve({ ok: false });
+  }));
+  const draft = () => (one(".chat-input textarea") as HTMLTextAreaElement).value;
+  await show([]);
+  await type("Original");
+  await act(async () => { dropImages(["diagram.png"]); });
+  await click(one(".chat-send"));
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ images: [image] }));
+  expect(document.querySelector(".draft-image")).toBeNull();
+  expect(draft()).toBe("");
+  await type("Follow-up");
+  if (when !== "on switch") {
+    await show([], {}, 8);
+    await type("Other task");
+    if (when === "after returning") {
+      await show([]);
+      await act(async () => { dropImages(["sketch.png"]); });
+    }
+  }
+
+  const other = document.body.appendChild(document.createElement("input"));
+  other.focus();
+  await act(async () => {
+    if (when === "on switch") root.render(null);
+    fail();
+  });
+  expect(document.activeElement).toBe(other);
+  if (when === "while away") {
+    expect(draft()).toBe("Other task");
+    expect(document.querySelector(".draft-image")).toBeNull();
+  }
+  if (when !== "after returning") await show([]);
+  expect(draft()).toBe("Original\nFollow-up");
+  const images = [...document.querySelectorAll<HTMLImageElement>(".draft-image img")];
+  const expected = when === "after returning" ? [image, next] : [image];
+  expect(images.map((img) => img.src)).toEqual(expected.map(imageUrl));
+  expect(discard).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledOnce();
+  await click(one(".draft-image-remove"));
+  expect(discard).toHaveBeenCalledWith(image.id);
+});
 
 it("opens a call into what it gave back, and a turn into the files it changed", async () => {
   const details: Record<string, ToolDetail> = {
@@ -95,6 +147,22 @@ it("opens a call into what it gave back, and a turn into the files it changed", 
   expect(rows).toEqual(["44 same", "5-old", "5+new"]);
 });
 
+it("sends the exact slash command even when a longer one was listed first", async () => {
+  vi.spyOn(api, "chatCommands").mockResolvedValue(
+    ["/review-all", "/review", "/pr-review"].map((name) => ({ name, description: "", hint: "" })),
+  );
+  const execute = vi.spyOn(api, "execute").mockResolvedValue({ ok: true });
+  await show([]);
+  await type("/review");
+  await press(one(".chat-input textarea"), "Enter");
+  expect(execute).toHaveBeenCalledWith({ type: "send_message", task: 7, text: "/review" });
+  await type("/review");
+  await press(one(".chat-input textarea"), "ArrowDown");
+  await press(one(".chat-input textarea"), "Enter");
+  expect((one(".chat-input textarea") as HTMLTextAreaElement).value).toBe("/review-all ");
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
 it("offers the agent's commands while the first word is one", async () => {
   const ask = vi.spyOn(api, "chatCommands").mockResolvedValue([
     { name: "/compact", description: "Make room", hint: "" },
@@ -114,6 +182,24 @@ it("offers the agent's commands while the first word is one", async () => {
   expect([commandAt("/a b", 4), commandAt("say /a", 6), commandAt("$x", 2)]).toEqual([null, null, "$x"]);
   const names = ["/precompact", "/compact", "$compact"].map((name) => ({ name, description: "", hint: "" }));
   expect(matching(names, "/comp").map((c) => c.name)).toEqual(["/compact", "/precompact"]);
+});
+
+it("ignores commands arriving from a previous process after the agent restarts", async () => {
+  let finish = () => {};
+  const command = (name: string) => ({ name, description: "", hint: "" });
+  const ask = vi.spyOn(api, "chatCommands")
+    .mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve([command("/restart")]); }))
+    .mockResolvedValue([command("/review")]);
+  await show([]);
+  await type("/");
+  await show([], { status: "failed" });
+  await show([]);
+  await type("/r");
+  expect(one(".chat-command-name").textContent).toBe("/review");
+  await act(async () => finish());
+  await press(one(".chat-input textarea"), "Tab");
+  expect((one(".chat-input textarea") as HTMLTextAreaElement).value).toBe("/review ");
+  expect(ask).toHaveBeenCalledTimes(2);
 });
 
 it("shows how full the context is and compacts it", async () => {
@@ -139,6 +225,18 @@ it("stops one of the things running in the background", async () => {
   expect(stop).toHaveBeenCalledWith({ task: 7, agent: 1 }, "a");
 });
 
+it.each([true, false])("shows a failed chat restart and clears it on retry (session lost: %s)", async (sessionLost) => {
+  const restart = vi.spyOn(api, sessionLost ? "chatNewSession" : "startAgent");
+  restart.mockRejectedValueOnce("Restart failed").mockResolvedValueOnce(undefined);
+  await show(sessionLost ? [said(1, "user", "Help")] : [], { status: "failed", sessionLost });
+  await click(one(".chat-ended button"));
+  expect(one(".chat-ended").textContent).toContain("Restart failed");
+  expect(one(".chat").textContent?.split("Restart failed")).toHaveLength(2);
+  await click(one(".chat-ended button"));
+  expect(one(".chat-ended").textContent).not.toContain("Restart failed");
+  expect(restart).toHaveBeenCalledTimes(2);
+});
+
 it("goes back to before a message, with the files when asked", async () => {
   vi.spyOn(api, "rewindPoints").mockResolvedValue([{ seq: 3, files: true }]);
   const rewind = vi.spyOn(api, "rewindChat").mockResolvedValue(null);
@@ -149,6 +247,24 @@ it("goes back to before a message, with the files when asked", async () => {
   expect(rewind).toHaveBeenCalledWith({ task: 7, agent: 1 }, 3, true);
   expect(document.querySelector(".dialog")).toBeNull();
   expect((one(".chat-input textarea") as HTMLTextAreaElement).value).toBe("Two");
+});
+
+it("discards a rewind confirmation interrupted by another turn", async () => {
+  const events = [said(1, "user", "Try again")];
+  const points = vi.mocked(api.rewindPoints).mockResolvedValue([{ seq: 1, files: true }]);
+  const rewind = () => button("Go back to before this message");
+  await show(events);
+  await click(rewind());
+  expect(one(".dialog")).not.toBeNull();
+  await show(events, { status: "running" });
+  expect(one(".dialog")).toBeNull();
+  await show(events);
+  expect(one(".dialog")).toBeNull();
+  expect(rewind()).not.toBeNull();
+  await show(events, { status: "running" });
+  points.mockRejectedValueOnce("Unavailable");
+  await show(events);
+  expect(rewind()).toBeNull();
 });
 
 it("gives back what was typed, also when the files did not go back", async () => {
@@ -257,4 +373,30 @@ it("numbers the lines of a patch", () => {
     ["context", 9, 10],
     ["deleted", 10, undefined],
   ]);
+});
+
+it("inserts voice text at the draft caret from before the recording preview", async () => {
+  const task = { id: 7, inPlace: true, agents: [base] } as unknown as Task;
+  vi.spyOn(api, "taskEvents").mockResolvedValue([]);
+  vi.spyOn(api, "requestSystemPermission").mockResolvedValue("granted");
+  vi.spyOn(api, "voiceStart").mockResolvedValue(undefined);
+  vi.spyOn(api, "voiceFinish").mockResolvedValue({ raw: "again", organized: null });
+  let target: VoiceTarget | null = null;
+  const setTarget = (next: VoiceTarget | null) => { target = next; };
+  let active!: Voice;
+  function Chat() {
+    active = useVoice({ ready: true, context: {}, target: () => target, onError, onInserted: vi.fn(), onNoTarget: vi.fn() });
+    return <TaskContext task={task}>
+      <ChatView task={task} agent={base} voice={active} setVoiceTarget={setTarget} onError={onError} />
+    </TaskContext>;
+  }
+  await act(async () => root.render(<Chat />));
+  await type("Check before release");
+  const box = one(".chat-input textarea") as HTMLTextAreaElement;
+  box.setSelectionRange(5, 5);
+  await act(async () => active.toggle());
+  expect(active.phase.kind).toBe("recording");
+  expect(box.readOnly).toBe(true);
+  await act(async () => active.finish(false));
+  expect(box.value).toBe("Check again before release");
 });

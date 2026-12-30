@@ -32,7 +32,7 @@ export function AnalysisView({ doc, project, records, connections, versions, ask
   const { hot } = useDesk();
   const box = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState(() => new WeakMap<Block, string>());
   const blocks = doc.blocks.filter((b) => versions.get(b.connection) === b.version);
   const reading = records.filter((r) => r.available && r.record.action !== "schema" && !doc.gone.includes(r.record.id) && !doc.blocks.some((b) => b.id === r.record.id));
   // Follows what comes in while the last one is in view.
@@ -43,20 +43,24 @@ export function AnalysisView({ doc, project, records, connections, versions, ask
   const reusable = blocks.filter((b) => b.report.reusable);
   const again = async () => {
     setBusy(true);
-    const next = new Map<string, Report>();
-    const failed: Record<string, string> = {};
+    // Paging or adding the same query again replaces the block but can reuse its id.
+    const next = new Map<Block, Report>();
+    const failed = new WeakMap<Block, string>();
     // One after the other: a page of queries at once is a load no one asked for.
     for (const b of reusable) {
       try {
         const result = await db.run(b.connection, { action: "query", sql: b.report.sql, offset: 0 });
-        next.set(b.id, { ...b.report, result, time: Date.now() / 1000, selected: undefined, starts: undefined });
+        next.set(b, { ...b.report, result, time: Date.now() / 1000, selected: undefined, starts: undefined });
       } catch (e) {
-        failed[b.id] = errorMessage(t, e);
+        failed.set(b, errorMessage(t, e));
       }
     }
     setErrors(failed);
     setBusy(false);
-    onChange((now) => now.map((b) => (next.has(b.id) ? { ...b, report: next.get(b.id)! } : b)));
+    onChange((now) => now.map((b) => {
+      const report = next.get(b);
+      return report ? { ...b, report } : b;
+    }));
   };
   return (
     <div className="db-doc">
@@ -72,7 +76,7 @@ export function AnalysisView({ doc, project, records, connections, versions, ask
       )}
       <div className="db-analysis" ref={box} onScroll={(e) => { const el = e.currentTarget; last.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
         {blocks.map((b) => (
-          <PageBlock key={b.id} block={b} hot={hot === b.id} error={errors[b.id]} name={connections.find((c) => c.id === b.connection)}
+          <PageBlock key={b.id} block={b} hot={hot === b.id} error={errors.get(b)} name={connections.find((c) => c.id === b.connection)}
             onChat={asking && !b.mine ? () => showInChat(b.id) : undefined}
             onQuery={b.report.reusable ? () => onQuery(b.connection, b.report.sql) : undefined}
             onRemove={() => onChange((now) => now.filter((x) => x.id !== b.id))}

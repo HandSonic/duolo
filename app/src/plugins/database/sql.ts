@@ -67,11 +67,13 @@ function condition(d: Dialect, { column, operator, value }: Filter, columns: Col
   if (operator !== "contains" && operator !== "startsWith") return `${name} ${compared[operator]} ${literal(d, value, type)}`;
   const strict = isPostgres(d.kind) || d.kind === "duckdb" || d.kind === "clickhouse";
   const text = !strict ? name : d.kind === "clickhouse" ? `toString(${name})` : `CAST(${name} AS ${d.kind === "duckdb" ? "VARCHAR" : "TEXT"})`;
-  // A backslash too: PostgreSQL's and MySQL's own escape character as long as ESCAPE names no other.
-  const wild = /[%_!\\]/.test(value);
   // ClickHouse, StarRocks and Doris have no ESCAPE: their escape character is the backslash.
   const slash = !editsRows(d.kind);
-  const escaped = slash ? value.replace(/[%_\\]/g, "\\$&") : wild ? value.replace(/[%_!]/g, "!$&") : value;
+  // SQL Server also reads [abc] as a character class.
+  const wildcards = d.kind === "sqlserver" ? /[%_![]/g : /[%_!]/g;
+  const escaped = slash ? value.replace(/[%_\\]/g, "\\$&") : value.replace(wildcards, "!$&");
+  // A backslash too: PostgreSQL's and MySQL's own escape character as long as ESCAPE names no other.
+  const wild = escaped !== value || value.includes("\\");
   const pattern = `${operator === "contains" ? "%" : ""}${escaped}%`;
   return `${text} ${strict ? "ILIKE" : "LIKE"} ${literal(d, pattern)}${wild && !slash ? " ESCAPE '!'" : ""}`;
 }
@@ -207,27 +209,34 @@ export function keysSql(d: Dialect, t: TableName): string | null {
 
 /** The foreign keys of one column in a SQLite table's statement, as `keysSql` gives the others'. */
 export function sqliteKeys(ddl: string): string[][] {
-  const name = String.raw`("(?:[^"]|"")*"|\`[^\`]*\`|\[[^\]]*\]|[\w$]+)`;
-  const bare = (v: string) => (/^["`[]/.test(v) ? v.slice(1, -1).replace(/""/g, '"') : v);
-  const body = ddl.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
+  // Keep quoted names and strings whole: neither their punctuation nor their words are SQL here.
+  const tokens = ddl.match(/--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|`(?:[^`]|``)*(?:`|$)|\[[^\]]*(?:\]|$)|[\w$\u0080-\u{10ffff}]+|[(),]/gu) ?? [];
+  const parts = tokens.filter((s) => !s.startsWith("--") && !s.startsWith("/*"));
+  const bare = (s: string) => {
+    if (s.startsWith("[")) return s.slice(1, -1);
+    return /^['"`]/.test(s) ? s.slice(1, -1).split(s[0] + s[0]).join(s[0]) : s;
+  };
   const keys: string[][] = [];
-  const add = (column: string, table: string, target?: string) => keys.push([bare(column), "main", bare(table), target ? bare(target) : ""]);
-  const own = new RegExp(String.raw`foreign\s+key\s*\(\s*${name}\s*\)\s*references\s+${name}\s*(?:\(\s*${name}\s*\))?`, "gi");
-  for (const m of body.matchAll(own)) add(m[1], m[2], m[3]);
-  // The column a REFERENCES of its own belongs to is the first name of its part of the list.
   let depth = 0;
-  let part = "";
-  const open = body.indexOf("(");
-  for (const ch of open < 0 ? "" : body.slice(open + 1) + ",") {
-    if (ch === "(") depth++;
-    if (ch === ")") depth--;
-    if (ch !== "," || depth > 0) {
-      part += ch;
-      continue;
+  let start = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const token = parts[i];
+    if (token === "(") depth++;
+    if (token === ")") depth--;
+    if (depth !== 1) continue;
+    if (token === "(" || token === ",") start = i + 1;
+    // A truncated statement may end in the middle of the referenced name.
+    if (!/^references$/i.test(token) || !parts[i + 2]) continue;
+    // A column's own REFERENCES, or a separate [CONSTRAINT name] FOREIGN KEY (column).
+    let column = parts[start];
+    const key = /^constraint$/i.test(column) ? start + 2 : start;
+    if (/^foreign$/i.test(parts[key])) {
+      if (i !== key + 5 || !/^key$/i.test(parts[key + 1]) || parts[key + 2] !== "(" || parts[key + 4] !== ")") continue;
+      column = parts[key + 3];
     }
-    const m = new RegExp(String.raw`^\s*${name}\s[\s\S]*?\breferences\s+${name}\s*(?:\(\s*${name}\s*\))?`, "i").exec(part);
-    if (m && !/^\s*(constraint|foreign)\b/i.test(part)) add(m[1], m[2], m[3]);
-    part = "";
+    const target = parts[i + 2] === "(";
+    if (target && parts[i + 4] !== ")") continue;
+    keys.push([bare(column), "main", bare(parts[i + 1]), target ? bare(parts[i + 3]) : ""]);
   }
   return keys;
 }
@@ -241,6 +250,8 @@ export function writes(sql: string) {
 
 /** What a `;` ends no statement in: strings, names and comments. MySQL also escapes with a backslash and comments after `#`. */
 const TOKENS = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|`[^`]*(?:`|$)|(\$\w*\$)[\s\S]*?(?:\1|$)|;/g;
+// SQLite also quotes a name up to the first closing bracket. Elsewhere brackets can hold expressions.
+const SQLITE_TOKENS = new RegExp(String.raw`\[[^\]]*(?:\]|$)|${TOKENS.source}`, "g");
 const MYSQL_TOKENS = /--[^\n]*|#[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^'\\]|\\[\s\S]|'')*(?:'|$)|"(?:[^"\\]|\\[\s\S]|"")*(?:"|$)|`[^`]*(?:`|$)|;/g;
 
 /** Where each statement starts and ends. */
@@ -249,13 +260,19 @@ function statements(kind: string, sql: string): [number, number][] {
   // A block of code has them inside; it is run as a whole.
   if (/^(?:begin|declare|do|create(?:\s+or\s+(?:replace|alter))?\s+(?:procedure|proc|function|trigger|package))\b/i.test(sql.replace(SKIPPED, ""))) return [[0, sql.length]];
   let at = 0;
-  for (const m of sql.matchAll(isMysql(kind) ? MYSQL_TOKENS : TOKENS)) {
+  const tokens = kind === "sqlite" ? SQLITE_TOKENS : isMysql(kind) ? MYSQL_TOKENS : TOKENS;
+  for (const m of sql.matchAll(tokens)) {
     if (m[0] !== ";") continue;
     found.push([at, m.index!]);
     at = m.index! + 1;
   }
   found.push([at, sql.length]);
   return found.filter(([a, b]) => sql.slice(a, b).trim());
+}
+
+/** Drop comments for display without removing comment markers inside SQL strings and quoted names. */
+export function withoutComments(sql: string) {
+  return sql.replace(TOKENS, (token) => token.startsWith("--") || token.startsWith("/*") ? " " : token);
 }
 
 /** What "Run" runs: the selected text, or the statement the cursor is in or right after. */

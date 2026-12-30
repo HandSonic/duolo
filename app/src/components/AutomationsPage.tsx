@@ -678,7 +678,12 @@ function Editor({
     p.tasks.filter((x) => !x.untitled && offered({ kind: "task", task: x.id })).map((task) => ({ task, project: p })),
   );
 
-  useEffect(() => promptBox.current?.focus(), []);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    promptBox.current?.focus();
+    return () => { active.current = false; };
+  }, []);
 
   // Preview the next occurrence and report invalid custom schedules.
   useEffect(() => {
@@ -712,7 +717,8 @@ function Editor({
         // Kept as it is (the command line can give one to the default agent) until the user picks another.
         account: place.kind === "task" ? null : account,
       });
-      onDone();
+      // This editor may have been dismissed and another one opened while saving.
+      if (active.current) onDone();
     } catch (err) {
       onError(err);
       setSaving(false);

@@ -68,7 +68,7 @@ export function sample(c: DatabaseConnection, report: Report, selection: number[
     if (JSON.stringify([...data, cells]).length > 6000) {
       if (!data.length) {
         clipped = true;
-        while (JSON.stringify(cells).length > 6000) {
+        while (JSON.stringify([cells]).length > 6000) {
           cells.pop();
           names.pop();
         }
