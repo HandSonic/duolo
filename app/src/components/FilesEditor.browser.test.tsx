@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { clearMocks, mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { openSearchPanel } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
+import { userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import "../styles.css";
@@ -245,6 +246,25 @@ it("switches between tabs without losing changes, and asks before closing one wi
   expect(state.file?.path).toBe("src/app.ts");
   expect(disk["notes.txt"]).toBe("one\n");
   expect(unsavedIn(task)).toEqual([]);
+});
+
+it("keeps the current file when closing a background tab with Enter", async () => {
+  for (const path of ["README.md", "src/app.ts", "notes.txt"]) state = keepFile(pickFile(state, path), path);
+  await render();
+  await editorShown();
+  const close = host.querySelector<HTMLButtonElement>(".files-tab-close")!;
+  await act(async () => {
+    close.focus();
+    await userEvent.keyboard("{Enter}");
+  });
+  expect(state.files).toEqual(["src/app.ts", "notes.txt"]);
+  expect(state.file?.path).toBe("notes.txt");
+  expect(editor().state.doc.toString()).toBe("one\n");
+  await act(async () => {
+    host.querySelector<HTMLElement>(".files-tab")!.focus();
+    await userEvent.keyboard("{Enter}");
+  });
+  expect(state.file?.path).toBe("src/app.ts");
 });
 
 it("shows Markdown beside its source, following the typing", async () => {

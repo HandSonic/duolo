@@ -594,7 +594,7 @@ export function FilesPanel({
               title={unsavedOf(task, path) ? `${path} · ${t("editor.unsaved")}` : path}
               onClick={() => pickFile(path)}
               onDoubleClick={() => onKeepFile?.(path)}
-              onKeyDown={(e) => e.key === "Enter" && pickFile(path)}
+              onKeyDown={(e) => e.target === e.currentTarget && e.key === "Enter" && pickFile(path)}
               onAuxClick={(e) => e.button === 1 && closeTab(path)}
             >
               <span className="ellipsis">{nameOf(path)}</span>
