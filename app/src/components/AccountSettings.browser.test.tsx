@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import "../styles.css";
 import { api, type AccountUsage, type Check } from "../lib/api";
 import { loadPlugins } from "../lib/plugins";
-import { onSetupRequest } from "../lib/setup";
+import { notifySetupReady, onSetupRequest } from "../lib/setup";
 import { AccountSettings } from "./AccountSettings";
 
 
@@ -253,7 +253,7 @@ it("renames, orders and pauses an account", async () => {
 
 it("makes another account the default, removes this computer's sign-in and brings it back", async () => {
   mockIPC(() => undefined, { shouldMockEvents: true });
-  const plugin = { id: "several", name: "Several", accounts: true, hasAccount: true, resetCommand: "/limit-reset" } as Awaited<ReturnType<typeof api.agentPlugins>>[number];
+  const plugin = { id: "several", name: "Several", accounts: true, hasAccount: true } as Awaited<ReturnType<typeof api.agentPlugins>>[number];
   vi.spyOn(api, "agentPlugins").mockResolvedValue([plugin]);
   await loadPlugins();
   vi.spyOn(api, "autoSwitchAccount").mockResolvedValue(true);
@@ -266,7 +266,7 @@ it("makes another account the default, removes this computer's sign-in and bring
   const removed = vi.spyOn(api, "removeAccount").mockImplementation(async (_, id) => void (list = list.filter((x) => x !== id)));
   vi.spyOn(api, "restoreAccounts").mockImplementation(async () => void (list = ["", "/1"]));
   vi.spyOn(api, "chooseAccount").mockImplementation(async (_, id) => void (chosen = id));
-  vi.spyOn(api, "agentUsage").mockResolvedValue([
+  const usage = vi.spyOn(api, "agentUsage").mockResolvedValue([
     { agent: "several", account: "", source: "default", email: "", plan: null, renewsAt: null, extra: null,
       windows: [{ minutes: 300, model: null, percent: 100, resetsAt: null, level: "critical", runsOutAt: null }],
       resetCredits: null, checkedAt: 1, problem: null },
@@ -282,9 +282,13 @@ it("makes another account the default, removes this computer's sign-in and bring
   const menu = (row: number) => act(async () => document.querySelectorAll<HTMLElement>(".account-row > .icon-btn")[row].click());
   const click = (label: string) => act(async () => button(label)!.click());
   expect(names()).toEqual(["This computer's sign-in", "b@example.com"]);
-  // Used up: a reset is offered though the provider doesn't say how many there are, and is used in the agent itself.
-  await click("Use a limit reset…");
-  expect(requested).toHaveBeenCalledWith({ agent: "several", account: "", step: "limitReset" });
+  // Used up, and the provider has no resets Duolo can use: none is offered.
+  expect(document.querySelector(".account-reset")).toBeNull();
+  // Signing in to one only asks for the usage again; what waits for another goes on only when the user refreshes.
+  await act(async () => notifySetupReady("several"));
+  expect(usage).toHaveBeenLastCalledWith("several", true, undefined, false);
+  await act(async () => document.querySelector<HTMLElement>('.account-head [aria-label="Refresh"]')!.click());
+  expect(usage).toHaveBeenLastCalledWith("several", true, undefined, true);
 
   await menu(0);
   expect(button("Remove account")).toBeUndefined();
@@ -335,7 +339,7 @@ it("saves what an account's usage is read with, never showing what is saved", as
   usage.mockClear();
   await act(async () => submit.click());
   expect(save).toHaveBeenCalledWith("toy", "", { TOY_KEY: "sk-1", TOY_REGION: "china", TOY_COOKIE: null });
-  expect(usage).toHaveBeenCalledWith("toy", true, undefined);
+  expect(usage).toHaveBeenCalledWith("toy", true, undefined, false);
   expect(document.querySelector(".usage-keys")).toBeNull();
 });
 

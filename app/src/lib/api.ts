@@ -75,6 +75,8 @@ export interface Agent {
   background?: BackgroundTask[];
   /** The terminal input box may hold something Duolo didn't send; the next message goes after it. */
   inputHeld?: boolean;
+  /** Which draft that is: another number once it was sent or cleared. Not said by an older host. */
+  inputHeldId?: number;
   /** A paired phone shows this terminal and may type into it. */
   phoneWatching?: boolean;
   /** That phone shows the terminal at its own size: narrower here until the user types here. */
@@ -916,7 +918,7 @@ export interface AppUpdate {
 }
 
 /** Installing or updating an agent, or signing in to its account; `fix` is another agent on this computer installing it. */
-export type SetupStep = "install" | "update" | "login" | "chatLogin" | "fix" | "limitReset";
+export type SetupStep = "install" | "update" | "login" | "chatLogin" | "fix";
 
 /** How a setup run ended (the `setup-exit` event). */
 export interface SetupExit {
@@ -1302,16 +1304,10 @@ export interface AgentPlugin {
   accounts: boolean;
   /** When one of them runs out the next takes over by itself. Not said by a remote host of an older version, where all did. */
   switchesAccounts?: boolean;
-  /** One account can't open another's conversations: going on with another starts a new session. Not said by an older host. */
-  sessionsApart?: boolean;
   /** Settings → AI accounts has something to show or do about its account. A remote host of an older version says neither. */
   hasAccount?: boolean;
   /** What to type in it to sign in, when it has no command for that (`/login`). */
   loginCommand?: string | null;
-  /** Its usage-limit resets are used in the agent itself, opened with this command (`/limit-reset`). */
-  resetCommand?: string | null;
-  /** The provider's page for using them. */
-  resetPage?: string | null;
   /** What can be saved for reading its accounts' usage. Not said by a remote host of an older version. */
   usageKeys?: UsageKey[];
   /** 在终端里能选的权限。 */
@@ -1827,6 +1823,18 @@ export interface VoiceResult {
 }
 
 /** 一个 Agent 的唯一标识。 */
+/** What the user was shown when they agreed to switch a task's running writer. */
+export interface AccountSeen {
+  /** The writer (`Agent.id`). */
+  agent: number;
+  /** The account chosen for the task (`Task.account`). */
+  account: string | null;
+  /** The one it would go on with. */
+  to: string;
+  /** What would be lost from its terminal (`Agent.inputHeldId`). */
+  held: number | null;
+}
+
 export interface AgentRef {
   task: number;
   agent: number;
@@ -2104,15 +2112,13 @@ export const api = {
   chatSignIn: (task: number, method: string) => invoke<void>("chat_sign_in", { task, method }),
   /** The task's chat-mode writer could not pick its earlier session up: starts a new one told the conversation so far. */
   chatNewSession: (task: number) => invoke<void>("chat_new_session", { task }),
-  /** The account the task's writer uses (null: the one chosen for the agent), from its next start, or now (`restart`). */
-  setTaskAccount: (task: number, account: string | null, restart: boolean) =>
-    invoke<void>("set_task_account", { task, account, restart }),
   /**
-   * The task's running writer goes on with `account`, just chosen for its kind; an error when either is another one by now.
-   * `dropDraft`: the user knows that what is typed in its terminal and not sent is lost. Without it, such text is an error.
+   * The account the task's writer uses (null: the one chosen for the agent), from its next start, or now (`restart`).
+   * `seen`: what the user agreed to when asked. Anything else by then is an error, and so is losing what is typed in its
+   * terminal and not sent when it wasn't agreed to.
    */
-  followChosenAccount: (writer: AgentRef, account: string, dropDraft: boolean) =>
-    invoke<void>("follow_chosen_account", { ...writer, account, dropDraft }),
+  setTaskAccount: (task: number, account: string | null, restart: boolean, seen: AccountSeen | null = null) =>
+    invoke<void>("set_task_account", { task, account, restart, seen }),
   /** 在任务里开一个终端（用户自己的 shell，在任务的工作目录里）。返回它的编号。 */
   openShell: (task: number) => invoke<number>("open_shell", { task }),
   /** A shell in the task with the agent's start command typed, not run; returns the shell. */
@@ -2453,8 +2459,6 @@ export const api = {
   restoreAccounts: (agent: string) => invoke<void>("restore_accounts", { agent }),
   /** The account was signed in in the setup dialog: switching may use it again. */
   accountSignedIn: (agent: string, id: string) => invoke<void>("account_signed_in", { agent, id }),
-  /** The user was in the agent to use a reset (`SetupStep` `limitReset`): what waits for the account goes on if so. */
-  limitResetUsed: (agent: string, id: string) => invoke<boolean>("limit_reset_used", { agent, id }),
   /** Spends one of the account's usage-limit resets (Codex's); what it did. */
   resetUsageLimit: (agent: string, id: string) =>
     invoke<"reset" | "nothingToReset" | "noCredit">("reset_usage_limit", { agent, id }),
@@ -2467,9 +2471,11 @@ export const api = {
   autoSwitchAccount: () => invoke<boolean | null>("auto_switch_account"),
   /** 任务现在用的账号的额度；不支持、查不到时为 null。后端按账号缓存，过一两分钟重新查。 */
   reportedUsage: () => invoke<ProviderUsage[]>("reported_usage"),
-  accountUsage: (task: number, force = false) => invoke<AccountUsage | null>("account_usage", { task, force }),
-  agentUsage: (agent: string, force = false, task?: number) =>
-    onHostOf<AccountUsage[]>(task, "agent_usage", { agent, force }),
+  accountUsage: (task: number, force = false, resume = false) =>
+    invoke<AccountUsage | null>("account_usage", { task, force, resume }),
+  /** `force` asks the provider now. `resume`: the user asked for it, and what waits for an account that is back goes on. */
+  agentUsage: (agent: string, force = false, task?: number, resume = false) =>
+    onHostOf<AccountUsage[]>(task, "agent_usage", { agent, force, resume }),
   setAutoSwitchAccount: (on: boolean) => invoke<void>("set_auto_switch_account", { on }),
   /** 换账号时上下文太大就开新会话接着做（默认开着）。 */
   freshSessionOnSwitch: () => invoke<boolean>("fresh_session_on_switch"),

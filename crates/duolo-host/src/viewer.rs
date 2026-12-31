@@ -39,7 +39,6 @@ pub const REFUSED: &[&str] = &[
     // API keys are put into the host's credential store from the desktop.
     "set_usage_keys",
     // Follows the agent opened in the setup dialog, which a browser doesn't have.
-    "limit_reset_used",
     "account_signed_in",
     // Answered by the browser's own watch of the terminal (`serve::Server::handle_viewer`).
     "write",

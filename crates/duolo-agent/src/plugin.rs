@@ -697,16 +697,6 @@ impl Plugin {
         account.login_command.as_deref().filter(|_| account.login_args.is_empty())
     }
 
-    /// What the user types in the agent itself to use one of the account's usage-limit resets.
-    pub fn reset_command(&self) -> Option<&str> {
-        self.manifest.account.as_ref()?.reset_command.as_deref()
-    }
-
-    /// The provider's page for using them.
-    pub fn reset_page(&self) -> Option<&str> {
-        self.manifest.account.as_ref()?.reset_page.as_deref()
-    }
-
     /// There is something to show or do about its account in Settings → AI accounts: a sign-in, a sign-in check or
     /// its usage.
     pub fn has_account(&self) -> bool {
