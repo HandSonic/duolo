@@ -306,8 +306,18 @@ impl Server {
                 }
                 // Answered even when it panics: the desktop would wait for minutes.
                 let work = || {
+                    let known = if desktop {
+                        commands::METHODS.contains(&method.as_str())
+                    } else {
+                        crate::viewer::allowed(&method) || matches!(method.as_str(), "attach" | "write" | "resize")
+                    };
+                    if known && !crate::QUIET_COMMANDS.contains(&method.as_str()) {
+                        duolo_core::errors::action(&method);
+                    }
                     let work = std::panic::AssertUnwindSafe(|| match &viewer {
-                        Some(viewer) => server.handle_viewer(viewer, &method, params),
+                        Some(viewer) => server
+                            .handle_viewer(viewer, &method, params)
+                            .inspect_err(|err| err.record_viewer_failure(&method)),
                         None => server.handle(&out, &tunnels, &method, params),
                     });
                     let panicked = |_| Err(Error::internal(format!("{method} panicked")));

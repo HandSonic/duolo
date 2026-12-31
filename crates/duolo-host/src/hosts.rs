@@ -823,7 +823,13 @@ impl Hosts {
     /// The same, waiting at most `timeout`: for the desktop's own loops, which a host that hangs mustn't stop.
     pub fn call_within(&self, id: &str, method: &str, params: Value, timeout: Duration) -> Res<Value> {
         let (host, to) = self.ask(id, method, params)?;
-        self.answer(host, to, timeout)
+        self.answer(host, to, timeout).map_err(|err| {
+            // The report's system is the desktop's. Include the target OS separately when known.
+            match lock(&self.conns).get(id).map(|c| &c.status) {
+                Some(Status::Connected { os, .. }) => err.with_host_os(os),
+                _ => err,
+            }
+        })
     }
 
     /// The same, returning once the request is on its way (see [`Remote::start_call`]). Not yet for what is typed while

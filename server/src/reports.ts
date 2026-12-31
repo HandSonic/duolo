@@ -12,7 +12,7 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
 import { postWebhook, type ErrorAlert, type Tally } from "./alert.js";
@@ -59,7 +59,7 @@ create index if not exists error_group_last_seen on error_group (last_seen);
 create table if not exists error_report (
   id bigint generated always as identity primary key,
   group_id text not null references error_group (id) on delete cascade,
-  -- The day it happened, as the sender's calendar has it.
+  -- The UTC day the sender recorded.
   day date not null,
   count integer not null,
   record jsonb not null,
@@ -67,6 +67,16 @@ create table if not exists error_report (
 );
 create index if not exists error_report_group on error_report (group_id, received_at);
 create index if not exists error_report_received on error_report (received_at);
+
+-- An alert remains pending until the webhook accepts it. A worker leases it for a bounded time.
+create table if not exists error_alert (
+  group_id text primary key references error_group(id) on delete cascade,
+  report_id bigint not null references error_report(id) on delete cascade,
+  spiking boolean not null,
+  attempts integer not null default 0,
+  retry_at timestamptz not null default now()
+);
+create index if not exists error_alert_due on error_alert (retry_at);
 
 create table if not exists diagnostic (
   id text primary key,
@@ -98,8 +108,7 @@ const common = {
   arch: z.string().regex(/^\w{1,20}$/),
   program: z.enum(["app", "cli", "serve", "phone"]),
   actions: z.array(action).max(20).optional(),
-  // What it happened with (the agent, how it was started). Not part of what makes two reports the same error. Older apps
-  // send none.
+  // Older clients omit the diagnostic fields.
   facts: z.record(action, fact).refine((facts) => Object.keys(facts).length <= 16).optional(),
 };
 
@@ -127,11 +136,13 @@ const Report = z
 const Reports = z.object({ reports: z.array(Report).min(1).max(MAX_REPORTS) }).strict();
 const Bundle = z.object({ body: z.string().min(1).max(BUNDLE_CHARS) }).strict();
 
+type Group = { id: string; title: string };
+
 /**
  * What makes two reports the same error, and what to call it. Builds differ in addresses and in where minified code
  * sits, so those tell errors apart only where nothing better does, within a version and system.
  */
-export function groupOf(record: Record): { id: string; title: string } {
+export function groupOf(record: Record, failureVersion: 1 | 2 = 2): Group {
   const build = `${record.version} ${record.os} ${record.arch}`;
   const [key, title]: [unknown[], string] = (() => {
     switch (record.kind) {
@@ -153,7 +164,12 @@ export function groupOf(record: Record): { id: string; title: string } {
       }
       case "failure": {
         const what = [record.code, record.cause].filter(Boolean).join(" ");
-        return [[record.name, what], `${record.name}: ${what}`];
+        if (failureVersion === 1) return [[record.name, what], `${record.name}: ${what}`];
+        // Give even a new failure without facts a distinct key from the legacy grouping rule.
+        const fields = ["agent", "reason", "stage", "host", "doing", "exit", "method", "os_error", "command"];
+        if (!record.cause) fields.push("site");
+        const details = fields.flatMap((field) => record.facts?.[field] ? [`${field}=${record.facts[field]}`] : []);
+        return [[failureVersion, record.name, what, ...details], [`${record.name}: ${what}`, ...details].join(" ")];
       }
       case "native": {
         // The system's own frames on top say how it ended, not where it went wrong.
@@ -167,6 +183,23 @@ export function groupOf(record: Record): { id: string; title: string } {
   })();
   const id = createHash("sha256").update(JSON.stringify([record.kind, ...key])).digest("hex").slice(0, 16);
   return { id, title: title.slice(0, 300) };
+}
+
+/** Keep a known failure's history and alert cooldown together until its group expires. Resolve the
+ * whole batch before sorting so different samples of the same legacy failure lock the same group. */
+async function groupReports(db: PoolClient, reports: z.infer<typeof Report>[]) {
+  const legacy = reports.map(({ record }) => record.kind === "failure" ? groupOf(record, 1) : undefined);
+  const ids = legacy.flatMap(group => group ? [group.id] : []);
+  const known = new Set<string>();
+  if (ids.length) {
+    const { rows } = await db.query("select id from error_group where id = any($1::text[])", [ids]);
+    for (const row of rows) known.add(row.id);
+  }
+  return reports.map((report, i) => {
+    const old = legacy[i];
+    const group = old && known.has(old.id) ? old : groupOf(report.record);
+    return { report, group };
+  }).sort((a, b) => a.group.id.localeCompare(b.group.id));
 }
 
 /** Errors a user was told about and can act on (no network, not a git repository) and ends that may be a power cut:
@@ -208,30 +241,96 @@ export function registerReports(
     return reply.status(404).send({ error: "notFound" });
   };
 
-  async function store(report: z.infer<typeof Report>) {
+  async function store(db: PoolClient, report: z.infer<typeof Report>, group: Group) {
     const { record, day, count } = report;
-    const group = groupOf(record);
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `insert into error_group (id, kind, title) values ($1, $2, $3)
-       on conflict (id) do update set last_seen = now() returning (xmax = 0) as created, first_seen`,
+       on conflict (id) do update set last_seen = now()
+       returning (xmax = 0) as created, (alerted_at is null or alerted_at < now() - interval '1 day') as eligible`,
       [group.id, record.kind, group.title],
     );
-    await pool.query("insert into error_report (group_id, day, count, record) values ($1, $2, $3, $4)", [
-      group.id, day, count, JSON.stringify(record),
-    ]);
-    if (!config.webhookUrl || !worthAlert(record)) return;
-    const created = rows[0].created as boolean;
-    if (!created && !(await spiking(group.id))) return;
-    // One instance and one request alerts, once a day.
-    const { rowCount } = await pool.query(
-      "update error_group set alerted_at = now() where id = $1 and (alerted_at is null or alerted_at < now() - interval '1 day')",
-      [group.id],
+    const inserted = await db.query(
+      "insert into error_report (group_id, day, count, record) values ($1, $2, $3, $4) returning id",
+      [group.id, day, count, JSON.stringify(record)],
     );
-    if (!rowCount || !alertLimit.allow("all")) return;
-    const firstSeen = rows[0].first_seen as Date;
-    const error = { ...group, spiking: !created, record, day, count, firstSeen, recent: await recent(group.id) };
-    // Not waited for: the app sending has nothing to do with it.
-    void alert(error).catch((err: Error) => app.log.warn({ reason: err.message }, "error alert not delivered"));
+    if (!config.webhookUrl || !worthAlert(record) || !rows[0].eligible) return;
+    const created = rows[0].created as boolean;
+    // Another occurrence can also wake a pending retry. Its lease still enforces the backoff.
+    if (!created && !(await spiking(db, group.id))) return group.id;
+    await db.query(
+      "insert into error_alert (group_id, report_id, spiking) values ($1, $2, $3) on conflict do nothing",
+      [group.id, inserted.rows[0].id, !created],
+    );
+    return group.id;
+  }
+
+  const inFlight = new Set<Promise<void>>();
+  async function deliver(id: string) {
+    // Do not reserve an alert when the local quota is spent. Another instance can still send it.
+    if (alertLimit.retryAfter("all") > 0) return;
+    const { rows } = await pool.query(
+      `update error_alert a set retry_at = now() + interval '2 minutes', attempts = attempts + 1
+       from error_group g, error_report r
+       where a.group_id = $1 and a.group_id = g.id and a.report_id = r.id and a.retry_at <= now()
+       returning a.report_id, a.attempts, a.spiking, g.title, g.first_seen, r.record, r.count, r.received_at,
+                 to_char(r.day, 'YYYY-MM-DD') as day`,
+      [id],
+    );
+    const row = rows[0];
+    if (!row) return;
+    const retry = async (seconds: number) => {
+      await pool.query(
+        "update error_alert set retry_at = now() + make_interval(secs => $4) where group_id = $1 and report_id = $2 and attempts = $3",
+        [id, row.report_id, row.attempts, seconds],
+      );
+    };
+    if (!alertLimit.allow("all")) return retry(Math.max(1, alertLimit.retryAfter("all")));
+    const error = {
+      id, spiking: row.spiking, title: row.title, record: row.record, day: row.day, count: row.count,
+      firstSeen: row.first_seen, receivedAt: row.received_at, recent: await recent(id),
+    };
+    // Never make a client resend an accepted batch because delivery to the bot failed.
+    const send = async () => {
+      try {
+        await alert(error);
+      } catch {
+        app.log.warn({ id, attempt: row.attempts }, "error alert not delivered");
+        await retry(Math.min(3600, 30 * 2 ** Math.min(7, row.attempts - 1)));
+        return;
+      }
+      // Match store's lock order. A concurrent spike can try to enqueue while we acknowledge this alert.
+      await pool.query(
+        `with locked as (
+           select id from error_group where id = $1 for no key update
+         ), sent as (
+           delete from error_alert a using locked g
+           where a.group_id = g.id and a.report_id = $2 and a.attempts = $3 returning a.group_id
+         ) update error_group set alerted_at = now() where id in (select group_id from sent)`,
+        [id, row.report_id, row.attempts],
+      );
+    };
+    const job = send().catch(() => app.log.warn({ id }, "could not update alert delivery"));
+    inFlight.add(job);
+    void job.finally(() => inFlight.delete(job));
+  }
+
+  async function retryAlerts() {
+    if (alertLimit.retryAfter("all") > 0) return;
+    const { rows } = await pool.query("select group_id from error_alert where retry_at <= now() order by retry_at limit $1", [ALERT_LIMIT]);
+    for (const row of rows) await deliver(row.group_id);
+  }
+
+  if (config.webhookUrl) {
+    let running: Promise<void> | undefined;
+    const timer = setInterval(() => {
+      running ??= retryAlerts().catch(() => app.log.warn("could not retry alerts")).finally(() => { running = undefined; });
+    }, 30_000);
+    timer.unref();
+    app.addHook("onClose", async () => {
+      clearInterval(timer);
+      await running;
+      await Promise.allSettled(inFlight);
+    });
   }
 
   async function recent(id: string): Promise<ErrorAlert["recent"]> {
@@ -249,8 +348,8 @@ export function registerReports(
     return { reports: total("reports"), times: total("times"), systems: by("os"), versions: by("version") };
   }
 
-  async function spiking(id: string) {
-    const { rows } = await pool.query(
+  async function spiking(db: PoolClient, id: string) {
+    const { rows } = await db.query(
       `select count(*) filter (where received_at > now() - interval '1 hour')::int as hour,
               count(*) filter (where received_at <= now() - interval '1 hour')::int as before
        from error_report where group_id = $1 and received_at > now() - interval '25 hours'`,
@@ -263,7 +362,23 @@ export function registerReports(
   app.post("/v1/reports", { ...quiet, bodyLimit: REPORT_BODY, onRequest: limited(reportLimit) }, async (request, reply) => {
     const input = Reports.safeParse(request.body);
     if (!input.success) return reply.status(400).send({ error: "badRequest" });
-    for (const report of input.data.reports) await store(report);
+    // One transaction per batch, with group rows locked in a consistent order.
+    const db = await pool.connect();
+    const alerts = new Set<string>();
+    try {
+      await db.query("begin");
+      for (const { report, group } of await groupReports(db, input.data.reports)) {
+        const id = await store(db, report, group);
+        if (id) alerts.add(id);
+      }
+      await db.query("commit");
+    } catch (err) {
+      await db.query("rollback");
+      throw err;
+    } finally {
+      db.release();
+    }
+    for (const id of alerts) await deliver(id).catch(() => app.log.warn({ id }, "could not claim alert"));
     return { ok: true };
   });
 
@@ -297,7 +412,7 @@ export function registerReports(
 
   app.get<{ Params: { id: string } }>("/v1/reports/groups/:id", { onRequest: developer }, async (request) => {
     const { rows } = await pool.query(
-      "select to_char(day, 'YYYY-MM-DD') as day, count, record from error_report where group_id = $1 order by received_at desc limit 50",
+      "select to_char(day, 'YYYY-MM-DD') as day, count, record, received_at from error_report where group_id = $1 order by received_at desc, id desc limit 50",
       [request.params.id],
     );
     return { reports: rows };

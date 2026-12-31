@@ -1517,7 +1517,8 @@ pub async fn open_document(
     blocking(app, move |state| {
         let base = document_base(state, worktree, distro.as_deref(), task, agent);
         let open = if reveal == Some(true) { crate::platform::reveal_document } else { crate::platform::open_document };
-        open(&path, &base.to_string_lossy(), distro.as_deref()).map_err(|err| document_error(err, path, &base))?;
+        open(&path, &base.to_string_lossy(), distro.as_deref())
+            .map_err(|err| document_error(&err, path, &base).with_io(&err).at_stage("open"))?;
         Ok(())
     })
     .await
@@ -1559,7 +1560,7 @@ pub async fn view_document(
             line,
             exact == Some(true),
         );
-        Ok(view.map_err(|err| document_error(err, path, &base))?)
+        Ok(view.map_err(|err| document_error(&err, path, &base).with_io(&err).at_stage("read"))?)
     })
     .await
 }
@@ -1684,15 +1685,15 @@ fn document_base(
     shell.and_then(duolo_engine::terminal_directory).unwrap_or_else(|| PathBuf::from(worktree))
 }
 
-fn document_error(err: std::io::Error, path: String, base: &std::path::Path) -> UserError {
+fn document_error(err: &std::io::Error, path: String, base: &std::path::Path) -> duolo_host::Error {
     if err.kind() != std::io::ErrorKind::PermissionDenied {
-        return UserError::CannotOpenFile { path };
+        return UserError::CannotOpenFile { path }.into();
     }
     let path = match path.strip_prefix("~/") {
         Some(relative) => duolo_core::process::home_dir().join(relative),
         None => base.join(path),
     };
-    UserError::ProjectAccessDenied { path: path.display().to_string() }
+    UserError::ProjectAccessDenied { path: path.display().to_string() }.into()
 }
 
 /// 在终端里打开目录。
@@ -2142,6 +2143,12 @@ pub struct FailedCommand {
     name: String,
     code: String,
     cause: Option<String>,
+    place: Option<String>,
+    host_os: Option<String>,
+    elapsed_ms: Option<u64>,
+    stage: Option<String>,
+    site: Option<String>,
+    os_error: Option<i32>,
     /// For `duolo.log` on this computer only.
     message: Option<String>,
     /// On this computer: what is known of its agent goes in the record, not which one it is.
@@ -2156,38 +2163,76 @@ pub struct FailedCommand {
 /// What the error said goes to `duolo.log`.
 #[tauri::command]
 pub fn command_failed(state: State<'_, AppState>, failed: FailedCommand) {
-    let FailedCommand { mut name, code, cause, message, task, agent, plugin, call } = failed;
+    let FailedCommand {
+        mut name,
+        code,
+        cause,
+        message,
+        task,
+        agent,
+        plugin,
+        call,
+        place,
+        host_os,
+        elapsed_ms,
+        site,
+        os_error,
+        stage,
+    } = failed;
+    let place = place.as_deref().filter(|kind| matches!(*kind, "ssh" | "wsl" | "remote")).unwrap_or("local");
+    let task = task.filter(|_| place == "local");
     if let Some(plugin) = &plugin {
         // An installed plugin's id and commands are its author's words.
         let builtin = state.plugins.get().is_some_and(|host| host.is_builtin(plugin));
         let call = call.unwrap_or_default().replace('/', ".");
         name = if builtin { format!("{name}.{plugin}.{call}") } else { format!("{name}.installed") };
     }
-    if worth_a_line(&name, &code) {
+    let mut facts = task
+        .map(|task| {
+            let engine = state.engine();
+            let key = agent.map(|agent| key(task, agent)).or_else(|| engine.writer_of(TaskId(task)));
+            key.map(|key| engine.agent_facts(key)).unwrap_or_default()
+        })
+        .unwrap_or_default();
+    facts.push(("host", place.to_string()));
+    if let Some(os @ ("macos" | "linux" | "windows")) = host_os.as_deref() {
+        facts.push(("host_os", os.to_string()));
+    }
+    facts.extend(site.map(|site| ("site", site)));
+    facts.extend(stage.map(|stage| ("stage", stage)));
+    facts.extend(os_error.map(|code| ("os_error", code.to_string())));
+    if code == "internal" {
+        facts.extend(duolo_core::errors::said_facts(message.as_deref().unwrap_or_default()));
+    }
+    let context = facts.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(", ");
+    let cause_text = cause.as_deref().unwrap_or("-");
+    if worth_a_line(format!("{name} {code} {cause_text} {context}")) {
+        let time = elapsed_ms.map(|ms| format!(" after {ms} ms")).unwrap_or_default();
         let task = task.map(|task| format!(" (task {task})")).unwrap_or_default();
         let message: String = message.unwrap_or_default().chars().take(MESSAGE_CHARS).collect();
-        eprintln!("command {name}{task} failed, {code}: {}", message.replace(['\r', '\n'], " / "));
+        eprintln!(
+            "command {name}{task} failed{time}, {code} ({cause_text}, {context}): {}",
+            message.replace(['\r', '\n'], " / ")
+        );
     }
-    let facts = task.map(|task| {
-        let engine = state.engine();
-        let key = agent.map(|agent| key(task, agent)).or_else(|| engine.writer_of(TaskId(task)));
-        key.map(|key| engine.agent_facts(key)).unwrap_or_default()
-    });
-    duolo_core::errors::failure_with(&format!("command.{name}"), &code, cause.as_deref(), facts.unwrap_or_default());
+    facts.extend(elapsed_ms.map(|ms| ("elapsed_ms", ms.to_string())));
+    duolo_core::errors::failure_with(&format!("command.{name}"), &code, cause.as_deref(), facts);
 }
 
-const MESSAGE_CHARS: usize = 1000;
+const MESSAGE_CHARS: usize = 2000;
 
-/// A command asked every few seconds may fail each time: the same failure is written once in a while.
-fn worth_a_line(name: &str, code: &str) -> bool {
+/// Rate limit the same cause at the same stage. Two failures of one command may have different causes.
+fn worth_a_line(what: String) -> bool {
     use std::time::{Duration, Instant};
     const AGAIN: Duration = Duration::from_secs(5 * 60);
     static WRITTEN: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
-    let what = format!("{name} {code}");
     let mut written = WRITTEN.lock().unwrap_or_else(|p| p.into_inner());
     written.retain(|(_, at)| at.elapsed() < AGAIN);
     let fresh = written.iter().all(|(other, _)| *other != what);
     if fresh {
+        if written.len() >= 256 {
+            written.remove(0);
+        }
         written.push((what, Instant::now()));
     }
     fresh

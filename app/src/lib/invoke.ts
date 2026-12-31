@@ -18,12 +18,13 @@ const number = (value: unknown) => (typeof value === "number" ? value : null);
  *  (docs/error-reporting.md); a remote host's command under its own name. What the error said is for the log on this
  *  computer, the task for looking up its agent: neither is in the record. */
 export function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
+  const started = performance.now();
   const result = call<T>(cmd, args);
   if (UNRECORDED.has(cmd)) return result;
   return result.catch((err: unknown) => {
     // Tauri's own refusals (no such command, arguments that don't fit) are plain text, and always Duolo's fault.
     const kind = err && typeof err === "object" ? err : { code: "internal", cause: "refused", message: String(err) };
-    const { code, cause, message } = kind as { code?: unknown; cause?: unknown; message?: unknown };
+    const { code, cause, message, site, os_error, stage, host_os } = kind as Record<string, unknown>;
     if (typeof code === "string" && EXPECTED.has(code)) throw err;
     const given = (args ?? {}) as Record<string, unknown>;
     // A remote host's tasks have numbers of their own.
@@ -32,13 +33,22 @@ export function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
     if (code === "agentNotRunning" && INPUT.has(name)) throw err;
     const plugin = cmd === "plugin_call" ? text(given.plugin) : null;
     const params = given.params as { command?: unknown } | null | undefined;
+    // A file command runs on the desktop even when it refers to a remote task number.
+    const host = text(given.host);
+    const place = host?.startsWith("ssh:") ? "ssh" : host?.startsWith("wsl:") ? "wsl" : host || remote ? "remote" : "local";
     const failed = {
+      place,
+      elapsed_ms: Math.round(performance.now() - started),
+      host_os: text(host_os),
+      site: text(site),
+      os_error: number(os_error),
+      stage: text(stage),
       name,
       code: text(code) ?? "refused",
       cause: text(cause),
       message: text(message),
-      task: remote ? null : number(given.task),
-      agent: remote ? null : number(given.agent),
+      task: place === "local" ? number(given.task) : null,
+      agent: place === "local" ? number(given.agent) : null,
       plugin,
       call: plugin && ((given.method === "command/run" && text(params?.command)) || text(given.method)),
     };

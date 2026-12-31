@@ -3181,6 +3181,7 @@ impl Engine {
             }
         }
         let fresh = fresh || change.leave;
+        self.finish_previous_exit(key);
         self.carry_chat_queue(key);
         let previous = self.accounts.used.remove(&key);
         let env = self.launch_env.remove(&key);

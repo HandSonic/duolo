@@ -155,8 +155,21 @@ host_commands! {
 
     /// The error records of a remote host, which the desktop sends with its own (`reports`).
     fn take_error_reports(host) -> Vec<duolo_core::reports::Report> {
-        let paths = host.engine().paths().clone();
-        Ok(crate::reports::take(&paths))
+        Ok(crate::reports::take(host.paths()))
+    }
+
+    fn offer_error_reports(host) -> Option<(String, Vec<duolo_core::reports::Report>)> {
+        Ok(crate::reports::offer(host.paths()))
+    }
+
+    fn acknowledge_error_reports(host, token: String) -> () {
+        duolo_core::reports::Reports::new(host.paths()).acknowledge(&token);
+        Ok(())
+    }
+
+    /// Only for the text the user previews when preparing a diagnostic bundle.
+    fn diagnostic_tail(host) -> String {
+        Ok(crate::reports::diagnostic_tail(host))
     }
 
     /// The desktop's language, for a remote host: what it says for the user and the language its agents reply in
@@ -597,11 +610,12 @@ host_commands! {
             Some(rest) if exact != Some(true) => duolo_core::process::home_dir().join(rest),
             _ => base.join(&path),
         };
-        crate::viewer::document(&file, Path::new(&worktree), line).map_err(|err| match err.kind() {
-            std::io::ErrorKind::PermissionDenied => {
-                UserError::ProjectAccessDenied { path: file.display().to_string() }.into()
-            }
-            _ => UserError::CannotOpenFile { path }.into(),
+        crate::viewer::document(&file, Path::new(&worktree), line).map_err(|err| {
+            let user = match err.kind() {
+                std::io::ErrorKind::PermissionDenied => UserError::ProjectAccessDenied { path: file.display().to_string() },
+                _ => UserError::CannotOpenFile { path },
+            };
+            crate::Error::from(user).with_io(&err).at_stage("read").into()
         })
     }
 
@@ -1084,16 +1098,18 @@ host_commands! {
     fn write(host, task: u64, agent: u32, data: String, scroll: Option<bool>) -> () {
         if scroll.unwrap_or(false) {
             host.engine().write_scroll(key(task, agent), data.as_bytes())
+                .map_err(|e| crate::Error::from(e).at_stage("scroll").into())
         } else {
             let mut engine = host.engine();
             engine.typed_on_desktop(key(task, agent), data.as_bytes());
             engine.write(key(task, agent), data.as_bytes())
+                .map_err(|e| crate::Error::from(e).at_stage("input").into())
         }
     }
 
     /// A new line in the agent's input (⇧↵).
     fn newline(host, task: u64, agent: u32) -> () {
-        host.engine().newline(key(task, agent))
+        host.engine().newline(key(task, agent)).map_err(|e| crate::Error::from(e).at_stage("input").into())
     }
 
     /// Releases an input-box hold and delivers queued messages now when the agent can take them.

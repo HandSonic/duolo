@@ -213,6 +213,11 @@ pub fn hosts_list(state: State<'_, AppState>) -> Res<Vec<HostView>> {
 /// terminal there doesn't come here, but goes in order (`crate::in_order`).
 #[tauri::command]
 pub async fn host_call(app: AppHandle, host: String, method: String, args: Value) -> Res<Value> {
+    if duolo_host::commands::METHODS.contains(&method.as_str())
+        && !duolo_host::QUIET_COMMANDS.contains(&method.as_str())
+    {
+        duolo_core::errors::action(&method);
+    }
     tauri::async_runtime::spawn_blocking(move || hosts(&app.state::<AppState>())?.call(&host, &method, args))
         .await
         .or_internal()?
@@ -395,8 +400,9 @@ pub(crate) async fn view_remote_document(
     asked: serde_json::Value,
 ) -> Res<view::DocumentView> {
     with_hosts(app, move |state, hosts| {
-        let answer = hosts.call(&host, "view_document", asked)?;
-        let mut seen: view::DocumentView = serde_json::from_value(answer).map_err(anyhow::Error::from)?;
+        let answer = hosts.call(&host, "view_document", asked).map_err(|e| e.at_stage("request"))?;
+        let mut seen: view::DocumentView = serde_json::from_value(answer)
+            .map_err(|e| duolo_host::Error::from(anyhow::Error::from(e)).at_stage("decode"))?;
         // Addresses of the server's own, for browsers.
         (seen.token, seen.file, seen.page) = (None, None, None);
         if seen.preview != Some(view::Preview::Image) {
@@ -408,7 +414,8 @@ pub(crate) async fn view_remote_document(
         let copy = match known {
             Some(copy) => copy,
             None => {
-                let (name, data) = fetch_document(hosts, &host, &worktree, &seen.path)?;
+                let (name, data) =
+                    fetch_document(hosts, &host, &worktree, &seen.path).map_err(|e| e.at_stage("fetch"))?;
                 let dir = tempfile::Builder::new().prefix("duolo-").tempdir()?;
                 std::fs::write(dir.path().join(&name), data)?;
                 let folder = dir.path().to_string_lossy().into_owned();

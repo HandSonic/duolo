@@ -19,7 +19,7 @@ fn an_agent_that_fails_to_start_is_recorded_without_its_words() {
     for args in [&["init", "-q", "--template=", "-b", "main"][..], &commit] {
         assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
     }
-    let config = "[agents.claude]\ncommand = \"sh\"\nargs = [\"-c\", \"[ -e left ] || { touch left; read x; exit 130; }; echo secret-words; exit 7\", \"agent\"]\n";
+    let config = "[agents.claude]\ncommand = \"sh\"\nargs = [\"-c\", \"[ -e left ] || { touch left; read x; exit 130; }; [ -e again ] && read x; touch again; echo secret-words; exit 7\", \"agent\"]\n";
     std::fs::write(home.join("config.toml"), config).unwrap();
     let paths = Paths::at(&home);
     errors::install(&paths, Program::App);
@@ -55,6 +55,22 @@ fn an_agent_that_fails_to_start_is_recorded_without_its_words() {
     assert!(recorded.contains("agent.start.claude") && recorded.contains("exit_7.program"), "{recorded}");
     assert!(!recorded.contains("secret-words"), "what the agent said stays out: {recorded}");
     assert_eq!(recorded.lines().count(), 1, "once: {recorded}");
+    assert!(recorded.contains("\"stage\":\"start\"") || recorded.contains("\"stage\":\"resume\""), "{recorded}");
+    // A nonzero exit after input still counts, without a startup alert or any of the terminal's contents.
+    engine.start_agent(key).unwrap();
+    engine.write(key, b"private-input\r").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while engine.session(key).is_some_and(|session| session.exited_after().is_none()) {
+        engine.poll_events();
+        assert!(Instant::now() < deadline, "it goes on");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Relaunch before the next poll would normally drain the previous exit.
+    engine.start_agent(key).unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    let running = text.lines().find(|line| line.contains("agent.exit.claude")).expect("exit after typing");
+    assert!(running.contains("agentExited") && running.contains("\"stage\":\"running\""), "{running}");
+    assert!(!text.contains("secret-words") && !text.contains("private-input"), "{text}");
     engine.shutdown();
     drop(engine);
 
@@ -65,8 +81,8 @@ fn an_agent_that_fails_to_start_is_recorded_without_its_words() {
     std::fs::write(home.join("config.toml"), config).unwrap();
     let mut engine = Engine::open(paths.clone()).unwrap();
     engine.set_agent_home(dir.path().join("user-home"));
-    let codex = duolo_core::AgentKind("codex".into());
-    let opts = duolo_engine::TaskOptions { writer: Some(codex), ..Default::default() };
+    let writer = engine.agents().iter().find(|p| p.exit_reason(said) == Some("network")).unwrap().kind();
+    let opts = duolo_engine::TaskOptions { writer: Some(writer), ..Default::default() };
     let task = engine.create_task_with(&project, "Fix the import", &opts).unwrap();
     engine.start_agent(engine.state().task(task).unwrap().key(0)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);

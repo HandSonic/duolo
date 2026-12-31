@@ -43,7 +43,7 @@
         "system": "ubuntu 22.04",
         "arch": "x86_64",
         "program": "serve",
-        "facts": { "agent": "codex", "agent_version": "0.180.0", "launch": "npm_shim", "node": "nvmd" },
+        "facts": { "agent": "codex", "agent_version": "0.180.0", "launch": "npm_shim", "node": "nvmd", "site": "duolo-app.commands:312", "host": "ssh", "stage": "start" },
         "kind": "failure",
         "name": "command.create_task",
         "code": "internal",
@@ -95,6 +95,46 @@
         "kind": "native",
         "exception": "ANR",
         "frames": []
+      }
+    },
+    {
+      "day": "2026-12-26",
+      "count": 2,
+      "record": {
+        "version": "0.3.0",
+        "os": "ios",
+        "system": "18.1.1",
+        "arch": "arm64",
+        "program": "phone",
+        "kind": "failure",
+        "name": "phone.submit",
+        "code": "deliveryFailed",
+        "cause": "noReply",
+        "facts": {
+          "stage": "outbox",
+          "link": "online",
+          "command": "send_message"
+        }
+      }
+    },
+    {
+      "day": "2026-12-26",
+      "count": 2,
+      "record": {
+        "version": "0.3.0",
+        "os": "android",
+        "system": "15",
+        "arch": "arm64_v8a",
+        "program": "phone",
+        "kind": "failure",
+        "name": "phone.submit",
+        "code": "deliveryFailed",
+        "cause": "storage",
+        "facts": {
+          "stage": "submit",
+          "link": "online",
+          "command": "send_message"
+        }
       }
     }
   ],

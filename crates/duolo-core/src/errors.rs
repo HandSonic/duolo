@@ -6,18 +6,16 @@
 //! an error's text, which may quote a path, a branch or what the user wrote: that goes to `duolo.log` alone. The
 //! exceptions are a panic message that is a literal in the source, and the system's error number in any other.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::panic::PanicHookInfo;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::log::Log;
-use crate::reports::Reports;
+use crate::reports::{self, Report, Reports};
 use crate::{Paths, UserError};
 
 /// The records, a line each: the time in UTC, a space, a [`Record`] as JSON.
@@ -30,7 +28,7 @@ const MAX_NAME: usize = 200;
 /// What was done last, kept for each record.
 const MAX_ACTIONS: usize = 20;
 /// As the server takes them (server/src/reports.ts).
-const MAX_FACTS: usize = 16;
+pub const MAX_FACTS: usize = 16;
 pub const MAX_FACT: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +45,7 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
     /// What it happened with, for finding out why: the agent and its version, how it was started. Words and numbers of
-    /// Duolo's own choosing, like the rest; two errors that differ only here are the same error.
+    /// Duolo's own choosing, with stable categories used by reports::identity.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub facts: BTreeMap<String, String>,
     #[serde(flatten)]
@@ -170,8 +168,29 @@ struct Recorder {
     program: Program,
     log: Log,
     reports: Reports,
-    /// How often each error happened in this run.
-    seen: Mutex<HashMap<u64, u32>>,
+    /// One log line per distinct error. Frequent repeats share a single delta until the writer wakes up.
+    seen: Mutex<HashMap<u64, Seen>>,
+}
+
+#[derive(Debug)]
+struct Seen {
+    priority: u8,
+    pending: Option<Delta>,
+}
+
+#[derive(Debug)]
+struct Delta {
+    report: Report,
+    era: u32,
+}
+
+impl Delta {
+    fn save(self, recorder: &Recorder) {
+        let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        if self.era == ERA.load(Ordering::SeqCst) {
+            recorder.reports.put(self.report);
+        }
+    }
 }
 
 impl Recorder {
@@ -180,38 +199,83 @@ impl Recorder {
     }
 
     fn record(&self, error: Error, facts: BTreeMap<String, String>) {
-        let mut hasher = DefaultHasher::new();
-        error.hash(&mut hasher);
-        let times = {
-            // Never waits: a panic hook that did could hang the thread that panicked.
-            let mut seen = match self.seen.try_lock() {
-                Ok(seen) => seen,
-                Err(TryLockError::Poisoned(seen)) => seen.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
-            };
-            if seen.len() >= MAX_PER_RUN && !seen.contains_key(&hasher.finish()) {
+        let record = Record { facts, ..Record::new(self.program, error) };
+        let id = reports::identity(&record);
+        let priority = reports::priority(&record.error);
+        let queue = QUEUE.get().filter(|_| matches!(record.error, Error::Failure { .. } | Error::Ui(_)));
+        let era = ERA.load(Ordering::SeqCst);
+        let mut displaced = None;
+        let mut seen = match self.seen.try_lock() {
+            Ok(seen) => seen,
+            Err(TryLockError::Poisoned(seen)) => seen.into_inner(),
+            Err(TryLockError::WouldBlock) if matches!(record.error, Error::Panic { .. }) => {
+                // A panic may be on the very thread that holds this lock.
+                self.keep(&record, 1, true, era);
                 return;
             }
-            let times = seen.entry(hasher.finish()).or_default();
-            *times = times.saturating_add(1);
-            *times
+            Err(TryLockError::WouldBlock) => self.seen.lock().unwrap_or_else(|e| e.into_inner()),
         };
-        // Counted on disk the 1st, 2nd, 4th, 8th time and so on, so one in every frame hardly writes.
-        if !times.is_power_of_two() {
+        if seen.len() >= MAX_PER_RUN && !seen.contains_key(&id) {
+            let Some((&victim, _)) =
+                seen.iter().filter(|(_, entry)| entry.priority < priority).min_by_key(|(_, entry)| entry.priority)
+            else {
+                return;
+            };
+            displaced = seen.remove(&victim).and_then(|entry| entry.pending);
+        }
+        let first = !seen.contains_key(&id);
+        let entry = seen.entry(id).or_insert(Seen { priority, pending: None });
+        if let Some(queue) = queue.filter(|_| !first) {
+            let day = reports::today();
+            if let Some(delta) = &mut entry.pending {
+                if delta.era == era && delta.report.day == day {
+                    delta.report.count = delta.report.count.saturating_add(1);
+                    return;
+                }
+                displaced = entry.pending.take();
+            }
+            let report = Report { day, count: 1, record: Record { actions: actions(), ..record } };
+            entry.pending = Some(Delta { report, era });
+            drop(seen);
+            if let Some(delta) = displaced {
+                let _ = queue.send(Job::Save(Box::new(delta)));
+            }
+            let _ = queue.send(Job::Wake);
             return;
         }
-        let record = Record { actions: actions(), facts, ..Record::new(self.program, error) };
-        self.keep(&record, times - times / 2, times == 1);
+        drop(seen);
+        if let Some(delta) = displaced {
+            if let Some(queue) = QUEUE.get() {
+                let _ = queue.send(Job::Save(Box::new(delta)));
+            }
+        }
+        self.keep(&Record { actions: actions(), ..record }, 1, first, era);
     }
 
-    fn keep(&self, record: &Record, count: u32, log: bool) {
-        // A panic may end the process at once, so only what Duolo goes on after is left for the thread.
-        let later = QUEUE.get().filter(|_| matches!(record.error, Error::Failure { .. }));
-        let job = || Job::Keep { record: Box::new(record.clone()), count, log, era: ERA.load(Ordering::SeqCst) };
-        if later.is_none_or(|queue| queue.send(job()).is_err()) {
-            self.write(record, log);
-            self.reports.add(record, count);
+    fn flush(&self) {
+        let pending: Vec<_> = self
+            .seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values_mut()
+            .filter_map(|entry| entry.pending.take())
+            .collect();
+        for delta in pending {
+            delta.save(self);
         }
+    }
+
+    fn keep(&self, record: &Record, count: u32, log: bool, era: u32) {
+        // A panic may end the process at once. Command failures can wait for the writer.
+        if let Some(queue) = QUEUE.get().filter(|_| matches!(record.error, Error::Failure { .. })) {
+            let report = Report { day: reports::today(), count, record: record.clone() };
+            let delta = Box::new(Delta { report, era });
+            if queue.send(Job::First(delta)).is_ok() {
+                return;
+            }
+        }
+        self.write(record, log);
+        self.reports.add(record, count);
     }
 
     fn write(&self, record: &Record, log: bool) {
@@ -249,12 +313,9 @@ pub fn program() -> Option<Program> {
 }
 
 enum Job {
-    Keep {
-        record: Box<Record>,
-        count: u32,
-        log: bool,
-        era: u32,
-    },
+    First(Box<Delta>),
+    Save(Box<Delta>),
+    Wake,
     /// Everything before it is saved.
     Settled(mpsc::Sender<()>),
 }
@@ -265,16 +326,30 @@ pub fn write_behind() {
     let Some(recorder) = RECORDER.get() else { return };
     let (queue, jobs) = mpsc::channel();
     let work = move || {
-        for job in jobs {
+        let mut deadline: Option<Instant> = None;
+        loop {
+            // No polling while idle and no unbounded delay during a stream of failures.
+            let job = match deadline {
+                None => jobs.recv().ok(),
+                Some(at) if Instant::now() >= at => None,
+                Some(at) => jobs.recv_timeout(at.saturating_duration_since(Instant::now())).ok(),
+            };
             match job {
-                Job::Keep { record, count, log, era } => {
-                    recorder.write(&record, log);
-                    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-                    if era == ERA.load(Ordering::SeqCst) {
-                        recorder.reports.add(&record, count);
-                    }
+                Some(Job::First(delta)) => {
+                    recorder.write(&delta.report.record, true);
+                    delta.save(recorder);
                 }
-                Job::Settled(done) => drop(done.send(())),
+                Some(Job::Save(delta)) => delta.save(recorder),
+                Some(Job::Wake) => {
+                    deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                }
+                Some(Job::Settled(done)) => {
+                    recorder.flush();
+                    deadline = None;
+                    let _ = done.send(());
+                }
+                None if deadline.take().is_some() => recorder.flush(),
+                None => break,
             }
         }
     };
@@ -314,15 +389,52 @@ pub fn ui(error: UiError) {
     record(Error::Ui(bounded(error)));
 }
 
+/// A browser can supply its own JSON, so retain only recognized classes and positions in built scripts.
+/// Function names and exception text are not needed to look up the source maps.
+pub fn web_ui(mut error: UiError) {
+    if !matches!(
+        error.name.as_str(),
+        "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" | "URIError" | "AggregateError" | "DOMException"
+    ) {
+        error.name = "Error".into();
+    }
+    for frames in [&mut error.frames, &mut error.components] {
+        frames.retain_mut(|frame| {
+            frame.name = None;
+            frame.file.ends_with(".js")
+                && frame.file.len() <= MAX_NAME
+                && frame.file.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        });
+    }
+    record_with(Error::Ui(bounded(error)), BTreeMap::from([("host".into(), "web".into())]));
+}
+
 /// Something an error happened with ([`Record::facts`]): its name, and a word or number.
 pub type Fact = (&'static str, String);
 
+/// A location in Duolo source, with no build directory, user path or third-party module name.
+#[track_caller]
+pub fn site() -> Option<String> {
+    let location = std::panic::Location::caller();
+    let file = source_path(location.file());
+    let (root, rest) = file.split_once('/')?;
+    if !matches!(root, "crates" | "plugins") {
+        return None;
+    }
+    let (package, source) = rest.split_once("/src/")?;
+    let module = source.strip_suffix(".rs")?.replace('/', ".");
+    let at = format!("{package}.{module}:{}", location.line());
+    is_fact(&at).then_some(at)
+}
+
 /// Records that `name` (as the source calls it) failed with `err`, of which only the kind is kept.
+#[track_caller]
 pub fn failed(name: &str, err: &anyhow::Error) {
     failed_with(name, err, Vec::new());
 }
 
 /// As [`failed`], with what it happened with.
+#[track_caller]
 pub fn failed_with(name: &str, err: &anyhow::Error, mut facts: Vec<Fact>) {
     let user = err.chain().find_map(|e| e.downcast_ref::<UserError>());
     let os_error = err.chain().find_map(|e| e.downcast_ref::<std::io::Error>()?.raw_os_error());
@@ -331,6 +443,7 @@ pub fn failed_with(name: &str, err: &anyhow::Error, mut facts: Vec<Fact>) {
 }
 
 /// [`failed`] for an error that is no `anyhow` one.
+#[track_caller]
 pub fn failed_std(name: &str, err: &(dyn std::error::Error + 'static)) {
     let io = std::iter::successors(Some(err), |e| e.source()).find_map(|e| e.downcast_ref::<std::io::Error>());
     let cause = io.map(|io| format!("io.{:?}", io.kind()));
@@ -339,12 +452,17 @@ pub fn failed_std(name: &str, err: &(dyn std::error::Error + 'static)) {
 }
 
 /// As [`failed`], with the kind already told.
+#[track_caller]
 pub fn failure(name: &str, code: &str, cause: Option<&str>) {
     failure_with(name, code, cause, Vec::new());
 }
 
 /// As [`failure`], with what it happened with. A fact that isn't a word or number is left out.
-pub fn failure_with(name: &str, code: &str, cause: Option<&str>, facts: Vec<Fact>) {
+#[track_caller]
+pub fn failure_with(name: &str, code: &str, cause: Option<&str>, mut facts: Vec<Fact>) {
+    if code == "internal" && !facts.iter().any(|(name, _)| *name == "site") && !name.starts_with("command.") {
+        facts.extend(site().map(|at| ("site", at)));
+    }
     if is_name(name) && is_name(code) {
         let cause = cause.filter(|cause| is_name(cause)).map(Into::into);
         let facts = facts.into_iter().filter(|(name, value)| is_name(name) && is_fact(value)).take(MAX_FACTS);
@@ -423,7 +541,7 @@ fn earlier(version: Option<String>, error: Error) {
     if let Some(recorder) = RECORDER.get() {
         let record = Record::new(recorder.program, error);
         let version = version.unwrap_or_else(|| record.version.clone());
-        recorder.keep(&Record { version, ..record }, 1, true);
+        recorder.keep(&Record { version, ..record }, 1, true, ERA.load(Ordering::SeqCst));
     }
 }
 
@@ -760,7 +878,7 @@ mod tests {
         let paths = Paths::at(dir.path());
         let recorder = Recorder::new(&paths, Program::App);
         (0..9).for_each(|_| recorder.record(Error::UncleanExit, BTreeMap::new()));
-        assert_eq!(Reports::new(&paths).take().iter().map(|r| r.count).collect::<Vec<_>>(), [8]);
+        assert_eq!(Reports::new(&paths).take().iter().map(|r| r.count).collect::<Vec<_>>(), [9]);
     }
 
     #[test]

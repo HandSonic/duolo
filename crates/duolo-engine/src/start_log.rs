@@ -126,7 +126,12 @@ impl Engine {
             ("session", agent.session.is_some().to_string()),
         ];
         // As it was started: finding it out again may take a while, and everything waits for the engine meanwhile.
-        facts.extend(self.start_log.facts.get(&key).into_iter().flatten().cloned());
+        if let Some(started) = self.start_log.facts.get(&key) {
+            facts.extend(started.iter().cloned());
+        } else if let Ok(plugin) = self.plugin_of(key) {
+            // A terminal taken over from another process has no launch record here.
+            facts.push(("agent", plugin.reported_id().to_string()));
+        }
         facts
     }
 
@@ -136,7 +141,8 @@ impl Engine {
         self.start_log.started.insert(key, Instant::now());
         self.start_log.typed.remove(&key);
         self.start_log.ended.remove(&key);
-        if let Ok(facts) = self.plugin_of(key).map(|plugin| plugin_facts(plugin, program)) {
+        if let Ok(mut facts) = self.plugin_of(key).map(|plugin| plugin_facts(plugin, program)) {
+            facts.push(("resumed", resumed.to_string()));
             self.start_log.facts.insert(key, facts);
         }
         let facts = self.agent_facts(key);
@@ -166,7 +172,15 @@ impl Engine {
         }
     }
 
-    /// Only a start that failed, or a chat that broke off: a terminal the user worked in may end with any code.
+    /// Preserve a pending exit before the next launch replaces the terminal and its launch facts.
+    pub(crate) fn finish_previous_exit(&mut self, key: AgentKey) {
+        if let Some(i) = self.start_log.exits.iter().position(|(other, ..)| *other == key) {
+            let (_, exit, ran) = self.start_log.exits.swap_remove(i);
+            self.tell_failed_exit(key, exit, ran);
+        }
+    }
+
+    /// A terminal the user worked in may end with any code. Count unexpected exits without alerting or reading it.
     fn tell_failed_exit(&mut self, key: AgentKey, exit: Exit, ran: Option<Duration>) {
         let role = self.state().task(key.task).and_then(|t| t.agent(key.agent)).map(|a| a.role);
         if role.is_none_or(|role| role == AgentRole::Shell) {
@@ -182,7 +196,19 @@ impl Engine {
             let said = if stderr.ends_with(&error) { stderr } else { format!("{stderr}\n{error}") };
             (if chat.was_ready() { "agent.exit" } else { "agent.start" }, error, said)
         } else if let Some(session) = self.sessions.get(&key) {
-            if session.exited_after().is_none_or(|(_, ran)| ran >= EARLY_EXIT) {
+            let Some((_, elapsed)) = session.exited_after() else { return };
+            let typed = self.start_log.typed.contains(&key);
+            if typed || elapsed >= EARLY_EXIT {
+                if !exit.success && !matches!(exit.code, 129 | 130 | 143 | 0xc000013a) {
+                    let mut facts = self.agent_facts(key);
+                    let Some((_, id)) = facts.iter().find(|(name, _)| *name == "agent") else { return };
+                    let name = format!("agent.exit.{id}");
+                    facts.push(("stage", "running".into()));
+                    facts.push(("typed", typed.to_string()));
+                    facts.push(("ran_ms", elapsed.as_millis().to_string()));
+                    let cause = format!("exit_{}", exit.code);
+                    duolo_core::errors::failure_with(&name, "agentExited", Some(&cause), facts);
+                }
                 return;
             }
             ("agent.start", String::new(), session.with_screen(|screen| screen.contents()))
@@ -191,7 +217,14 @@ impl Engine {
         };
         let mut facts = self.agent_facts(key);
         let of = |name: &str| facts.iter().find(|(n, _)| *n == name).map(|(_, value)| value.clone());
-        let (Some(id), Some(started)) = (of("agent"), of("launch")) else { return };
+        let Some(id) = of("agent") else { return };
+        let started = of("launch").unwrap_or_else(|| "unknown".into());
+        let stage = match (what, of("resumed").as_deref()) {
+            ("agent.exit", _) => "running",
+            (_, Some("true")) => "resume",
+            _ => "start",
+        };
+        facts.push(("stage", stage.into()));
         facts.extend(ran.map(|ran| ("ran_ms", ran.as_millis().to_string())));
         facts.push(("said", if said.trim().is_empty() { "nothing" } else { "something" }.to_string()));
         // The error first: stderr may also hold a warning from long before.
@@ -202,10 +235,6 @@ impl Engine {
         let last = last_lines(&said);
         let (task, agent, code) = (key.task, key.agent, exit.code);
         log::note(&format!("task {task} agent {agent}: {what} {id} failed, exit {code} ({started}): {last}"));
-        if !self.chats.contains_key(&key) && self.start_log.typed.contains(&key) {
-            // They may have ended it themselves.
-            return;
-        }
         // The words stay in the log on this computer: they may hold a path or what the user wrote.
         let cause = format!("exit_{}.{started}", exit.code);
         // Nothing of Duolo's to fix: counted, with no alert.
@@ -254,10 +283,12 @@ mod tests {
             known.iter().any(|(name, id)| *name == "agent" && id != "custom")
                 && known.contains(&("launch", "program".to_string()))
         );
+        engine.start_log.facts.remove(&key);
         process::forget(&program);
         let engine = std::sync::Mutex::new(engine);
         let before = crate::held::slow_calls();
-        assert_eq!(crate::held::lock(&engine).agent_facts(key), known);
+        let attached = crate::held::lock(&engine).agent_facts(key);
+        assert!(attached.contains(known.iter().find(|(name, _)| *name == "agent").unwrap()));
         assert_eq!(crate::held::slow_calls(), before);
         engine.into_inner().unwrap().shutdown();
     }

@@ -22,6 +22,9 @@ pub const REFUSED: &[&str] = &[
     "wsl_mounted_folder",
     "wsl_drive_mounts",
     "take_error_reports",
+    "offer_error_reports",
+    "acknowledge_error_reports",
+    "diagnostic_tail",
     // For the whole host, a desktop's agents too: a browser words things in its own language itself.
     "set_locale",
     "prepare_restart",
@@ -219,6 +222,11 @@ fn update(host: &HostState, change: impl FnOnce(&mut Settings)) -> Result<()> {
 }
 
 host_commands! {
+    fn ui_error(_host, error: duolo_core::errors::UiError) -> () {
+        duolo_core::errors::web_ui(error);
+        Ok(())
+    }
+
     fn environment(host) -> Vec<CheckView> {
         let (config, agents, accounts) = {
             let engine = host.engine();

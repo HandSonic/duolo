@@ -9,7 +9,7 @@ beforeEach(() => void call.mockReset());
 
 /** What the backend is told, with nothing where the test names nothing. */
 const failed = (told: object) => ({
-  failed: { cause: null, message: null, task: null, agent: null, plugin: null, call: null, ...told },
+  failed: { place: "local", elapsed_ms: expect.any(Number), host_os: null, site: null, os_error: null, stage: null, cause: null, message: null, task: null, agent: null, plugin: null, call: null, ...told },
 });
 
 it("records a failed command by its name and kind of error, not what it was given", async () => {
@@ -18,7 +18,7 @@ it("records a failed command by its name and kind of error, not what it was give
   await expect(invoke("create_task", { prompt: "private" })).rejects.toBe(error);
   expect(call).toHaveBeenLastCalledWith("command_failed", failed({ name: "create_task", code: "internal", cause: "io.NotFound", message: error.message }));
   await expect(invoke("host_call", { host: "h", method: "merge", args: { task: 3 } })).rejects.toBe(error);
-  expect(call).toHaveBeenLastCalledWith("command_failed", failed({ name: "merge", code: "internal", cause: "io.NotFound", message: error.message }));
+  expect(call).toHaveBeenLastCalledWith("command_failed", failed({ name: "merge", place: "remote", code: "internal", cause: "io.NotFound", message: error.message }));
 });
 
 it("tells whose agent or plugin it was", async () => {
@@ -67,4 +67,11 @@ it("doesn't record what records", async () => {
   call.mockRejectedValue("no such command");
   await expect(invoke("log", { message: "x" })).rejects.toBe("no such command");
   expect(call).toHaveBeenCalledOnce();
+});
+
+it("keeps a remote document failure separate from a local task with the same number", async () => {
+  const error = { code: "internal", site: "duolo-host.commands:123", host_os: "linux", stage: "fetch", os_error: 13 };
+  call.mockImplementation((cmd: string) => cmd === "command_failed" ? Promise.resolve() : Promise.reject(error));
+  await expect(invoke("view_document", { host: "ssh:private", task: 1, agent: 0, path: "private" })).rejects.toBe(error);
+  expect(call).toHaveBeenLastCalledWith("command_failed", failed({ ...error, name: "view_document", place: "ssh" }));
 });
