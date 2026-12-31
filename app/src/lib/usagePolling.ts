@@ -23,7 +23,7 @@ function needsUpdate(reader: Reader, source: Reader, force: boolean) {
 function pollUsage<T>(
   task: number | undefined,
   agent: string | undefined,
-  read: (force: boolean) => Promise<T>,
+  read: (force: boolean, resume: boolean) => Promise<T>,
   rowsOf: (value: T) => AccountUsage[],
   update: (value: T) => void,
   onError: (error: unknown) => void,
@@ -34,13 +34,13 @@ function pollUsage<T>(
   let manual: Promise<T | undefined> | undefined;
   const reader: Reader = {
     host: task === undefined ? undefined : taskOn(task)?.host,
-    agent, rows: [], reload: () => refresh(false, false),
+    agent, rows: [], reload: () => refresh(false, false, false),
   };
 
-  async function load(force: boolean, version: number) {
+  async function load(force: boolean, resume: boolean, version: number) {
     let next = POLL_MS;
     try {
-      const value = await read(force);
+      const value = await read(force, resume);
       if (stopped || version !== revision) return;
       reader.rows = rowsOf(value);
       update(value);
@@ -53,13 +53,14 @@ function pollUsage<T>(
     }
   }
 
-  async function refresh(force = false, notify = true): Promise<T | undefined> {
+  /** `force` asks the provider now; `resume` too when the user asked for it (`api.agentUsage`). */
+  async function refresh(force = false, resume = false, notify = true): Promise<T | undefined> {
     if (stopped) return;
     // A focus or timer read must not supersede a manual request with an older cached value.
     if (manual) return manual;
     clearTimeout(timer);
     const version = ++revision;
-    const result = load(force, version);
+    const result = load(force, resume, version);
     if (force) manual = result.finally(() => { manual = undefined; });
     const value = await (manual ?? result);
     if (notify && value !== undefined && !stopped && version === revision) {
@@ -82,12 +83,12 @@ function pollUsage<T>(
 }
 
 export function pollAccountUsage(task: number, update: (usage: AccountUsage | null) => void) {
-  return pollUsage(task, undefined, force => api.accountUsage(task, force),
+  return pollUsage(task, undefined, (force, resume) => api.accountUsage(task, force, resume),
     usage => usage ? [usage] : [], update, () => update(null));
 }
 
 export function pollAgentUsage(
   agent: string, task: number | undefined, update: (rows: AccountUsage[]) => void, onError: (error: unknown) => void,
 ) {
-  return pollUsage(task, agent, force => api.agentUsage(agent, force, task), rows => rows, update, onError);
+  return pollUsage(task, agent, (force, resume) => api.agentUsage(agent, force, task, resume), rows => rows, update, onError);
 }

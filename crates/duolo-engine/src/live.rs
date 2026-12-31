@@ -129,6 +129,8 @@ pub(crate) struct LiveState {
     pub(crate) unsaved_findings: Vec<(TaskId, u32, Vec<u32>)>,
     /// The last number given to a message whose delivery is followed ([`Outgoing::delivery`]).
     pub(crate) next_delivery: u64,
+    /// The last [`Held::id`] given.
+    last_held: u64,
     /// Which findings this process last saved as waiting ([`Engine::sync_queued_marks`]); None until it first did.
     pub(crate) marked: Option<HashMap<TaskId, HashMap<u32, HashSet<u32>>>>,
     /// Messages Duolo queued on its own (a start's prompt to paste, a resume note, a brief), by number: not the user's
@@ -324,6 +326,8 @@ pub(crate) struct PendingFindings {
 /// or "Send now", releases it too. The agent starting to work does not: a background job or a hook starts turns too.
 #[derive(Debug)]
 pub(crate) struct Held {
+    /// Tells it from what the box held before and what it will hold next ([`Engine::input_held_id`]).
+    id: u64,
     process: Option<u64>,
     /// Duolo's own Enter, pressed but not known to be taken, with nothing typed over it since: the report answering
     /// it means its message went.
@@ -632,6 +636,7 @@ impl LiveState {
             unsaved_findings: Vec::new(),
             enters: HashMap::new(),
             next_delivery: 0,
+            last_held: 0,
             own_queued: HashSet::new(),
             marked: None,
             start_prompt: HashMap::new(),
@@ -1412,6 +1417,18 @@ impl Engine {
         self.live.held.contains_key(&key)
     }
 
+    /// What the terminal input box may hold and Duolo didn't send, by a number of its own: the same while more is typed
+    /// into it, another one once it was sent, cleared or lost with its process.
+    pub fn input_held_id(&self, key: AgentKey) -> Option<u64> {
+        self.live.held.get(&key).map(|held| held.id)
+    }
+
+    /// From the clock, so that a number seen before Duolo started again isn't given to another draft.
+    fn next_held(&mut self) -> u64 {
+        self.live.last_held = crate::events::now_millis().max(self.live.last_held + 1);
+        self.live.last_held
+    }
+
     /// Whether review round `round`'s finding `item` is currently queued or in flight waiting to be delivered/saved:
     /// here, or by the desktop as saved ([`duolo_core::Finding::queued`], for another process). The process that
     /// saves the marks ([`LiveState::marked`]) goes by its own queues only: its saved marks may lag behind them.
@@ -1806,9 +1823,11 @@ impl Engine {
                 let newly_held = prior.is_none();
                 let prior = prior.filter(|h| h.process == process);
                 // Typed over: what the box holds is the user's now, an earlier Enter's report doesn't say it went.
+                let id = prior.as_ref().map(|h| h.id);
+                let id = id.unwrap_or_else(|| self.next_held());
                 let unsent =
                     cancelled_submit.filter(|s| s.delay.is_some()).map(|s| s.message).or(prior.and_then(|h| h.unsent));
-                self.live.held.insert(key, Held { process, claim: None, unsent, typed: Some(Instant::now()) });
+                self.live.held.insert(key, Held { id, process, claim: None, unsent, typed: Some(Instant::now()) });
                 if newly_held {
                     eprintln!("task {} agent {}: input box held by the user's typing", key.task, key.agent);
                 }
@@ -1854,7 +1873,8 @@ impl Engine {
     fn hold_mine(&mut self, key: AgentKey) {
         let Some(submit) = self.live.submitting.remove(&key) else { return };
         let unsent = submit.delay.is_some().then_some(submit.message);
-        let held = Held { process: submit.process, claim: submit.claim, unsent, typed: None };
+        let id = self.next_held();
+        let held = Held { id, process: submit.process, claim: submit.claim, unsent, typed: None };
         self.live.held.insert(key, held);
         if self.live.pending.contains_key(&key) {
             self.changes.raise();
@@ -6986,6 +7006,74 @@ pub(crate) mod tests {
         assert_eq!(engine.started_account(key).as_deref(), Some(""));
     }
 
+    #[cfg(unix)]
+    fn default_usage(kind: &duolo_core::AgentKind, percent: f64) -> crate::usage::AccountUsage {
+        crate::usage::AccountUsage {
+            agent: kind.clone(),
+            account: duolo_agent::Account::default_account(),
+            name: String::new(),
+            email: None,
+            plan: None,
+            renews_at: None,
+            windows: vec![crate::UsageWindow { minutes: 300, percent, resets_at: None, model: None }],
+            extra: None,
+            reset_credits: None,
+            checked_at: Some(1),
+            problem: None,
+        }
+    }
+
+    /// A reset used on the provider's page shows when the user has the usage read again. A reading that failed or still
+    /// has a window used up wakes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn usage_read_again_wakes_what_waits_only_when_it_is_back() {
+        let (_dir, engine, key, kind, _) = waiting_account();
+        let before = engine.known_out();
+        let engine = std::sync::Mutex::new(engine);
+        let waits = || engine.lock().unwrap().quota_wait(key.task).is_some();
+        let failed = crate::usage::AccountUsage {
+            problem: Some(crate::usage::UsageProblem::Failed),
+            ..default_usage(&kind, 0.0)
+        };
+        for not_back in [default_usage(&kind, 100.0), failed] {
+            crate::ops::usage_read_again(&engine, &not_back, &before);
+            assert!(waits(), "{not_back:?}");
+        }
+        let slow = crate::held::slow_calls();
+        crate::ops::usage_read_again(&engine, &default_usage(&kind, 0.0), &before);
+        assert!(!waits());
+        assert_eq!(crate::held::slow_calls(), slow, "something slow ran under the engine's lock");
+    }
+
+    /// Another account takes longer to answer, and meanwhile an agent runs out of the one read first: that reading is from
+    /// before, for an account not known to be out as well as for one out already.
+    #[cfg(unix)]
+    #[test]
+    fn usage_read_before_an_account_ran_out_wakes_nothing() {
+        for out_before in [false, true] {
+            let (_dir, mut engine, key, kind, _) = waiting_account();
+            engine.set_auto_switch_account(true).unwrap();
+            if out_before {
+                engine.ran_out(&kind, "", None);
+            } else {
+                engine.limit_reset(&kind, "");
+            }
+            let before = engine.known_out();
+            engine.ran_out(&kind, "", None);
+            if !out_before {
+                engine.wait_for_quota(key, &kind, "", crate::Cause::RanOut, Default::default());
+            }
+            let session = engine.session_id(key);
+            let engine = std::sync::Mutex::new(engine);
+            crate::ops::usage_read_again(&engine, &default_usage(&kind, 20.0), &before);
+            let engine = engine.lock().unwrap();
+            assert!(engine.quota_wait(key.task).is_some(), "out before: {out_before}");
+            assert_eq!(engine.session_id(key), session);
+            assert!(engine.accounts.limits.is_out(&kind, ""), "switching still skips it");
+        }
+    }
+
     /// The account that ran out is removed, before or while waiting: it goes on with the one new tasks use, unless the
     /// user left that out of switching. Then they choose, and putting it back in is choosing too.
     #[cfg(unix)]
@@ -6998,7 +7086,7 @@ pub(crate) mod tests {
             engine.user_took_over(key);
             engine.set_auto_switch_account(paused).unwrap();
             engine.pause_account(&kind, "", paused, &engine.listed(&kind)).unwrap();
-            engine.set_task_account(key.task, pinned.then(|| b.id()).as_deref(), false).unwrap();
+            engine.set_task_account(key.task, pinned.then(|| b.id()).as_deref(), false, None).unwrap();
             engine.use_account(key, b.clone());
             if early {
                 engine.remove_account(&kind, &b.id()).unwrap();
@@ -7057,7 +7145,7 @@ pub(crate) mod tests {
                     }
                     5 => {
                         let pin = below(2) == 0;
-                        engine.set_task_account(key.task, pin.then_some(one.as_str()), false).unwrap();
+                        engine.set_task_account(key.task, pin.then_some(one.as_str()), false, None).unwrap();
                         let next = if pin { one } else { engine.chosen_account(&kind).id() };
                         asked = engine.quota_wait(key.task).map(|_| next);
                     }
@@ -7126,7 +7214,7 @@ pub(crate) mod tests {
         let same: Change = |_, _, _, _| {};
         let removed: Change = |e, _, kind, b| e.remove_account(kind, b).unwrap();
         let paused: Change = |e, _, kind, b| e.pause_account(kind, b, true, &e.listed(kind)).unwrap();
-        let pinned: Change = |e, key, _, _| e.set_task_account(key.task, Some(""), false).unwrap();
+        let pinned: Change = |e, key, _, _| e.set_task_account(key.task, Some(""), false, None).unwrap();
         // As after a switch by itself, which makes it the one new tasks use.
         let chosen_and_paused: Change = |e, _, kind, b| {
             e.choose_account(kind, b).unwrap();
@@ -7268,7 +7356,7 @@ pub(crate) mod tests {
         let c = engine.new_account_dir(&kind).unwrap().display().to_string();
         engine.stop_agent(key);
         engine.retry_soon(key, "", &b);
-        engine.set_task_account(key.task, Some(&c), true).unwrap();
+        engine.set_task_account(key.task, Some(&c), true, None).unwrap();
         assert_eq!(engine.started_account(key).as_deref(), Some(c.as_str()));
         let said = engine.events_since(key.task, 0).unwrap().into_iter().find_map(|e| match e.kind {
             EventKind::AccountSwitched { from, to, resumed: true, .. } => Some((from, to)),
@@ -7716,12 +7804,111 @@ pub(crate) mod tests {
         engine.write(key, b"draft").unwrap();
         // Also the one before it, of the same kind.
         let before = AgentKey { agent: key.agent + 1, ..key };
-        for (seen, drop_draft) in [(before, true), (key, false)] {
+        for (seen, drop_draft, code) in [(before, true, "taskChanged"), (key, false, "unsentDraft")] {
             let err = engine.follow_chosen_account(seen, &second, &accounts, drop_draft).unwrap_err();
-            assert!(matches!(err.downcast_ref(), Some(duolo_core::UserError::TaskChanged)), "{err:#}");
+            assert_eq!(err.downcast_ref::<duolo_core::UserError>().unwrap().code(), code);
             assert_eq!(engine.session_id(key), session, "left as it is");
         }
         engine.follow_chosen_account(key, &second, &accounts, true).unwrap();
+        assert_ne!(engine.session_id(key), session);
+        engine.shutdown();
+    }
+
+    /// An error of [`Engine::set_task_account`], which left everything as it was.
+    #[cfg(unix)]
+    fn refused(
+        engine: &mut Engine,
+        key: AgentKey,
+        id: Option<&str>,
+        restart: bool,
+        seen: Option<&crate::AccountSeen>,
+    ) -> String {
+        let as_it_is = |engine: &Engine| {
+            (
+                engine.session_id(key),
+                engine.input_held_id(key),
+                engine.chosen_task_account(key.task),
+                engine.quota_wait(key.task).cloned(),
+            )
+        };
+        let before = as_it_is(engine);
+        let err = engine.set_task_account(key.task, id, restart, seen).unwrap_err();
+        assert_eq!(as_it_is(engine), before, "left as it is");
+        err.downcast_ref::<duolo_core::UserError>().unwrap().code().to_string()
+    }
+
+    /// Choosing an account for its task doesn't start a running agent over, nor lose what was typed in its terminal
+    /// unless the user agreed to that. The same while it waits for usage, when it would go on at the next check.
+    #[cfg(unix)]
+    #[test]
+    fn a_tasks_own_account_loses_nothing_unsaid() {
+        for waits in [false, true] {
+            for start in ["resume_args = []", "resume_args = [\"again\"]"] {
+                let (_dir, mut engine, project, second) = without_conversations(start);
+                let task = engine.create_task(&project, "Export orders").unwrap();
+                let key = engine.writer_key(task).unwrap();
+                engine.start_agent(key).unwrap();
+                wait_screen(&mut engine, key, "args:");
+                let drafts = start != "resume_args = []";
+                if drafts {
+                    engine.write(key, b"draft").unwrap();
+                }
+                if waits {
+                    let claude = duolo_core::AgentKind("claude".into());
+                    engine.wait_for_quota(key, &claude, "", crate::Cause::RanOut, Default::default());
+                }
+                let code = if drafts { "unsentDraft" } else { "wouldStartOver" };
+                assert_eq!(refused(&mut engine, key, Some(&second), true, None), code);
+                if waits {
+                    assert_eq!(refused(&mut engine, key, Some(&second), false, None), code);
+                }
+                if drafts {
+                    let session = engine.session_id(key);
+                    let (to, held) = (second.clone(), engine.input_held_id(key));
+                    let seen = crate::AccountSeen { agent: key.agent, account: None, to, held };
+                    engine.set_task_account(task, Some(&second), true, Some(&seen)).unwrap();
+                    assert_ne!(engine.session_id(key), session);
+                }
+                engine.shutdown();
+            }
+        }
+    }
+
+    /// The user agreed to what they were shown: another draft, writer, default account or account of the task's own by
+    /// then isn't what they agreed to.
+    #[cfg(unix)]
+    #[test]
+    fn a_switch_is_only_the_one_the_user_agreed_to() {
+        let (_dir, mut engine, project, second) = without_conversations("resume_args = [\"again\"]");
+        let claude = duolo_core::AgentKind("claude".into());
+        let task = engine.create_task(&project, "Export orders").unwrap();
+        let key = engine.writer_key(task).unwrap();
+        engine.start_agent(key).unwrap();
+        wait_screen(&mut engine, key, "args:");
+        engine.choose_account(&claude, &second).unwrap();
+        engine.write(key, b"draft").unwrap();
+        let held = engine.input_held_id(key);
+        let seen = crate::AccountSeen { agent: key.agent, account: None, to: second.clone(), held };
+        // More of the same draft is still that one; another after it was sent isn't.
+        engine.write(key, b" goes on").unwrap();
+        assert_eq!(engine.input_held_id(key), held);
+        engine.write(key, b"\r").unwrap();
+        assert_eq!(engine.input_held_id(key), None);
+        engine.write(key, b"another").unwrap();
+        assert_eq!(refused(&mut engine, key, None, true, Some(&seen)), "unsentDraft");
+        let seen = crate::AccountSeen { held: engine.input_held_id(key), ..seen };
+
+        let other = crate::AccountSeen { agent: key.agent + 1, ..seen.clone() };
+        assert_eq!(refused(&mut engine, key, None, true, Some(&other)), "taskChanged");
+        engine.choose_account(&claude, "").unwrap();
+        assert_eq!(refused(&mut engine, key, None, true, Some(&seen)), "accountChanged");
+        engine.choose_account(&claude, &second).unwrap();
+        engine.set_task_account(task, Some(""), false, None).unwrap();
+        assert_eq!(refused(&mut engine, key, None, true, Some(&seen)), "accountChanged");
+        engine.set_task_account(task, None, false, None).unwrap();
+
+        let session = engine.session_id(key);
+        engine.set_task_account(task, None, true, Some(&seen)).unwrap();
         assert_ne!(engine.session_id(key), session);
         engine.shutdown();
     }
@@ -7818,12 +8005,12 @@ pub(crate) mod tests {
         };
         engine.start_agent(key).unwrap();
         settle(&mut engine);
-        engine.set_task_account(task, Some(""), false).unwrap();
+        engine.set_task_account(task, Some(""), false, None).unwrap();
         engine.choose_account(&claude, &second_id).unwrap();
         follow(&mut engine, task, &second_id).unwrap();
         assert_eq!(engine.started_account(key), Some(String::new()), "its own account");
 
-        engine.set_task_account(task, None, false).unwrap();
+        engine.set_task_account(task, None, false, None).unwrap();
         // Another account was chosen since the user was asked.
         let changed = follow(&mut engine, task, "/accounts/other").unwrap_err();
         assert!(matches!(changed.downcast_ref(), Some(duolo_core::UserError::AccountChanged)), "{changed:#}");
@@ -7840,6 +8027,23 @@ pub(crate) mod tests {
         let session = engine.session_id(key);
         follow(&mut engine, task, &second_id).unwrap();
         assert_eq!(engine.session_id(key), session);
+        // The same with an account of the task's own, and going back to the one chosen: as quietly, and only when it
+        // uses another.
+        engine.set_task_account(task, Some(&second_id), true, None).unwrap();
+        assert_eq!(engine.session_id(key), session);
+        engine.choose_account(&claude, "").unwrap();
+        for (own, uses) in [(None, ""), (Some(second_id.as_str()), second_id.as_str())] {
+            engine.set_task_account(task, own, true, None).unwrap();
+            assert_eq!(engine.started_account(key).as_deref(), Some(uses));
+            settle(&mut engine);
+            for _ in 0..10 {
+                engine.poll_events();
+                thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!screen(&engine, key).contains("I switched you"), "{}", screen(&engine, key));
+        }
+        engine.set_task_account(task, None, false, None).unwrap();
+        engine.choose_account(&claude, &second_id).unwrap();
 
         // Stopped by an expired sign-in it has work left, until the user takes over (signs in in its terminal).
         engine.set_auto_switch_account(false).unwrap();
@@ -7897,10 +8101,10 @@ pub(crate) mod tests {
         assert!(engine.digest(task).switched.unwrap().signed_out);
 
         // A task that keeps to its account doesn't move, and neither does any with switching off: no wait, nothing said.
-        engine.set_task_account(task, Some(""), false).unwrap();
+        engine.set_task_account(task, Some(""), false, None).unwrap();
         let last = engine.events_since(task, 0).unwrap().last().map_or(0, |e| e.seq);
         assert!(!engine.agent_failed(key, "authentication_failed", ""));
-        engine.set_task_account(task, None, false).unwrap();
+        engine.set_task_account(task, None, false, None).unwrap();
         engine.pause_account(&claude, &ids[0], false, &accounts).unwrap();
         engine.set_auto_switch_account(false).unwrap();
         let chosen = engine.chosen_account_id(&claude);
@@ -8120,12 +8324,12 @@ pub(crate) mod tests {
         engine.choose_account(&claude, "").unwrap();
         assert!(engine.quota_wait(task).unwrap().chose.is_none());
         // Another account for the task meanwhile wins over what the wait read: it goes on with the new choice.
-        engine.set_task_account(task, Some(""), false).unwrap();
+        engine.set_task_account(task, Some(""), false, None).unwrap();
         assert_eq!(engine.quota_wait(task).unwrap().chose.as_deref(), Some(""), "its next start is now");
-        engine.set_task_account(task, Some(&second_id), false).unwrap();
+        engine.set_task_account(task, Some(&second_id), false, None).unwrap();
 
         // Back to the one chosen for the kind, now.
-        engine.set_task_account(task, None, true).unwrap();
+        engine.set_task_account(task, None, true, None).unwrap();
         assert_eq!(engine.chosen_task_account(task), None);
         assert!(engine.quota_wait(task).is_none());
         wait_screen(&mut engine, key, "continue where you left off");
@@ -8135,7 +8339,7 @@ pub(crate) mod tests {
 
         // Switched by the user with usage left: told so, and nothing in the task says an account ran out.
         let last = events.last().map_or(0, |e| e.seq);
-        engine.set_task_account(task, Some(&second_id), true).unwrap();
+        engine.set_task_account(task, Some(&second_id), true, None).unwrap();
         wait_screen(&mut engine, key, "I switched you to another account");
         let events = engine.events_since(task, last).unwrap();
         assert!(!events.iter().any(|e| matches!(e.kind, EventKind::AccountSwitched { .. })), "{events:#?}");
