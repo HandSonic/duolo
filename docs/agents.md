@@ -125,8 +125,6 @@ import = [                 # 别的软件里登录好的账号文件夹，一段
 ]                          # chosen (optional): that app's setting naming the account in use (the `*`), for moving over from it
 limit_errors = ["rate_limit"]  # 额度用完时它报的错误类型（钩子、聊天协议里的）：自动换下一个账号接着做，见下面「额度用完换账号」
 # checks_usage = true      # Its failures don't say why: after one, the account's usage (`usage`) is read, and a window at its limit counts as run out
-# reset_command = "/limits"   # Its usage-limit resets are used in the agent itself: Duolo opens it as the account with this as the first message, and the user picks and confirms there
-# reset_page = "https://toy.example/usage"   # The provider's own page for them, offered beside it
 # sign_in_errors = ["authentication_failed"]   # The kinds of error it reports when the account's sign-in expired: switched the same way, but it never waits for this account to come back
 # own_key = { vars = ["TOY_API_KEY"], settings = "settings.json", setting = "keyCommand", folder_settings = [".toy/settings.json"], declined = { var = "TOY_API_KEY", file = ".toy.json", list = "/keys/declined" } }   # With one of `vars` set (in its environment, or in `env` of `settings` in the account's folder), or `setting` in that file, or either in a `folder_settings` file of the folder it runs in, it runs on the user's own key, unless `list` (a JSON pointer) in `file` has the end of the one in `var`, which the user declined when it asked in the terminal: a `sign_in_errors` error is then about that key, and nothing is switched
 usage = "claude"           # Quota source in duolo-agent/src/usage_sources/ (part of Duolo, not a plugin).
@@ -559,12 +557,10 @@ credential store (`io.duolo.account…`), a set for each account; `settings.json
 the provider being asked and nowhere else, never given to the agent, and can't be read back in the interface. The
 credential store can ask the user first, so it is never used under the engine lock (`duolo_host::accounts`).
 
-Usage-limit resets are used in one of two ways. Codex's provider takes the request from Duolo (`UsageSource::reset`).
-Claude's are left to Claude Code: `[account].reset_command` opens it as the account in the setup window
-(`start_limit_reset`), and it asks before using one; `reset_page` is the provider's page. How many the account holds is
-asked for only once a limit is used up, as Duolo, and not shown when the provider doesn't say. Usage is read in the background
-while the agent is open, so what it was is noted as it opens (`limit_reset_opened`) and compared when the user is done
-(`limit_reset_used`): a window's usage only falls when it returned, which tells also where the count isn't known.
+Usage-limit resets are used from Duolo only where the provider takes the request from it (`UsageSource::reset`, Codex's).
+Claude's are used on Claude's own page or in Claude Code: Duolo neither asks how many an account holds nor uses one. When
+the user then refreshes the usage on the computer (`resume`, apart from `force`, which only asks the provider now), an account
+that had run out and reads below every limit is back (`ops::usage_read_again`).
 Phones only see what Duolo can spend itself.
 
 ## 额度用完换账号
@@ -634,17 +630,22 @@ the user gave the agent in Settings, which may point it at another folder. Only 
   conversation along (`Engine::would_start_over`, below), the agent stays as it is and its own error is shown
   (`Phase::SignedOut`).
 
-**Taking running conversations along after choosing another account.** The account chosen counts from an agent's next start. On
-the desktop, choosing one while tasks still run with another lists those (`MoveTasks.tsx`, as Orca does): the ones picked go on
-with it (`Engine::follow_chosen_account`), told to go on only when they were in the middle of something, or, with only commands
-left in the background, that those ended with it; the others stay where they are. Where the new account can't open their
-conversations (`Plugin::sessions_apart`) the dialog says that each starts a new session with a handoff, and finished ones aren't
-picked. Nor are those with something typed in their terminal and not sent, which starting again loses; something typed there after
-the dialog opened keeps the agent where it is. One whose session isn't known yet, and which can't take the latest one up either,
-is refused before it is stopped (`WouldStartOver`): it would get its first request again. The same when other tasks work in its
-folder, as the latest one may be theirs. When the account turns out not to have the conversation, the agent stops there
-(`keep_session`), also when switching by itself. A remote host too old to know this isn't asked for it. Tasks with an account of
-their own and those waiting for usage (which go on by themselves) aren't listed.
+**Choosing another account.** The account chosen counts from an agent's next start: new tasks use it, and agents already running
+keep the one they started with. Nothing is asked. To switch a running task now, the user picks Auto for it in the usage panel,
+which goes on with the account chosen and still switches when that runs out, or an account of its own, which is then the only
+one it uses (`Engine::set_task_account`). An agent without a `usage` source has no such panel. The desktop asks first and sends
+what it showed along (`AccountSeen`): with another writer, default account, account of the task's own or draft
+(`Engine::input_held_id`) by then, nothing is changed. Not asked (a phone, "Use Other Accounts This Time"), a draft keeps the
+agent where it is (`UnsentDraft`). An agent that waits for usage goes on at once with an account chosen for its task, so the
+same holds before that is saved. Switching by itself, or going on once usage is back, doesn't look at drafts.
+
+Desktops of 0.2.54 and 0.2.55 asked which running tasks to bring along, and still can on a remote host that is newer:
+`Engine::follow_chosen_account` stays for them. Either way, an agent switched while it runs is told to go on only when it was in
+the middle of something, or, with only commands left in the background, that those ended with it. One with something typed in
+its terminal and not sent stays, unless the user agreed to lose it. One whose session isn't known yet, and which can't take the
+latest one up either, is refused before it is stopped (`WouldStartOver`): it would get its first request again. The same when
+other tasks work in its folder, as the latest one may be theirs. When the account turns out not to have the conversation, the
+agent stops there (`keep_session`), also when switching by itself.
 
 **任务指定账号**（`Task.account`，带着 Agent 种类，因为默认账号的 id 对每种 Agent 都是空字符串）：新建任务、定时任务、
 `duolo new --account`、手机新建任务（`CreateTask.account`，用匿名编号）时选，已有任务用 `Engine::set_task_account`

@@ -25,7 +25,6 @@ const TITLE = {
   login: "setup.signInTitle",
   chatLogin: "setup.signInTitle",
   fix: "setup.fixTitle",
-  limitReset: "usage.resetInsideTitle",
 } as const satisfies Record<SetupStep, string>;
 
 /** Why an install failed, by cause (see `SetupExit.cause`). */
@@ -70,7 +69,6 @@ export function SetupDialog({
   const [initialStep] = useState(() => step ?? (account === undefined ? firstSetupStep(agent) : "login"));
   /** It signs in from its own interface only: what to type there. It then runs on, so the user says when it's done. */
   const loginCommand = agent.canSignIn ? null : (pluginOf(agent.id)?.loginCommand ?? null);
-  const { resetCommand, resetPage } = pluginOf(agent.id) ?? {};
   /**
    * Nothing will tell when signing in is through: the account is signed in already, or whether it is can't be read. The
    * user says when it's done, if it doesn't end by itself.
@@ -230,13 +228,6 @@ export function SetupDialog({
       }
       return;
     }
-    // Whether a reset was used shows in the account's usage, read again.
-    if (finished === "limitReset") {
-      const changed = await api.limitResetUsed(agent.id, account ?? "").catch(() => false);
-      if (!success && !changed) return setPhase({ kind: "failed", why: t("setup.failed") });
-      notifySetupReady(agent.id);
-      return close();
-    }
     const env = await checkEnv();
     setEnv(env);
     const fresh = env && agentOptions(env).find((a) => a.id === agent.id);
@@ -339,7 +330,6 @@ export function SetupDialog({
           : t("setup.signInHint", { agent: agent.name }),
         chatLogin: t("setup.chatLoginHint", { agent: agent.name }),
         fix: t("setup.fixHint", { helper: nameOf(run.helper) }),
-        limitReset: t("usage.resetInsideHint", { agent: agent.name, command: resetCommand ?? "" }),
       }[run.step];
 
   return (
@@ -411,19 +401,12 @@ export function SetupDialog({
           </div>
         )}
         <div className="dialog-actions">
-          {run.step === "limitReset" && resetPage && (
-            // Its command isn't there for every account and version; the page is the provider's own way.
-            <button className="btn setup-page" onClick={() => void api.openUrl(resetPage).catch(helpFailed)}>
-              <ExternalLink size={13} strokeWidth={1.75} />
-              {t("usage.resetPage", { site: new URL(resetPage).host })}
-            </button>
-          )}
           {phase.kind === "running" && (
             <>
               <button className="btn" onClick={onClose}>
                 {t("common.cancel")}
               </button>
-              {(run.step === "limitReset" || (run.step === "login" && (loginCommand || again))) && (
+              {run.step === "login" && (loginCommand || again) && (
                 <button className="btn primary" onClick={() => endStep.current?.()}>
                   {t("setup.done")}
                 </button>

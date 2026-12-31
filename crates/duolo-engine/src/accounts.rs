@@ -99,6 +99,21 @@ pub struct AccountReader {
     env_remove: Vec<String>,
 }
 
+/// What the user was shown when they agreed to switch a task's running writer ([`Engine::set_task_account`]): they didn't
+/// agree to anything else that holds by the time it is done.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSeen {
+    /// The task's writer (`AgentSpec::id`).
+    pub agent: u32,
+    /// The account chosen for the task ([`Engine::chosen_task_account`]).
+    pub account: Option<String>,
+    /// The one it would go on with ([`Account::id`]).
+    pub to: String,
+    /// What would be lost from its terminal ([`Engine::input_held_id`]).
+    pub held: Option<u64>,
+}
+
 /// One scan supplies the same accounts, numbers and order to the desktop, phones and CLI.
 #[derive(Debug)]
 pub struct AccountList {
@@ -775,27 +790,54 @@ impl Engine {
 
     /// Chooses the account the task's writer uses (`id`, [`Account::id`]; None: the one chosen for its kind, switching
     /// when one runs out). From its next start, or now when `restart` (stopping what it is doing and going on with
-    /// the new account).
-    pub fn set_task_account(&mut self, task: TaskId, id: Option<&str>, restart: bool) -> Result<()> {
+    /// the new account). A running agent already on it goes on as it is; one that waits for usage goes on with it at the
+    /// next check in any case. An error, and nothing is changed, when a running agent would start over
+    /// ([`Engine::may_switch`]), when something typed in its terminal and not sent would be lost without the user
+    /// agreeing to it, or when things aren't as the user saw them (`seen`).
+    pub fn set_task_account(
+        &mut self,
+        task: TaskId,
+        id: Option<&str>,
+        restart: bool,
+        seen: Option<&AccountSeen>,
+    ) -> Result<()> {
         let key = self.writer_key(task)?;
         let kind = self.plugin_of(key)?.kind();
         // A disabled adapter can keep running, but it cannot be started again. Check before saving or stopping.
         if restart {
             self.available_agent(&kind)?;
         }
-        if let Some(id) = id {
-            if self.account_at(&kind, id).is_none() {
-                return Err(UserError::AccountNotFound.into());
+        let to = match id {
+            Some(id) => self.account_at(&kind, id).ok_or(UserError::AccountNotFound)?,
+            None => self.chosen_account(&kind),
+        };
+        if let Some(seen) = seen {
+            if seen.agent != key.agent {
+                return Err(UserError::TaskChanged.into());
             }
+            if seen.account != self.chosen_task_account(task) || seen.to != to.id() {
+                return Err(UserError::AccountChanged.into());
+            }
+        }
+        let running = self.is_running(key);
+        // Waiting for usage or to be started again, it goes on whatever its account was.
+        let waiting = self.accounts.limits.busy(key) || self.restart_failed(task).is_some();
+        // One its account stopped has work left, also on the same account.
+        let switches = restart
+            && running
+            && (self.used_account(key).id() != to.id() || self.accounts.limits.stopped(key).is_some());
+        if running && (waiting || switches) {
+            self.may_switch(key, &to, seen.and_then(|seen| seen.held))?;
         }
         let account = id.map(|id| duolo_core::TaskAccount { agent: kind.clone(), id: id.to_string() });
         self.update(|state| {
             state.task_mut(task).ok_or(UserError::TaskNotFound)?.account = account.clone();
             Ok(())
         })?;
-        let waiting = self.accounts.limits.busy(key) || self.restart_failed(task).is_some();
-        if restart && (waiting || self.is_running(key)) {
+        if restart && waiting {
             self.restart_now(key)?;
+        } else if switches {
+            self.switch_running(key, &to)?;
         } else {
             // Its next start is when the wait ends: now, with the account just chosen.
             let next = self.account_to_use(key).map(|a| a.id()).unwrap_or_default();
@@ -1236,7 +1278,7 @@ mod tests {
         engine.choose_account(&codex, &other).unwrap();
         let opts = crate::TaskOptions { writer: Some(codex.clone()), ..Default::default() };
         let task = engine.create_task_with(&project, "x", &opts).unwrap();
-        engine.set_task_account(task, Some(&again), false).unwrap();
+        engine.set_task_account(task, Some(&again), false, None).unwrap();
         let key = engine.writer_key(task).unwrap();
         let account = engine.account_at(&codex, &again).unwrap();
         engine.use_account(key, account);
