@@ -17,9 +17,6 @@ pub struct HostState {
     pub usage: duolo_engine::usage::UsageCache,
     /// What the user saved for reading that quota (`crate::accounts::set_usage_keys`).
     pub usage_keys: crate::accounts::UsageKeyStore,
-    /// The usage of the accounts an agent was opened for to use a reset, as it was then
-    /// (`crate::accounts::limit_reset_opened`).
-    pub(crate) resets: crate::accounts::OpenResets,
     /// The tokens its agents used, as read so far.
     pub tokens: duolo_engine::tokens::TokenLedger,
     /// The remote hosts this one runs (the desktop's WSL distros), set when they are started; never on a remote
@@ -59,7 +56,6 @@ impl HostState {
             phone,
             usage: duolo_engine::usage::UsageCache::with_keys(Arc::new(usage_keys.clone())),
             usage_keys,
-            resets: Default::default(),
             tokens,
             hosts: OnceLock::new(),
             remote,

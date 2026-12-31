@@ -166,11 +166,9 @@ pub struct AccountSpec {
     /// What the user can save in Settings for reading the usage (an API key, a browser cookie), when the sign-in itself
     /// can't be read or says nothing of it. Never given to the agent.
     pub usage_keys: Vec<UsageKeySpec>,
-    /// Its usage-limit resets are used from its own interface: the command that asks which one, sent as the first
-    /// message of a session opened for it. For a provider Duolo can't ask itself ([`crate::UsageSource::reset`]).
-    pub reset_command: Option<String>,
-    /// The provider's own page for using them, for an account or version the command says no to.
-    pub reset_page: Option<String>,
+    /// Does nothing any more, like `reset_page`: still accepted, so a plugin written for 0.2.54 or 0.2.55 loads.
+    pub reset_command: serde::de::IgnoredAny,
+    pub reset_page: serde::de::IgnoredAny,
     /// A model provider of the user's own set in its config (an API key from an environment variable): then it
     /// needs no sign-in, and the sign-in check, which knows only its own accounts, is not asked.
     pub own_provider: Option<OwnProviderSpec>,
@@ -1699,6 +1697,12 @@ mod tests {
         assert_eq!(m.keys.interrupt, "\x1b");
         assert!(m.screen.approval.iter().any(|w| w == "1. yes"));
         assert!(m.review.is_none() && m.transcript.is_none());
+    }
+
+    #[test]
+    fn fields_that_were_dropped_still_load() {
+        let account = "[account]\nreset_command = \"/limits\"\nreset_page = \"https://toy.example/usage\"\n";
+        assert!(Manifest::parse(&format!("{MINIMAL}{account}")).is_ok());
     }
 
     #[test]

@@ -1133,7 +1133,7 @@ pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Comma
                     .map(Some),
                 None => Ok(None),
             };
-            id.and_then(|id| engine.set_task_account(task, id.as_deref(), restart)).map(|()| None)
+            id.and_then(|id| engine.set_task_account(task, id.as_deref(), restart, None)).map(|()| None)
         }
         Command::RestartAgent { task } => {
             duolo_core::process::await_shell_env();
@@ -1394,21 +1394,35 @@ pub fn find_to_restart(engine: &Mutex<Engine>, key: AgentKey) {
 /// for it goes on with it now. Except what the user already woke with another account ([`crate::QuotaWait::chose`]): it
 /// goes on with that one at the next check.
 pub fn limit_reset(engine: &Mutex<Engine>, kind: &AgentKind, id: &str) {
-    let waiting = {
-        let mut engine = lock(engine);
-        engine.account_back(kind, id);
-        engine.waiting_agents(kind)
-    };
+    lock(engine).account_back(kind, id);
+    wake_waiting(engine, kind, id, |_| true);
+}
+
+/// The agents whose wait `takes` go on with account `id`, when they may use it.
+fn wake_waiting(engine: &Mutex<Engine>, kind: &AgentKind, id: &str, takes: impl Fn(&crate::QuotaWait) -> bool) {
+    let waiting = lock(engine).waiting_agents(kind);
     for key in waiting {
         // Again when something it depends on changed meanwhile, until it no longer waits, or not for this account.
         loop {
-            let Some(check) = lock(engine).wait_check(key) else { break };
+            let Some(check) = lock(engine).wait_check(key).filter(|check| takes(&check.wait)) else { break };
             let Some(account) = check.waits_for(id) else { break };
             find_to_restart(engine, key);
             if lock(engine).quota_checked(&check, &[], crate::WaitStep::GoOn(account)) {
                 break;
             }
         }
+    }
+}
+
+/// The user had `usage` read again, asked for after `before` was taken: an account that had run out by then and reads
+/// below every limit is back, as after a reset used on the provider's own page. What ran out since is left alone: other
+/// accounts can take longer to answer. Only when the user asked for it: a limit its usage doesn't show would otherwise be
+/// run into again with every reading.
+pub fn usage_read_again(engine: &Mutex<Engine>, usage: &crate::usage::AccountUsage, before: &crate::KnownOut) {
+    let free = !usage.windows.is_empty() && usage.windows.iter().all(|w| w.percent < 100.0);
+    let id = usage.account.id();
+    if usage.problem.is_none() && free && lock(engine).back_since(before, &usage.agent, &id) {
+        wake_waiting(engine, &usage.agent, &id, |wait| before.has(wait));
     }
 }
 
@@ -1722,6 +1736,15 @@ mod tests {
         };
         assert_eq!(slow_calls_held(follow), 0, "going on with the account just chosen");
         lock(&engine).choose_account(&kind, "").unwrap();
+        let mut next = [other.as_str(), ""].into_iter().cycle();
+        let own = || {
+            let account = next.next().unwrap();
+            find_writer(&engine, task);
+            lock(&engine).set_task_account(task, Some(account), true, None).unwrap();
+            assert_eq!(lock(&engine).started_account(key).as_deref(), Some(account));
+        };
+        assert_eq!(slow_calls_held(own), 0, "going on with an account of the task's own");
+        lock(&engine).set_task_account(task, None, false, None).unwrap();
         let to = std::cell::Cell::new("idle");
         let switch = || {
             to.set(if to.get() == "idle" { "other" } else { "idle" });

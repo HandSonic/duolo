@@ -129,6 +129,29 @@ struct Out {
     login: Option<String>,
 }
 
+/// Which accounts had run out at one moment, and what waited for usage then ([`Engine::known_out`]). Usage asked for after
+/// it says something about these, and nothing about what ran out since.
+#[derive(Debug, Clone, Default)]
+pub struct KnownOut {
+    marks: HashMap<(AgentKind, String), Instant>,
+    waits: Vec<QuotaWait>,
+}
+
+impl KnownOut {
+    /// When account `id` was marked, and the waits that began with it running out.
+    fn of(&self, kind: &AgentKind, id: &str) -> (Option<Instant>, Vec<(AgentKey, u64, u64)>) {
+        let used = |wait: &&QuotaWait| wait.kind == *kind && wait.used == id;
+        let mut waits: Vec<_> = self.waits.iter().filter(used).map(|w| (w.key, w.seq, w.since)).collect();
+        waits.sort_by_key(|(key, ..)| (key.task.0, key.agent));
+        (self.marks.get(&(kind.clone(), id.to_string())).copied(), waits)
+    }
+
+    /// Whether `wait` had begun already.
+    pub(crate) fn has(&self, wait: &QuotaWait) -> bool {
+        self.waits.iter().any(|w| (w.key, w.seq, w.since) == (wait.key, wait.seq, wait.since))
+    }
+}
+
 /// What was read about an account running out, when anything was.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Limit {
@@ -961,6 +984,26 @@ impl Engine {
         self.accounts.limits.usage_back(kind, id);
     }
 
+    /// What is known to have run out now: taken before usage is asked for, for [`crate::ops::usage_read_again`].
+    pub fn known_out(&self) -> KnownOut {
+        let limits = &self.accounts.limits;
+        KnownOut {
+            marks: limits.out.iter().map(|(of, out)| (of.clone(), out.at)).collect(),
+            waits: limits.waits().cloned().collect(),
+        }
+    }
+
+    /// Account `id`, which had run out by `before`, has usage again: switching no longer skips it. False, and nothing
+    /// done, when it hadn't, or ran out again since.
+    pub(crate) fn back_since(&mut self, before: &KnownOut, kind: &AgentKind, id: &str) -> bool {
+        let then = before.of(kind, id);
+        let back = then != (None, Vec::new()) && self.known_out().of(kind, id) == then;
+        if back {
+            self.account_back(kind, id);
+        }
+        back
+    }
+
     /// `key` got work done with the account it runs with: that one is signed in, wherever the user did it (`/login` in
     /// its terminal).
     pub(crate) fn sign_in_works(&mut self, key: AgentKey) {
@@ -1037,13 +1080,26 @@ impl Engine {
         }
         let to = accounts.iter().find(|a| a.id() == account).filter(|_| self.chosen_account_id(&kind) == account);
         let to = to.ok_or(UserError::AccountChanged)?;
-        if self.input_held(key) && !drop_draft {
-            return Err(UserError::TaskChanged.into());
+        self.may_switch(key, to, self.input_held_id(key).filter(|_| drop_draft))?;
+        self.switch_running(key, to)
+    }
+
+    /// Whether the running `key` can go on with account `to`: an error when it would start over there, or when something
+    /// typed in its terminal and not sent would be lost, other than the draft the user agreed to lose ([`Engine::input_held_id`]).
+    pub(crate) fn may_switch(&self, key: AgentKey, to: &Account, agreed: Option<u64>) -> Result<()> {
+        let title = || self.state.task(key.task).map(|task| task.title.clone()).unwrap_or_default();
+        if self.input_held_id(key).is_some_and(|held| agreed != Some(held)) {
+            return Err(UserError::UnsentDraft { task: title() }.into());
         }
         if self.would_start_over(key, to) {
-            let task = self.state.task(key.task).map(|task| task.title.clone()).unwrap_or_default();
-            return Err(UserError::WouldStartOver { task }.into());
+            return Err(UserError::WouldStartOver { task: title() }.into());
         }
+        Ok(())
+    }
+
+    /// The running `key` goes on with account `to` ([`Engine::may_switch`]), told to only when it has something to go on
+    /// with.
+    pub(crate) fn switch_running(&mut self, key: AgentKey, to: &Account) -> Result<()> {
         let tell = if self.accounts.limits.stopped(key).is_some() || self.agent_status(key) != AgentStatus::Idle {
             Tell::GoOn
         } else if self.sessions.get(&key).is_some_and(|session| session.commands_left()) {

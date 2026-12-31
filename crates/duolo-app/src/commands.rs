@@ -1086,8 +1086,14 @@ pub fn chat_new_session(state: State<'_, AppState>, task: u64) -> Res<()> {
 }
 
 #[tauri::command]
-pub fn set_task_account(state: State<'_, AppState>, task: u64, account: Option<String>, restart: bool) -> Res<()> {
-    Ok(host::set_task_account(&state.host, task, account, restart)?)
+pub fn set_task_account(
+    state: State<'_, AppState>,
+    task: u64,
+    account: Option<String>,
+    restart: bool,
+    seen: Option<duolo_engine::AccountSeen>,
+) -> Res<()> {
+    Ok(host::set_task_account(&state.host, task, account, restart, seen)?)
 }
 
 #[tauri::command]
@@ -2492,12 +2498,6 @@ pub fn account_signed_in(state: State<'_, AppState>, agent: String, id: String) 
     Ok(host::account_signed_in(&state.host, agent, id)?)
 }
 
-/// A usage-limit reset may have been used in the agent itself: reads the account's usage, so what waits for it goes on.
-#[tauri::command]
-pub async fn limit_reset_used(app: AppHandle, agent: String, id: String) -> Res<bool> {
-    blocking(app, move |state| host::limit_reset_used(&state.host, agent, id)).await
-}
-
 /// The models an agent offers with an account (the new-task panel's model menu); listing them again takes seconds.
 #[tauri::command]
 pub async fn agent_models(
@@ -2512,8 +2512,13 @@ pub async fn agent_models(
 /// Return the current account and cached quota immediately for the sidebar.
 /// An explicit refresh waits for the provider, subject to the cache's rate limit.
 #[tauri::command]
-pub async fn account_usage(app: AppHandle, task: u64, force: Option<bool>) -> Res<Option<view::UsageView>> {
-    blocking(app, move |state| host::account_usage(&state.host, task, force)).await
+pub async fn account_usage(
+    app: AppHandle,
+    task: u64,
+    force: Option<bool>,
+    resume: Option<bool>,
+) -> Res<Option<view::UsageView>> {
+    blocking(app, move |state| host::account_usage(&state.host, task, force, resume)).await
 }
 
 /// The tokens the agents used in the last `days` days, the days starting `offset` minutes from UTC. Reads the agents'
@@ -2532,8 +2537,13 @@ pub async fn reset_usage_limit(app: AppHandle, agent: String, id: String) -> Res
 
 /// 一种 Agent 所有账号的额度（详情里的"其他账号"、设置里的账号列表），顺序和 `accounts` 一样。
 #[tauri::command]
-pub async fn agent_usage(app: AppHandle, agent: String, force: Option<bool>) -> Res<Vec<view::UsageView>> {
-    blocking(app, move |state| host::agent_usage(&state.host, agent, force)).await
+pub async fn agent_usage(
+    app: AppHandle,
+    agent: String,
+    force: Option<bool>,
+    resume: Option<bool>,
+) -> Res<Vec<view::UsageView>> {
+    blocking(app, move |state| host::agent_usage(&state.host, agent, force, resume)).await
 }
 
 /// 额度用完时自动换账号。
