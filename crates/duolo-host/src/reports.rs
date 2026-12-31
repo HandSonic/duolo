@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use duolo_core::reports::{is_official, state, Report, Reports, State};
@@ -61,12 +61,19 @@ fn round(host: &HostState) -> Result<()> {
         // The release app may share this folder with a development build: what waits is its to send.
         State::Development => return Ok(()),
         State::Off | State::Environment | State::OtherServer => {
-            reports.clear();
-            take_from_hosts(host);
+            duolo_core::errors::forget(&reports);
+            discard_on_hosts(host);
             return Ok(());
         }
     }
-    take_from_hosts(host).into_iter().for_each(|report| reports.put(report));
+    duolo_core::errors::settle();
+    collect_from_hosts(host, &reports);
+    // The setting can change while we wait for a slow remote.
+    let settings = Settings::load(&paths.settings_file())?;
+    if state(&settings, &server) != State::On {
+        duolo_core::errors::forget(&reports);
+        return Ok(());
+    }
     reports.retain(|report| may_send(&settings, report));
     send(&reports, |due| post(&server, due))
 }
@@ -75,17 +82,45 @@ fn may_send(settings: &Settings, report: &Report) -> bool {
     settings.error_reports_told == Some(true) || report.record.version != ASKED_FIRST
 }
 
-/// Takes what waits on the connected remote hosts, which know nothing of the setting here: while it is off, what they
-/// recorded is taken only to be forgotten.
-fn take_from_hosts(host: &HostState) -> Vec<Report> {
-    let Some(hosts) = host.hosts.get() else { return Vec::new() };
-    let mut taken = Vec::new();
+fn discard_on_hosts(host: &HostState) {
+    let Some(hosts) = host.hosts.get() else { return };
     for entry in hosts.connected() {
-        if let Ok(reports) = hosts.call_within(&entry.id, "take_error_reports", json!({}), HOST_TIMEOUT) {
-            taken.extend(serde_json::from_value::<Vec<Report>>(reports).unwrap_or_default());
+        let _ = hosts.call_within(&entry.id, "take_error_reports", json!({}), HOST_TIMEOUT);
+    }
+}
+
+/// A timeout at either step is safe to retry. Do not fall back to the destructive legacy call.
+fn collect_from_hosts(host: &HostState, reports: &Reports) {
+    let Some(hosts) = host.hosts.get() else { return };
+    for entry in hosts.connected() {
+        let Ok(batch) = hosts.call_within(&entry.id, "offer_error_reports", json!({}), HOST_TIMEOUT) else { continue };
+        let Ok((token, mut records)) = serde_json::from_value::<(String, Vec<Report>)>(batch) else { continue };
+        let kind = if crate::ssh::is_ssh(&entry.id) {
+            "ssh"
+        } else if entry.id.starts_with("wsl:") {
+            "wsl"
+        } else {
+            "remote"
+        };
+        for report in &mut records {
+            if report.record.facts.len() < duolo_core::errors::MAX_FACTS {
+                report.record.facts.entry("host".into()).or_insert_with(|| kind.into());
+            }
+        }
+        if reports.receive(&token, records) {
+            let _ = hosts.call_within(&entry.id, "acknowledge_error_reports", json!({ "token": token }), HOST_TIMEOUT);
         }
     }
-    taken
+}
+
+pub(crate) fn offer(paths: &Paths) -> Option<(String, Vec<Report>)> {
+    let reports = Reports::new(paths);
+    if state(&Settings::default(), duolo_core::config::DEFAULT_SERVER) == State::Environment {
+        duolo_core::errors::forget(&reports);
+        return None;
+    }
+    duolo_core::errors::settle();
+    reports.offer(&uuid::Uuid::new_v4().simple().to_string())
 }
 
 /// What the server said to some reports.
@@ -108,8 +143,16 @@ fn send(reports: &Reports, post: impl Fn(&[Report]) -> Result<Answer>) -> Result
     }
     // One of them spoils the rest.
     for report in &due {
-        match post(std::slice::from_ref(report))? {
-            Answer::Taken => reports.sent(report),
+        let mut told = report.clone();
+        let mut answer = post(std::slice::from_ref(&told))?;
+        if answer == Answer::Refused && !told.record.facts.is_empty() {
+            // A server from before facts refuses what has them.
+            told.record.facts.clear();
+            answer = post(std::slice::from_ref(&told))?;
+        }
+        match answer {
+            // As it was sent: the user can look at it.
+            Answer::Taken => reports.sent_as(report, &told),
             Answer::Refused => reports.dropped(report),
         }
     }
@@ -139,6 +182,7 @@ fn post(server: &str, reports: &[Report]) -> Result<Answer> {
 
 /// This host's records, for the desktop to send; none where its environment says not to.
 pub(crate) fn take(paths: &Paths) -> Vec<Report> {
+    duolo_core::errors::settle();
     let taken = Reports::new(paths).take();
     // Only this computer's environment matters: the server and the setting are the desktop's to check.
     let settings = Settings::default();
@@ -157,7 +201,7 @@ pub fn set_enabled(host: &HostState, on: bool) -> Result<()> {
     let reports = Reports::new(paths);
     if on {
         // Before the sender may collect or send them.
-        take_from_hosts(host);
+        discard_on_hosts(host);
         duolo_core::errors::forget(&reports);
     }
     Settings::update(&paths.settings_file(), |s| {
@@ -175,7 +219,13 @@ pub fn history(host: &HostState) -> Vec<duolo_core::reports::Sent> {
 }
 
 /// Logs in a bundle: name, and how much of its end.
-const LOGS: &[(&str, usize)] = &[("errors.log", 200 * 1024), ("duolo.log", 400 * 1024), ("link.log", 100 * 1024)];
+const LOGS: &[(&str, usize)] = &[
+    ("errors.log", 200 * 1024),
+    ("duolo.log", 400 * 1024),
+    ("link.log", 100 * 1024),
+    ("hold.log", HOST_LOG),
+    ("serve.log", HOST_LOG),
+];
 const HOST_LOG: usize = 60 * 1024;
 /// The server takes 1.5 MB.
 const MAX_BUNDLE: usize = 1024 * 1024;
@@ -227,16 +277,33 @@ pub fn bundle(host: &HostState) -> Bundle {
         .filter(|name| name.starts_with("host-") && name.ends_with(".log"))
         .collect();
     remote.sort();
-    let mut add = |title: &str, name: &str, most: usize| {
-        let tail = redact::private(&tail(&logs.join(name), most), &names);
-        if !tail.trim().is_empty() && text.len() + tail.len() < MAX_BUNDLE {
-            text.push_str(&format!("\n===== {title} =====\n{}\n", tail.trim_end()));
+    let mut add = |title: &str, raw: &str| {
+        let tail = redact::private(raw, &names);
+        let section = format!("\n===== {title} =====\n{}\n", tail.trim_end());
+        if !tail.trim().is_empty() && text.len() + section.len() <= MAX_BUNDLE {
+            text.push_str(&section);
         }
     };
-    LOGS.iter().for_each(|(name, most)| add(name, name, *most));
+    LOGS.iter().for_each(|(name, most)| add(name, &tail(&logs.join(name), *most)));
+    if let Some(hosts) = host.hosts.get() {
+        let until = Instant::now() + Duration::from_secs(3);
+        for (n, entry) in hosts.connected().iter().filter(|h| crate::ssh::is_ssh(&h.id)).enumerate() {
+            let Some(wait) = until.checked_duration_since(Instant::now()) else { break };
+            if let Ok(serde_json::Value::String(raw)) = hosts.call_within(&entry.id, "diagnostic_tail", json!({}), wait)
+            {
+                if raw.len() <= HOST_LOG * 2 {
+                    add(&format!("ssh {} serve.log", n + 1), &raw);
+                }
+            }
+        }
+    }
     // Not under their names, which are the hosts'.
-    remote.iter().enumerate().for_each(|(n, name)| add(&format!("host {}", n + 1), name, HOST_LOG));
+    remote.iter().enumerate().for_each(|(n, name)| add(&format!("host {}", n + 1), &tail(&logs.join(name), HOST_LOG)));
     Bundle { text, can_send: is_official(&server) || server.starts_with("http://localhost:") }
+}
+
+pub(crate) fn diagnostic_tail(host: &HostState) -> String {
+    redact::private(&tail(&host.paths().logs().join("serve.log"), HOST_LOG), &names(host))
 }
 
 /// What this computer calls things, to take out of the logs.
@@ -264,11 +331,22 @@ fn names(host: &HostState) -> Vec<(String, &'static str)> {
 /// The last `most` bytes of a log from the start of a line, with the end of the one before it (`<name>.1`) when it is
 /// shorter.
 fn tail(path: &Path, most: usize) -> String {
-    let mut bytes = std::fs::read(path).unwrap_or_default();
+    use std::io::{Read, Seek, SeekFrom};
+    let read = |path: &Path, limit: usize| -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        // One extra byte distinguishes a complete log from a cut first line.
+        let offset = size.saturating_sub(limit as u64 + 1);
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let mut bytes = read(path, most).unwrap_or_default();
     if bytes.len() < most {
         let mut before = path.as_os_str().to_owned();
         before.push(".1");
-        if let Ok(mut older) = std::fs::read(Path::new(&before)) {
+        if let Ok(mut older) = read(Path::new(&before), most - bytes.len()) {
             older.append(&mut bytes);
             bytes = older;
         }
@@ -363,6 +441,27 @@ mod tests {
     }
 
     #[test]
+    fn retry_without_diagnostic_facts_subtracts_the_original() {
+        let (_dir, reports) = with_reports(&[]);
+        let error = Error::Failure { name: "command.view_document".into(), code: "internal".into(), cause: None };
+        let mut record = Record::new(Program::App, error);
+        record.facts.insert("host".into(), "ssh".into());
+        reports.add(&record, 4);
+        send(&reports, |due| {
+            if !due[0].record.facts.is_empty() {
+                return Ok(Answer::Refused);
+            }
+            reports.add(&record, 2);
+            Ok(Answer::Taken)
+        })
+        .unwrap();
+        let sent = &reports.history()[0].report;
+        assert!(sent.record.facts.is_empty());
+        assert_eq!(sent.count, 4);
+        assert_eq!(reports.take()[0].count, 2);
+    }
+
+    #[test]
     fn what_could_not_be_sent_waits() {
         let (_dir, reports) = with_reports(&["a"]);
         assert!(send(&reports, |_| anyhow::bail!("offline")).is_err());
@@ -414,6 +513,8 @@ mod tests {
         let paths = Paths::at(dir.path());
         std::fs::create_dir_all(paths.logs()).unwrap();
         std::fs::write(paths.logs().join("duolo.log"), "cannot reach Acmebuild\n").unwrap();
+        std::fs::write(paths.logs().join("hold.log"), "holder failed\n").unwrap();
+        std::fs::write(paths.logs().join("serve.log"), "user@example.org: server failed\n").unwrap();
         let host = HostState::new(duolo_engine::Engine::open(paths.clone()).unwrap());
         let hosts = Hosts::new(paths, |_| {});
         let program = dir.path().join("missing").to_string_lossy().into_owned();
@@ -422,6 +523,8 @@ mod tests {
         assert!(host.hosts.set(hosts).is_ok());
         let text = bundle(&host).text;
         assert!(text.contains("cannot reach [host]"), "{text}");
+        assert!(text.contains("holder failed") && text.contains("server failed"), "{text}");
+        assert!(!text.contains("user@example.org") && !diagnostic_tail(&host).contains("user@example.org"));
     }
 
     #[test]

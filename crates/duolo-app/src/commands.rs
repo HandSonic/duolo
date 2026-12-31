@@ -1517,7 +1517,8 @@ pub async fn open_document(
     blocking(app, move |state| {
         let base = document_base(state, worktree, distro.as_deref(), task, agent);
         let open = if reveal == Some(true) { crate::platform::reveal_document } else { crate::platform::open_document };
-        open(&path, &base.to_string_lossy(), distro.as_deref()).map_err(|err| document_error(err, path, &base))?;
+        open(&path, &base.to_string_lossy(), distro.as_deref())
+            .map_err(|err| document_error(&err, path, &base).with_io(&err).at_stage("open"))?;
         Ok(())
     })
     .await
@@ -1539,6 +1540,12 @@ pub async fn view_document(
     line: Option<usize>,
     exact: Option<bool>,
 ) -> Res<view::DocumentView> {
+    if let Some(host) = on_server(&host) {
+        let asked = serde_json::json!({
+            "path": path, "worktree": worktree, "cwd": cwd, "task": task, "agent": agent, "line": line, "exact": exact,
+        });
+        return crate::hosts::view_remote_document(app, host, worktree, asked).await;
+    }
     let distro = host.map(|id| crate::hosts::distro(&app.state::<AppState>(), &id)).transpose()?;
     blocking(app, move |state| {
         let base = match cwd {
@@ -1553,9 +1560,14 @@ pub async fn view_document(
             line,
             exact == Some(true),
         );
-        Ok(view.map_err(|err| document_error(err, path, &base))?)
+        Ok(view.map_err(|err| document_error(&err, path, &base).with_io(&err).at_stage("read"))?)
     })
     .await
+}
+
+/// The server `host` is, reached over SSH: its files are only looked at from here, the server reads them.
+fn on_server(host: &Option<String>) -> Option<String> {
+    host.clone().filter(|id| duolo_host::ssh::is_ssh(id))
 }
 
 /// Runs `work` with the distro of the host a file is on, off the UI's threads.
@@ -1577,6 +1589,9 @@ pub async fn document_version(
     worktree: String,
     host: Option<String>,
 ) -> Res<Option<String>> {
+    if let Some(host) = on_server(&host) {
+        return crate::hosts::remote_document_version(app, host, worktree, path).await;
+    }
     on_document(app, host, move |distro| Ok(crate::documents::version(&path, &worktree, distro))).await
 }
 
@@ -1589,6 +1604,9 @@ pub async fn read_document(
     worktree: String,
     host: Option<String>,
 ) -> Res<Option<view::EditView>> {
+    if on_server(&host).is_some() {
+        return Ok(None);
+    }
     on_document(app, host, move |distro| crate::documents::read(&path, &worktree, distro)).await
 }
 
@@ -1667,15 +1685,15 @@ fn document_base(
     shell.and_then(duolo_engine::terminal_directory).unwrap_or_else(|| PathBuf::from(worktree))
 }
 
-fn document_error(err: std::io::Error, path: String, base: &std::path::Path) -> UserError {
+fn document_error(err: &std::io::Error, path: String, base: &std::path::Path) -> duolo_host::Error {
     if err.kind() != std::io::ErrorKind::PermissionDenied {
-        return UserError::CannotOpenFile { path };
+        return UserError::CannotOpenFile { path }.into();
     }
     let path = match path.strip_prefix("~/") {
         Some(relative) => duolo_core::process::home_dir().join(relative),
         None => base.join(path),
     };
-    UserError::ProjectAccessDenied { path: path.display().to_string() }
+    UserError::ProjectAccessDenied { path: path.display().to_string() }.into()
 }
 
 /// 在终端里打开目录。
@@ -1997,6 +2015,7 @@ pub async fn voice_start(
         .inspect_err(|e| {
             crate::voice_key::set_recording(false);
             eprintln!("voice: cannot start: {e:#}");
+            duolo_core::errors::failed("voice.start", e);
         })?;
         let mut slot = state.recorder.lock().unwrap_or_else(|p| p.into_inner());
         if let Err(err) = crate::voice_key::check(generation) {
@@ -2118,10 +2137,105 @@ pub fn ui_error(error: duolo_core::errors::UiError) {
     duolo_core::errors::ui(error);
 }
 
-/// Records that a command the UI called failed: its name and the error's kind.
+/// A command that failed, as the UI tells of it (`app/src/lib/invoke.ts`).
+#[derive(serde::Deserialize)]
+pub struct FailedCommand {
+    name: String,
+    code: String,
+    cause: Option<String>,
+    place: Option<String>,
+    host_os: Option<String>,
+    elapsed_ms: Option<u64>,
+    stage: Option<String>,
+    site: Option<String>,
+    os_error: Option<i32>,
+    /// For `duolo.log` on this computer only.
+    message: Option<String>,
+    /// On this computer: what is known of its agent goes in the record, not which one it is.
+    task: Option<u64>,
+    agent: Option<u32>,
+    /// `plugin_call`: whose, and which of its commands.
+    plugin: Option<String>,
+    call: Option<String>,
+}
+
+/// Records that a command the UI called failed: its name, the error's kind and what is known of the agent it was about.
+/// What the error said goes to `duolo.log`.
 #[tauri::command]
-pub fn command_failed(name: String, code: String, cause: Option<String>) {
-    duolo_core::errors::failure(&format!("command.{name}"), &code, cause.as_deref());
+pub fn command_failed(state: State<'_, AppState>, failed: FailedCommand) {
+    let FailedCommand {
+        mut name,
+        code,
+        cause,
+        message,
+        task,
+        agent,
+        plugin,
+        call,
+        place,
+        host_os,
+        elapsed_ms,
+        site,
+        os_error,
+        stage,
+    } = failed;
+    let place = place.as_deref().filter(|kind| matches!(*kind, "ssh" | "wsl" | "remote")).unwrap_or("local");
+    let task = task.filter(|_| place == "local");
+    if let Some(plugin) = &plugin {
+        // An installed plugin's id and commands are its author's words.
+        let builtin = state.plugins.get().is_some_and(|host| host.is_builtin(plugin));
+        let call = call.unwrap_or_default().replace('/', ".");
+        name = if builtin { format!("{name}.{plugin}.{call}") } else { format!("{name}.installed") };
+    }
+    let mut facts = task
+        .map(|task| {
+            let engine = state.engine();
+            let key = agent.map(|agent| key(task, agent)).or_else(|| engine.writer_of(TaskId(task)));
+            key.map(|key| engine.agent_facts(key)).unwrap_or_default()
+        })
+        .unwrap_or_default();
+    facts.push(("host", place.to_string()));
+    if let Some(os @ ("macos" | "linux" | "windows")) = host_os.as_deref() {
+        facts.push(("host_os", os.to_string()));
+    }
+    facts.extend(site.map(|site| ("site", site)));
+    facts.extend(stage.map(|stage| ("stage", stage)));
+    facts.extend(os_error.map(|code| ("os_error", code.to_string())));
+    if code == "internal" {
+        facts.extend(duolo_core::errors::said_facts(message.as_deref().unwrap_or_default()));
+    }
+    let context = facts.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(", ");
+    let cause_text = cause.as_deref().unwrap_or("-");
+    if worth_a_line(format!("{name} {code} {cause_text} {context}")) {
+        let time = elapsed_ms.map(|ms| format!(" after {ms} ms")).unwrap_or_default();
+        let task = task.map(|task| format!(" (task {task})")).unwrap_or_default();
+        let message: String = message.unwrap_or_default().chars().take(MESSAGE_CHARS).collect();
+        eprintln!(
+            "command {name}{task} failed{time}, {code} ({cause_text}, {context}): {}",
+            message.replace(['\r', '\n'], " / ")
+        );
+    }
+    facts.extend(elapsed_ms.map(|ms| ("elapsed_ms", ms.to_string())));
+    duolo_core::errors::failure_with(&format!("command.{name}"), &code, cause.as_deref(), facts);
+}
+
+const MESSAGE_CHARS: usize = 2000;
+
+/// Rate limit the same cause at the same stage. Two failures of one command may have different causes.
+fn worth_a_line(what: String) -> bool {
+    use std::time::{Duration, Instant};
+    const AGAIN: Duration = Duration::from_secs(5 * 60);
+    static WRITTEN: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+    let mut written = WRITTEN.lock().unwrap_or_else(|p| p.into_inner());
+    written.retain(|(_, at)| at.elapsed() < AGAIN);
+    let fresh = written.iter().all(|(other, _)| *other != what);
+    if fresh {
+        if written.len() >= 256 {
+            written.remove(0);
+        }
+        written.push((what, Instant::now()));
+    }
+    fresh
 }
 
 /// Whether error records are sent to Duolo's developers (docs/error-reporting.md).

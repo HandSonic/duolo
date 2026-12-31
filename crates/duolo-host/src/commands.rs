@@ -155,8 +155,21 @@ host_commands! {
 
     /// The error records of a remote host, which the desktop sends with its own (`reports`).
     fn take_error_reports(host) -> Vec<duolo_core::reports::Report> {
-        let paths = host.engine().paths().clone();
-        Ok(crate::reports::take(&paths))
+        Ok(crate::reports::take(host.paths()))
+    }
+
+    fn offer_error_reports(host) -> Option<(String, Vec<duolo_core::reports::Report>)> {
+        Ok(crate::reports::offer(host.paths()))
+    }
+
+    fn acknowledge_error_reports(host, token: String) -> () {
+        duolo_core::reports::Reports::new(host.paths()).acknowledge(&token);
+        Ok(())
+    }
+
+    /// Only for the text the user previews when preparing a diagnostic bundle.
+    fn diagnostic_tail(host) -> String {
+        Ok(crate::reports::diagnostic_tail(host))
     }
 
     /// The desktop's language, for a remote host: what it says for the user and the language its agents reply in
@@ -562,6 +575,48 @@ host_commands! {
     fn save_paste(host, name: String, data: String) -> String {
         let dir = host.paths().root().join("pastes");
         write_paste(&dir, &name, &data)
+    }
+
+    /// The version of a file `view_document` showed as it is now, null when it is gone. `path` is that view's.
+    fn document_version(_host, path: String, worktree: String) -> Option<String> {
+        let meta = Path::new(&worktree).join(path).metadata().ok().filter(|m| m.is_file());
+        Ok(meta.map(|m| crate::viewer::version_of(&m)))
+    }
+
+    /// A file for the side panel, read only: a browser's, or the desktop's when the file is on this host. `path` is
+    /// taken as an agent wrote it from `cwd`, else from where the terminal it was printed in is, else from the task's
+    /// folder; or, with `exact`, as a file's own in that.
+    fn view_document(
+        host,
+        path: String,
+        worktree: String,
+        cwd: Option<String>,
+        task: Option<u64>,
+        agent: Option<u32>,
+        line: Option<usize>,
+        exact: Option<bool>,
+    ) -> view::DocumentView {
+        let terminal = || {
+            let key = AgentKey { task: TaskId(task?), agent: agent? };
+            let pid = host.engine().session(key)?.pid()?;
+            duolo_engine::terminal_directory(pid)
+        };
+        let base = match exact {
+            Some(true) => None,
+            _ => cwd.map(PathBuf::from).or_else(terminal),
+        };
+        let base = base.unwrap_or_else(|| PathBuf::from(&worktree));
+        let file = match path.strip_prefix("~/") {
+            Some(rest) if exact != Some(true) => duolo_core::process::home_dir().join(rest),
+            _ => base.join(&path),
+        };
+        crate::viewer::document(&file, Path::new(&worktree), line).map_err(|err| {
+            let user = match err.kind() {
+                std::io::ErrorKind::PermissionDenied => UserError::ProjectAccessDenied { path: file.display().to_string() },
+                _ => UserError::CannotOpenFile { path },
+            };
+            crate::Error::from(user).with_io(&err).at_stage("read").into()
+        })
     }
 
     /// A file on this host an agent's text names, for the desktop to open its own copy: its name and content.
@@ -1043,16 +1098,18 @@ host_commands! {
     fn write(host, task: u64, agent: u32, data: String, scroll: Option<bool>) -> () {
         if scroll.unwrap_or(false) {
             host.engine().write_scroll(key(task, agent), data.as_bytes())
+                .map_err(|e| crate::Error::from(e).at_stage("scroll").into())
         } else {
             let mut engine = host.engine();
             engine.typed_on_desktop(key(task, agent), data.as_bytes());
             engine.write(key(task, agent), data.as_bytes())
+                .map_err(|e| crate::Error::from(e).at_stage("input").into())
         }
     }
 
     /// A new line in the agent's input (⇧↵).
     fn newline(host, task: u64, agent: u32) -> () {
-        host.engine().newline(key(task, agent))
+        host.engine().newline(key(task, agent)).map_err(|e| crate::Error::from(e).at_stage("input").into())
     }
 
     /// Releases an input-box hold and delivers queued messages now when the agent can take them.

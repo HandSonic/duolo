@@ -49,6 +49,9 @@ home_env = "CODEX_HOME"
 home = "~/.codex"
 sign_in = ["auth.json"]
 share = ["sessions/", "archived_sessions/", "history.jsonl", "config.toml", "AGENTS.md", "prompts", "skills", "rules"]
+# Paths Codex takes from the folder of config.toml as it is given, not of the file the link leads to (0.177.3). magpie
+# sets the first one to a list of models beside it.
+share_named = { file = "config.toml", keys = ["model_catalog_json", "model_instructions_file", "experimental_compact_prompt_file", "profiles.*.model_catalog_json", "profiles.*.model_instructions_file", "profiles.*.experimental_compact_prompt_file", "agents.*.config_file"] }
 import = [
   { name = "Orca", macos = ["~/Library/Application Support/orca/codex-accounts/*/home"], linux = ["~/.config/orca/codex-accounts/*/home"], windows = ["{APPDATA}/orca/codex-accounts/*/home"], chosen = "activeCodexManagedAccountId" },
 ]
@@ -74,9 +77,12 @@ resume_args = ["resume", "--last"]
 resume_session_args = ["resume", "{session}"]
 review_args = ["--sandbox", "read-only"]
 # Sets its developer instructions, so a developer_instructions in the user's own config.toml gives way to Duolo's,
-# as with Orca and T3 Code, which set the app-server's developerInstructions. A value given with -c is TOML, which
-# the JSON-quoted text is. The same option works after `app-server` in chat mode. Checked on 0.177.3.
+# as with Orca and T3 Code. A value given with -c is TOML, which the JSON-quoted text is. For the terminal only: chat
+# mode sets the thread's developerInstructions (instructions_in_session). Checked on 0.177.3.
 instructions_args = ["-c", "developer_instructions={instructions_json}"]
+# Seen with 0.180.0. A business or education sign-in downloads its organization's settings first, and Codex ends when it
+# can't; so it does with a broken config.toml, a provider taken out of it, or a required MCP server that doesn't start.
+exit_reasons = { network = ["Failed to load cloud config bundle"], config = ["loading config.toml", "required MCP servers failed to initialize", "which is no longer configured"] }
 
 [permissions]
 ask = ["-a", "on-request", "-s", "read-only"]
@@ -169,6 +175,8 @@ file = ".codex/hooks.json"
 env = "CODEX_HOME"
 env_file = "hooks.json"
 approve = "codex"
+# 0.180.0 ran them in PowerShell on Windows, where a quoted program failed with "hook exited with code 1".
+powershell = true
 events = { SessionStart = "0.133.0", PermissionRequest = "0.133.0", PreToolUse = "0.133.0", PostToolUse = "0.133.0" }
 matchers = { PreToolUse = "^request_user_input$", PostToolUse = "^request_user_input$" }
 
@@ -204,6 +212,8 @@ protocol = "codex"
 # Its entry in the ACP Registry, which Settings then doesn't offer again.
 registry = "codex-acp"
 args = ["app-server", "-c", "check_for_update_on_startup=false"]
+# developerInstructions of thread/start, thread/resume and thread/fork (in 0.136.0 already).
+instructions_in_session = true
 
 # Choosing the model a task runs on (docs/agents.md). The list comes from the app-server's `model/list`.
 [models]
