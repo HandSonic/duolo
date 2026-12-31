@@ -48,9 +48,9 @@ export function useAccountUsage(agent: string, task: number | undefined, onError
     };
   }, [agent, task, onError, loadAccounts]);
 
-  const refresh = useCallback(async (force = false) => {
+  const refresh = useCallback(async (force = false, resume = false) => {
     const current = poll.current;
-    const [list] = await Promise.all([current?.refresh(force), loadAccounts()]);
+    const [list] = await Promise.all([current?.refresh(force, resume), loadAccounts()]);
     return current === poll.current ? list : undefined;
   }, [loadAccounts]);
 

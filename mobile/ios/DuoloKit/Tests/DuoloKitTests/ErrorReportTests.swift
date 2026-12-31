@@ -41,17 +41,55 @@ import Testing
         let (queue, file) = queue()
         await queue.add(record, day: "2026-12-26")
         await queue.add(record, day: "2026-12-27")
-        #expect(await ErrorReportQueue(file: file).pending == [ErrorReport(day: "2026-12-26", count: 2, record: record)])
+        #expect(await ErrorReportQueue(file: file).pending.map(\.day) == ["2026-12-26", "2026-12-27"])
         await queue.send(today: "2026-12-27") { _ in .later }
-        #expect(await queue.pending.count == 1)
+        #expect(await queue.pending.count == 2)
         await queue.send(today: "2026-12-27") { _ in .taken }
         #expect(await queue.pending.isEmpty)
-        #expect(await queue.sent.count == 1)
+        #expect(await queue.sent.count == 2)
         await queue.add(record, day: "2026-12-27")
         await queue.send(today: "2026-12-27") { _ in Issue.record("sent twice on a day"); return .taken }
         await queue.send(today: "2026-12-28") { _ in .refused }
         #expect(await queue.pending.isEmpty)
-        #expect(await queue.sent.count == 1)
+        #expect(await queue.sent.count == 2)
+    }
+
+    @Test func deliveryHasNoContentAndCountsOnlyUnsentOccurrences() async throws {
+        let command = Command.sendMessage(task: 143, text: "secret")
+        let failure = try #require(ErrorReport.delivery(command: command, error: .noReply, link: .waiting,
+            version: "1", system: "18", arch: "arm64"))
+        #expect(failure.facts == ["link": "waiting", "command": "send_message", "stage": "submit"])
+        #expect(!String(decoding: try JSONEncoder().encode(failure), as: UTF8.self).contains("secret"))
+        #expect(ErrorReport.delivery(command: command, error: AppError("secret"), link: .waiting,
+            version: "1", system: "18", arch: "arm64") == nil)
+        let (queue, _) = queue()
+        let day = "2026-12-27"
+        await queue.add(failure, day: day)
+        await queue.send(today: day) { _ in
+            await queue.add(failure, day: day)
+            return .taken
+        }
+        #expect(await queue.pending.first?.count == 1)
+    }
+
+    @Test func aCrashTakesPriorityAndClearingCancelsAnOutstandingDelivery() async throws {
+        let (queue, _) = queue()
+        let command = Command.sendMessage(task: 143, text: "secret")
+        let queued = try #require(ErrorReport.delivery(command: command, error: .noReply, link: .waiting,
+            version: "1", system: "18", arch: "arm64", queued: true))
+        #expect(queued.facts?["stage"] == "outbox")
+        for i in 1...20 { await queue.add(queued, day: String(format: "2026-12-%02d", i)) }
+        let day = "2026-12-27"
+        await queue.add(record, day: day)
+        #expect(await queue.pending.count == 20)
+        #expect(await queue.pending.last?.record == record)
+        await queue.send(today: day) { _ in
+            await queue.clear()
+            await queue.add(record, day: day)
+            return .taken
+        }
+        #expect(await queue.sent.isEmpty)
+        #expect(await queue.pending.count == 1)
     }
 
     @Test func onlyOfficialServers() {

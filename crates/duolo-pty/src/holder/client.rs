@@ -24,6 +24,11 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(2);
 const END_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a new holder has until it listens.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many times one is started that ends before it listens, each with a socket of another name: now and then the system
+/// refuses one (seen on Windows: "address in use", for a name just made up).
+const STARTS: usize = 3;
+/// The pause before the next.
+const START_AGAIN: Duration = Duration::from_millis(200);
 /// How long a terminal waits for a holder that is still being opened ([`Holder::expected`]): that has
 /// [`START_TIMEOUT`], and on Windows its program is copied first.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -92,6 +97,7 @@ fn holders(root: &Path) -> (Vec<(PathBuf, Status)>, bool) {
                 Err(err) => {
                     silent |= err.is::<io::Error>();
                     eprintln!("holder {}: {err:#}", socket.display());
+                    duolo_core::errors::failed("holder.ask", &err);
                 }
             },
             Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
@@ -102,6 +108,7 @@ fn holders(root: &Path) -> (Vec<(PathBuf, Status)>, bool) {
             Err(err) => {
                 silent = true;
                 eprintln!("holder {}: {err}", socket.display());
+                duolo_core::errors::failed_std("holder.ask", &err);
             }
         }
     }
@@ -156,15 +163,20 @@ impl Holder {
                 }
             }
         }
-        let socket = place::new_socket(root)?;
         if let Some(dir) = log.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
-        let mut cmd = duolo_core::process::command(place::holder_program(program, build));
-        cmd.arg(HOLD_ARG).arg(&socket).arg(build).current_dir(duolo_core::process::home_dir());
-        cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
-        let mut child = duolo_core::process::spawn_apart(&mut cmd).context("cannot start the holder")?;
+        let program = place::holder_program(program, build);
+        let start = || -> Result<_> {
+            let socket = place::new_socket(root)?;
+            let log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+            let mut cmd = duolo_core::process::command(&program);
+            cmd.arg(HOLD_ARG).arg(&socket).arg(build).current_dir(duolo_core::process::home_dir());
+            cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+            Ok((socket, duolo_core::process::spawn_apart(&mut cmd).context("cannot start the holder")?))
+        };
+        let (mut socket, mut child) = start()?;
+        let mut starts = 1;
         let deadline = Instant::now() + START_TIMEOUT;
         loop {
             if let Ok(holder) = Self::using(socket.clone()) {
@@ -173,7 +185,14 @@ impl Holder {
                 return Ok(holder);
             }
             if let Some(status) = child.try_wait()? {
-                anyhow::bail!("the holder ended ({status})");
+                if starts == STARTS || Instant::now() + START_AGAIN >= deadline {
+                    anyhow::bail!("the holder ended ({status})");
+                }
+                eprintln!("the holder ended ({status}); starting another");
+                duolo_core::errors::failure("holder.start", "holderEnded", None);
+                thread::sleep(START_AGAIN);
+                (socket, child) = start()?;
+                starts += 1;
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();
@@ -275,6 +294,7 @@ impl Kept {
             let ids = terminals.iter().filter(|t| t.socket == socket).map(|t| t.terminal.id).collect();
             if let Err(err) = end(socket, ids) {
                 eprintln!("holder {}: {err:#}", socket.display());
+                duolo_core::errors::failed("holder.ask", &err);
                 all = false;
             }
         }
@@ -385,6 +405,7 @@ impl Link {
                 let ended = end(&socket, vec![id]);
                 if let Err(err) = &ended {
                     eprintln!("holder {}: {err:#}", socket.display());
+                    duolo_core::errors::failed("holder.ask", err);
                 }
                 ended.is_ok()
             }

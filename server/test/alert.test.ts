@@ -42,6 +42,23 @@ it("sends Feishu a signed card with what is known about the error", () => {
   expect(webhookBody({ url: FEISHU, secret: "" }, alert)).not.toHaveProperty("sign");
 });
 
+it("shows the original receipt time, failure context and source location once on a retry", () => {
+  const notification: ErrorAlert = {
+    ...alert, receivedAt: new Date("2026-12-26T18:00:00Z"),
+    title: "command.view_document: internal host=ssh stage=read site=duolo-host.commands:125",
+    record: {
+      kind: "failure", version: "0.3.0", os: "windows", arch: "x86_64", program: "app",
+      name: "command.view_document", code: "internal",
+      facts: { site: "duolo-host.commands:125", host: "ssh", stage: "read", os_error: "13" },
+    },
+  };
+  const body = webhookBody({ url: "https://example.com/", secret: "" }, notification, 0) as { text: string };
+  expect(body.text).toContain("Received: 2026-12-26 18:00:00 UTC");
+  expect(body.text).toContain("Where: duolo-host.commands:125");
+  expect(body.text).toContain("With: host=ssh, stage=read, os_error=13");
+  expect(body.text.match(/stage=read/g)).toHaveLength(1);
+});
+
 it("never lets a report write Feishu's markdown", () => {
   const forged = { ...alert, title: "<at id=all></at> [x](https://example.com)" };
   const tags: string[] = [];

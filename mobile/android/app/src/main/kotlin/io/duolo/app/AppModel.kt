@@ -72,7 +72,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -838,11 +837,12 @@ class AppModel(private val app: Application, private val reports: ErrorReportQue
         dropListedEchoes()
         // A message or a new task that didn't go through stays where it was written, to retry. Anything else has no place on
         // screen: say why at the top when it just failed (the computer may be too old for it, `computerTooOld`), and let it go.
-        val failed = outbox.filter {
-            it.state == OutboxItem.State.failed && it.command !is Command.SendMessage && it.command !is Command.CreateTask
-        }
-        for (item in failed) {
-            if (before.any { it.id == item.id && it.state != OutboxItem.State.failed }) problem = AppError(item.error ?: "internal")
+        for (item in outbox.filter { it.state == OutboxItem.State.failed }) {
+            val newlyFailed = before.any { it.id == item.id && it.state != OutboxItem.State.failed }
+            val failure = AppError(item.error ?: "internal")
+            if (newlyFailed) recordDeliveryFailure(item.command, failure, queued = true)
+            if (item.command is Command.SendMessage || item.command is Command.CreateTask) continue
+            if (newlyFailed) problem = failure
             discard(item)
         }
     }
@@ -1201,6 +1201,7 @@ class AppModel(private val app: Application, private val reports: ErrorReportQue
             val url = try {
                 engine.submit(Command.CreatePr(task.id, draft)).url.orEmpty().also { delivered(task) }
             } catch (e: AppError) {
+                recordDeliveryFailure(Command.CreatePr(task.id, draft), e)
                 problem = e
                 null
             }
@@ -1218,6 +1219,7 @@ class AppModel(private val app: Application, private val reports: ErrorReportQue
                 delivered(task)
                 MergeOutcome.Merged
             } catch (e: AppError) {
+                recordDeliveryFailure(Command.MergeTask(task.id, mergeCommit, push), e)
                 if (e.code == "mergeNotFastForward") {
                     MergeOutcome.NeedsMergeCommit(e)
                 } else {
@@ -1248,16 +1250,6 @@ class AppModel(private val app: Application, private val reports: ErrorReportQue
     /** Closed by the user, not delivered: the apps button keeps a dot for what waits in its panel. */
     fun nextStepWaiting(task: TaskOverview): Boolean = task.diff != null && nextStepClosed[task.id] == task.diff &&
         deliveredChanges[task.id] != task.diff && deliverUnavailable(task) == null
-
-    /** How many times the task panel was opened: once it is known ([io.duolo.app.core.ComposerHint.LEARNED_AFTER]), the
-     *  input stops rotating through what it can do. */
-    var panelOpened by mutableIntStateOf(prefs.getInt("taskPanelOpened", 0))
-        private set
-
-    fun openedPanel() {
-        panelOpened++
-        prefs.edit { putInt("taskPanelOpened", panelOpened) }
-    }
 
     // ---- Accounts ----
 
@@ -1447,6 +1439,16 @@ class AppModel(private val app: Application, private val reports: ErrorReportQue
         delay(600)
     }
 
+    private fun recordDeliveryFailure(command: Command, error: AppError, queued: Boolean = false) {
+        if (!errorReportsOn || !errorReportsAgreed || !errorReportsPossible) return
+        val state = link
+        scope.launch(Dispatchers.IO) {
+            val record = ErrorReport.delivery(command, error, state, BuildConfig.VERSION_NAME,
+                android.os.Build.VERSION.RELEASE, android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown", queued) ?: return@launch
+            reports.add(record, Crashes.day())
+        }
+    }
+
     /** 让电脑做一件事，出错时告诉用户。`done` 的参数是有没有成功交出去。 */
     fun submit(command: Command, done: (Boolean) -> Unit = {}) {
         val engine = engine
@@ -1464,6 +1466,7 @@ class AppModel(private val app: Application, private val reports: ErrorReportQue
                 Log.i(LOG, "command $name ok in ${System.currentTimeMillis() - started}ms")
                 true
             } catch (e: AppError) {
+                recordDeliveryFailure(command, e)
                 Log.w(LOG, "command $name failed: ${e.code}")
                 problem = e
                 false

@@ -1,16 +1,8 @@
 package io.duolo.app
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import io.duolo.app.core.ComposerHint
 import io.duolo.app.core.EmptyConversation
 import io.duolo.app.core.NextStep
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -331,32 +323,16 @@ fun TaskScreen(
                     Composer(
                         draft, { draft = it }, Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
                         placeholder = if (bot) t("bot.placeholder") else t("mobile.composer"), focus = composerFocus,
-                        more = if (bot) ({ moreOpen = true }) else ({
-                            model.openedPanel()
-                            panelOpen = true
-                        }),
+                        more = if (bot) ({ moreOpen = true }) else ({ panelOpen = true }),
                         moreLabel = t(if (bot) "bot.panelCan" else "mobile.taskPanel"),
                         moreDot = !bot && row != null && delivering == null && model.nextStepWaiting(row.task),
                         images = draftImages.takeIf { model.takesImages(row?.task) },
                         addImage = { draftImages = draftImages + it }, removeImage = { draftImages = draftImages - it },
-                        hints = if (bot || row == null) emptyList() else remember(row, model.overview, model.panelOpened) {
-                            composerHints(
-                                ComposerHint.order(
-                                    working = row.state == TaskRow.State.Writing,
-                                    changes = (row.task.diff?.files ?: 0) > 0 && changesWhy(model, row.task) == null,
-                                    terminal = model.availability(Feature.TERMINAL, row.task).isAvailable,
-                                    handoff = model.availability(Feature.HANDOFF, row.task).isAvailable,
-                                    images = model.takesImages(row.task),
-                                    deliver = model.deliverUnavailable(row.task) == null,
-                                    learned = model.panelOpened >= ComposerHint.LEARNED_AFTER,
-                                ),
-                                t,
-                            )
-                        },
+                        hint = if (bot) null else appsText(t("mobile.hint.more", "icon" to APPS_MARK)),
                     ) {
                         sends++
-                        // Duolo Bot on the home screen: the keyboard goes once said, so the tab bar is back.
-                        if (home != null) focusManager.clearFocus()
+                        // The keyboard goes once said, as on iOS (there it also ends a dictation still at work).
+                        focusManager.clearFocus()
                         val images = draftImages
                         draftImages = emptyList()
                         model.submit(Command.SendMessage(id, it, images))
@@ -1008,8 +984,8 @@ fun Composer(
     images: List<MessageImage>? = null,
     addImage: (MessageImage) -> Unit = {},
     removeImage: (MessageImage) -> Unit = {},
-    /** Said in turn by the empty input, a few seconds each, instead of [placeholder] ([composerHints]). */
-    hints: List<AnnotatedString> = emptyList(),
+    /** Said by the empty input instead of [placeholder] until it is tapped: what the apps button before it is for. */
+    hint: AnnotatedString? = null,
     send: (String) -> Unit,
 ) {
     val model = LocalModel.current
@@ -1035,12 +1011,19 @@ fun Composer(
             BasicTextField(
                 text, change,
                 Modifier.weight(1f).padding(vertical = 14.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused }
-                    .semantics { if (hints.isNotEmpty()) contentDescription = placeholder },
+                    .semantics { if (hint != null) contentDescription = placeholder },
                 maxLines = 6, textStyle = LocalTextStyle.current,
                 cursorBrush = SolidColor(palette.green),
             ) { field ->
                 if (text.isEmpty()) {
-                    if (hints.isEmpty()) Label(placeholder, color = palette.muted, maxLines = 1) else RotatingHint(hints, focused)
+                    if (hint == null || focused) {
+                        Label(placeholder, color = palette.muted, maxLines = 1)
+                    } else {
+                        Text(
+                            hint, color = palette.muted, fontSize = 16.sp, lineHeight = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            inlineContent = appsInline(palette.muted), modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
                 }
                 field()
             }
@@ -1069,29 +1052,6 @@ fun Composer(
                 }
             }
         }
-    }
-}
-
-/** The empty input's hints, the next sliding up in every few seconds; still while typing (only the first then). */
-@Composable
-private fun RotatingHint(hints: List<AnnotatedString>, focused: Boolean) {
-    var hint by remember { mutableIntStateOf(0) }
-    LaunchedEffect(focused, hints.size) {
-        if (focused) return@LaunchedEffect
-        while (true) {
-            delay(4_000)
-            hint++
-        }
-    }
-    val shown = if (focused) 0 else hint % hints.size
-    // Animations follow the system's animator scale: with animations off, the line just changes.
-    AnimatedContent(shown, transitionSpec = {
-        (slideInVertically(tween(350)) { it } + fadeIn(tween(350))) togetherWith (slideOutVertically(tween(350)) { -it } + fadeOut(tween(350)))
-    }, label = "hint") { i ->
-        Text(
-            hints[i.coerceIn(hints.indices)], color = palette.muted, fontSize = 16.sp, lineHeight = 24.sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, inlineContent = appsInline(palette.muted), modifier = Modifier.clearAndSetSemantics {},
-        )
     }
 }
 

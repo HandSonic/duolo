@@ -13,8 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use duolo_agent::{Account, ModelSwitch, Plugin};
 use duolo_chat::{Chat, Protocol};
+use duolo_core::errors::{self, Fact};
 use duolo_core::models::ModelInfo;
-use duolo_core::process::{output_within, OneShot, Prompted};
+use duolo_core::process::{exit_word, output_and_errors_within, OneShot, Prompted};
 use duolo_core::{AgentKey, AgentKind, AgentRole, Settings, TaskModel, UserEnv, UserError};
 use serde::{Deserialize, Serialize};
 
@@ -238,15 +239,26 @@ impl ModelTarget {
             Some(input) => run.with_stdin(format!("{input}\n")),
             None => run,
         };
-        let (status, out) = output_within(run, TIMEOUT)?;
+        let (status, out, said) = output_and_errors_within(run, TIMEOUT)?;
         if !status.success() {
-            bail!("the model list failed: {status}");
+            return Err(NoList::Exited { exit: exit_word(&status), said }.into());
         }
-        Ok(self.plugin.parse_models(&out))
+        let models = self.plugin.parse_models(&out);
+        if models.is_empty() {
+            let bytes = out.trim().len();
+            return Err(if self.plugin.lists_no_models(&out) {
+                NoList::Empty { said }
+            } else {
+                NoList::Unreadable { bytes, said }
+            }
+            .into());
+        }
+        Ok(models)
     }
 
     /// Looks the list up: runs the agent, for seconds.
     fn look_up(&self) -> Result<ModelList> {
+        self.plugin.share_named_files(&self.account, &self.set);
         // An empty folder of its own: nothing of a project is read, and nothing is left in one.
         let dir = std::env::temp_dir().join(format!("duolo-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
@@ -279,7 +291,7 @@ impl ModelTarget {
             bail!("{} lists no models without a session", self.plugin.id());
         };
         if models.is_empty() {
-            bail!("no models listed");
+            return Err(NoList::Empty { said: String::new() }.into());
         }
         Ok(ModelList {
             models,
@@ -290,6 +302,53 @@ impl ModelTarget {
             includes_efforts: true,
             settings,
         })
+    }
+}
+
+/// Why an agent that ran gave no list.
+#[derive(Debug)]
+enum NoList {
+    /// `exit` is [`exit_word`]'s, `said` what it wrote to stderr.
+    Exited { exit: String, said: String },
+    /// It offers none: nobody signed in, usually.
+    Empty { said: String },
+    /// It said something no model was found in: a version that lists them another way, say. Only how much is kept: it may
+    /// list the user's own providers with their keys.
+    Unreadable { bytes: usize, said: String },
+}
+
+impl std::fmt::Display for NoList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let last = crate::start_log::last_lines;
+        match self {
+            Self::Exited { exit, said } => write!(f, "the model list failed, exit {exit}: {}", last(said)),
+            Self::Empty { said } if said.trim().is_empty() => f.write_str("no models listed"),
+            Self::Empty { said } => write!(f, "no models listed: {}", last(said)),
+            Self::Unreadable { bytes, said } => write!(f, "no models found in {bytes} bytes of list: {}", last(said)),
+        }
+    }
+}
+
+impl std::error::Error for NoList {}
+
+/// Records why a lookup that took `ran` failed.
+fn record_failure(err: &anyhow::Error, ran: Duration, mut facts: Vec<Fact>) {
+    facts.push(("ran_ms", ran.as_millis().to_string()));
+    match err.downcast_ref::<NoList>() {
+        // As everyday as being signed out: counted, nobody is alerted.
+        Some(NoList::Empty { .. }) => errors::failure_with("models.list", "plain", Some("no_models"), facts),
+        Some(NoList::Unreadable { said, .. }) => {
+            facts.extend(errors::said_facts(said));
+            errors::failure_with("models.list", "internal", Some("unreadable"), facts);
+        }
+        Some(NoList::Exited { exit, said }) => {
+            facts.extend(errors::said_facts(said));
+            errors::failure_with("models.list", "internal", Some(&format!("exit_{exit}")), facts);
+        }
+        None => {
+            facts.extend(errors::said_facts(&format!("{err:#}")));
+            errors::failed_with("models.list", err, facts);
+        }
     }
 }
 
@@ -383,7 +442,9 @@ impl ModelCache {
         };
         if let Some((flight, ours)) = flight {
             if ours {
+                let started = Instant::now();
                 let found = target.look_up();
+                let ran = started.elapsed();
                 let mut inner = self.lock();
                 match found {
                     Ok(list) => {
@@ -399,7 +460,14 @@ impl ModelCache {
                         });
                     }
                     Err(err) => {
-                        eprintln!("cannot list the models of {}: {err:#}", target.plugin.id());
+                        // NoList already shortened each line before joining them for the log.
+                        let why = match err.downcast_ref::<NoList>() {
+                            Some(failure) => failure.to_string(),
+                            None => crate::start_log::last_lines(&format!("{err:#}")),
+                        };
+                        eprintln!("cannot list the models of {}: {why}", target.plugin.id());
+                        let facts = crate::start_log::plugin_facts(&target.plugin, target.plugin.command());
+                        record_failure(&err, ran, facts);
                         inner.failed.insert(key.clone(), Instant::now());
                     }
                 }
@@ -570,6 +638,7 @@ impl Engine {
         });
         if let Err(err) = dropped {
             eprintln!("task {} agent {}: cannot drop its model: {err:#}", key.task, key.agent);
+            duolo_core::errors::failed("models.drop", &err);
         }
         self.changes.raise();
     }
@@ -888,6 +957,41 @@ mod tests {
             includes_efforts: true,
             settings: None,
         }
+    }
+
+    /// Pi on a Node too old for it, and one nobody signed in to (seen with 0.84.1): the first is a failure to look into,
+    /// the second isn't.
+    #[cfg(unix)]
+    #[test]
+    fn a_list_that_failed_tells_how() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("pi");
+        let of = |script: &str| {
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let extra = format!("[agents.pi]\ncommand = {:?}\n", program.display().to_string());
+            let (_dir, mut engine, ..) = crate::early_exit::script_tests::engine_running("cat", &extra);
+            let target = engine.model_target(&AgentKind("pi".into()), None).unwrap();
+            let err = target.look_up().unwrap_err();
+            engine.shutdown();
+            err
+        };
+        let err = of(
+            "cat > /dev/null; echo \"SyntaxError: Unexpected token 'with'\" >&2; echo 'Node.js v18.19.1' >&2; exit 1",
+        );
+        let Some(NoList::Exited { exit, said }) = err.downcast_ref() else { panic!("{err:#}") };
+        assert_eq!(exit, "1");
+        assert_eq!(errors::said_facts(said), [("reason", "syntax_error".into()), ("node_version", "18.19.1".into())]);
+        assert!(err.to_string().ends_with("Unexpected token 'with' / Node.js v18.19.1"), "{err}");
+        let empty =
+            r#"{"id":"models","type":"response","command":"get_available_models","success":true,"data":{"models":[]}}"#;
+        let state =
+            r#"{"id":"state","type":"response","command":"get_state","success":true,"data":{"tools":["read"]}}"#;
+        let err = of(&format!("cat > /dev/null; echo '{empty}'; echo '{state}'"));
+        assert!(matches!(err.downcast_ref(), Some(NoList::Empty { .. })), "{err:#}");
+        let err = of("cat > /dev/null; echo '{\"models\":{\"gpt-5\":{}}}'");
+        assert!(matches!(err.downcast_ref(), Some(NoList::Unreadable { .. })), "{err:#}");
     }
 
     #[test]

@@ -99,6 +99,21 @@ pub struct AccountReader {
     env_remove: Vec<String>,
 }
 
+/// What the user was shown when they agreed to switch a task's running writer ([`Engine::set_task_account`]): they didn't
+/// agree to anything else that holds by the time it is done.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSeen {
+    /// The task's writer (`AgentSpec::id`).
+    pub agent: u32,
+    /// The account chosen for the task ([`Engine::chosen_task_account`]).
+    pub account: Option<String>,
+    /// The one it would go on with ([`Account::id`]).
+    pub to: String,
+    /// What would be lost from its terminal ([`Engine::input_held_id`]).
+    pub held: Option<u64>,
+}
+
 /// One scan supplies the same accounts, numbers and order to the desktop, phones and CLI.
 #[derive(Debug)]
 pub struct AccountList {
@@ -166,6 +181,11 @@ impl AccountReader {
     /// What the user set for the agent in Settings.
     pub(crate) fn user_env(&self) -> UserEnv {
         Settings::load(&self.settings).unwrap_or_default().env_for(self.plugin.id())
+    }
+
+    /// Before an agent runs: which account it will run as may still change, so for all of Duolo's own.
+    pub(crate) fn share_named_files(&self) {
+        self.plugin.share_named_in(&self.root, &self.user_env());
     }
 
     pub fn read(&self) -> AccountList {
@@ -256,6 +276,7 @@ impl OwnFolder {
     fn sign_out(&self) {
         let account = Account { dir: Some(self.dir.clone()), source: AccountSource::Duolo };
         let set = Settings::load(&self.settings).unwrap_or_default().env_for(self.plugin.id());
+        self.plugin.share_named_files(&account, &set);
         let Some(run) = self.plugin.sign_out(&account, &set).filter(|_| self.plugin.is_installed()) else { return };
         let Some(run) = Prompted::new(&OneShot { env_remove: self.env_remove.clone(), ..run }, None) else { return };
         let failed = match output_within(run, SIGN_OUT_WITHIN) {
@@ -264,6 +285,8 @@ impl OwnFolder {
             Err(err) => err.to_string(),
         };
         eprintln!("cannot sign a removed {} account out: {failed}", self.plugin.id());
+        let agent = self.plugin.reported_id();
+        duolo_core::errors::failure_with("accounts.sign_out", "internal", None, vec![("agent", agent.to_string())]);
     }
 }
 
@@ -767,27 +790,54 @@ impl Engine {
 
     /// Chooses the account the task's writer uses (`id`, [`Account::id`]; None: the one chosen for its kind, switching
     /// when one runs out). From its next start, or now when `restart` (stopping what it is doing and going on with
-    /// the new account).
-    pub fn set_task_account(&mut self, task: TaskId, id: Option<&str>, restart: bool) -> Result<()> {
+    /// the new account). A running agent already on it goes on as it is; one that waits for usage goes on with it at the
+    /// next check in any case. An error, and nothing is changed, when a running agent would start over
+    /// ([`Engine::may_switch`]), when something typed in its terminal and not sent would be lost without the user
+    /// agreeing to it, or when things aren't as the user saw them (`seen`).
+    pub fn set_task_account(
+        &mut self,
+        task: TaskId,
+        id: Option<&str>,
+        restart: bool,
+        seen: Option<&AccountSeen>,
+    ) -> Result<()> {
         let key = self.writer_key(task)?;
         let kind = self.plugin_of(key)?.kind();
         // A disabled adapter can keep running, but it cannot be started again. Check before saving or stopping.
         if restart {
             self.available_agent(&kind)?;
         }
-        if let Some(id) = id {
-            if self.account_at(&kind, id).is_none() {
-                return Err(UserError::AccountNotFound.into());
+        let to = match id {
+            Some(id) => self.account_at(&kind, id).ok_or(UserError::AccountNotFound)?,
+            None => self.chosen_account(&kind),
+        };
+        if let Some(seen) = seen {
+            if seen.agent != key.agent {
+                return Err(UserError::TaskChanged.into());
             }
+            if seen.account != self.chosen_task_account(task) || seen.to != to.id() {
+                return Err(UserError::AccountChanged.into());
+            }
+        }
+        let running = self.is_running(key);
+        // Waiting for usage or to be started again, it goes on whatever its account was.
+        let waiting = self.accounts.limits.busy(key) || self.restart_failed(task).is_some();
+        // One its account stopped has work left, also on the same account.
+        let switches = restart
+            && running
+            && (self.used_account(key).id() != to.id() || self.accounts.limits.stopped(key).is_some());
+        if running && (waiting || switches) {
+            self.may_switch(key, &to, seen.and_then(|seen| seen.held))?;
         }
         let account = id.map(|id| duolo_core::TaskAccount { agent: kind.clone(), id: id.to_string() });
         self.update(|state| {
             state.task_mut(task).ok_or(UserError::TaskNotFound)?.account = account.clone();
             Ok(())
         })?;
-        let waiting = self.accounts.limits.busy(key) || self.restart_failed(task).is_some();
-        if restart && (waiting || self.is_running(key)) {
+        if restart && waiting {
             self.restart_now(key)?;
+        } else if switches {
+            self.switch_running(key, &to)?;
         } else {
             // Its next start is when the wait ends: now, with the account just chosen.
             let next = self.account_to_use(key).map(|a| a.id()).unwrap_or_default();
@@ -968,6 +1018,7 @@ pub fn account_status(agents: &Registry, kind: &AgentKind, account: &Account, se
         return AccountStatus { signed_in: Some(false), email: None };
     }
     plugin.probe_status_version();
+    plugin.share_named_files(account, set);
     let Some(status) = plugin.account_status_of(account, set) else { return on_file() };
     let status = OneShot { env_remove: agents.env_remove(), ..status };
     let Some(run) = Prompted::new(&status, None) else { return AccountStatus::default() };
@@ -1227,7 +1278,7 @@ mod tests {
         engine.choose_account(&codex, &other).unwrap();
         let opts = crate::TaskOptions { writer: Some(codex.clone()), ..Default::default() };
         let task = engine.create_task_with(&project, "x", &opts).unwrap();
-        engine.set_task_account(task, Some(&again), false).unwrap();
+        engine.set_task_account(task, Some(&again), false, None).unwrap();
         let key = engine.writer_key(task).unwrap();
         let account = engine.account_at(&codex, &again).unwrap();
         engine.use_account(key, account);
@@ -1472,6 +1523,36 @@ mod tests {
         std::fs::set_permissions(removed.join("toy"), std::fs::Permissions::from_mode(0o755)).unwrap();
         remove().unwrap();
         assert!(!account.exists());
+    }
+
+    /// A config that names a file which isn't in the account's folder fails every command there, the sign-in check too.
+    #[cfg(unix)]
+    #[test]
+    fn the_sign_in_check_finds_what_the_shared_config_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = duolo_core::Paths::at(dir.path().join("home"));
+        let (plugin, program, default) =
+            (paths.agents().join("toy"), dir.path().join("toy"), dir.path().join("default"));
+        crate::engine::tests::write_script(&program, "#!/bin/sh\n[ -f \"$TOY_HOME/models.json\" ]\n");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::create_dir_all(&default).unwrap();
+        let manifest = format!(
+            "schema = 1\nid = 'toy'\nname = 'Toy'\ncommand = {:?}\n[account]\nhome_env = 'TOY_HOME'\nhome = {:?}\n\
+             status_args = ['status']\nshare = ['config.toml']\nshare_named = {{ file = 'config.toml', keys = ['models'] }}\n",
+            program.display().to_string(),
+            default.display().to_string()
+        );
+        std::fs::write(plugin.join("agent.toml"), manifest).unwrap();
+        std::fs::write(default.join("config.toml"), "").unwrap();
+        let kind = AgentKind("toy".into());
+        let engine = Engine::open(paths).unwrap();
+        let folder = engine.new_account_dir(&kind).unwrap();
+        // A tool sets the agent up after the account was added.
+        std::fs::write(default.join("config.toml"), "models = 'models.json'\n").unwrap();
+        std::fs::write(default.join("models.json"), "{}").unwrap();
+        let account = Account { dir: Some(folder), source: AccountSource::Duolo };
+        let status = account_status(engine.agents(), &kind, &account, &UserEnv::default());
+        assert_eq!(status.signed_in, Some(true));
     }
 
     /// A sign-in in the system's credential store goes by the account's folder: the agent signs out while that is still

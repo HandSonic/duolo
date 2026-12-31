@@ -144,6 +144,11 @@ pub fn is_older(version: &str, minimum: &str) -> bool {
     }
 }
 
+/// `version` can be read and is `minimum` or newer: for what an older one would fail with.
+pub fn reaches(version: &str, minimum: &str) -> bool {
+    parse_version(version).zip(parse_version(minimum)).is_some_and(|(v, m)| v >= m)
+}
+
 /// Whether `version` is in an npm range such as `package.json`'s `engines.node` (`^24.22.3 || >=26.13.1`,
 /// `>=18 <23`, `22.x`, `1.2 - 1.4`). Pre-release tags are ignored. A range it can't read lets anything through, as
 /// [`is_older`] does: only a range that is understood keeps a version out.
@@ -268,6 +273,27 @@ pub fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{value:.1} {}", UNITS[unit])
     }
+}
+
+/// Without a terminal's colours and other CSI sequences.
+pub fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Text from a file or a program in the encoding it was written in: line by line, UTF-8 when it is, otherwise (old

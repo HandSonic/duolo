@@ -22,10 +22,11 @@ export interface ErrorAlert {
   /** Known before, and suddenly common; otherwise never seen before. */
   spiking: boolean;
   record: Record;
-  /** The sender's calendar day it happened on, and how often that day. */
+  /** The UTC day and the number of occurrences in this report. */
   day: string;
   count: number;
   firstSeen: Date;
+  receivedAt?: Date;
   /** What arrived in the last 24 hours: reports, how often the error happened, and reports by system (`macos 15.2`) and version. */
   recent: { reports: number; times: number; systems: Tally; versions: Tally };
 }
@@ -35,16 +36,16 @@ export type Tally = [name: string, reports: number][];
 const WORDS = {
   zh: {
     fresh: "Duolo 新错误", spiking: "Duolo 错误突然变多", error: "错误", kind: "类型", device: "设备", program: "程序",
-    version: "版本", day: "发生日期（用户当地）", received: "收到时间", first: "首次收到", recent: "最近 24 小时",
-    systems: "系统分布", versions: "版本分布", actions: "出错前的操作", frames: "代码位置", id: "错误编号",
+    version: "版本", day: "统计日期（UTC）", received: "收到时间", first: "首次收到", recent: "最近 24 小时",
+    systems: "系统分布", versions: "版本分布", actions: "出错前的操作", facts: "当时的情况", frames: "代码位置", id: "错误编号",
     times: (n: number) => `${n} 次`, reports: (r: number, n: number) => `${r} 份报告，共 ${n} 次`,
     kinds: { panic: "程序崩溃", ui: "界面错误", failure: "操作失败", native: "系统级崩溃", unclean_exit: "没有正常退出" },
     programs: { app: "桌面应用", cli: "命令行", serve: "远程主机", phone: "手机应用" },
   },
   en: {
     fresh: "Duolo: new error", spiking: "Duolo: error suddenly common", error: "Error", kind: "Kind", device: "Device",
-    program: "Program", version: "Version", day: "Happened on (sender's day)", received: "Received", first: "First received",
-    recent: "Last 24 hours", systems: "Systems", versions: "Versions", actions: "Last actions", frames: "Where", id: "ID",
+    program: "Program", version: "Version", day: "Report day (UTC)", received: "Received", first: "First received",
+    recent: "Last 24 hours", systems: "Systems", versions: "Versions", actions: "Last actions", facts: "With", frames: "Where", id: "ID",
     times: (n: number) => `${n}x`, reports: (r: number, n: number) => `${r} reports, ${n} times`,
     kinds: { panic: "panic", ui: "interface error", failure: "failed command", native: "native crash", unclean_exit: "unclean exit" },
     programs: { app: "desktop app", cli: "command line", serve: "remote host", phone: "phone app" },
@@ -56,6 +57,7 @@ const FRAMES = 16;
 const NAMES = 5;
 
 function places(record: Record): string[] {
+  if (record.kind === "failure" && record.facts?.site) return [record.facts.site];
   if (record.kind === "ui") return record.frames.map((f) => `${f.name ?? "?"} (${f.file}:${f.line}:${f.column})`);
   if (record.kind === "panic" || record.kind === "native") {
     return record.frames.map((f) => `${f.module ?? "?"}+0x${(f.offset ?? 0).toString(16)}${f.name ? ` ${f.name}` : ""}`);
@@ -78,15 +80,16 @@ function describe(alert: ErrorAlert, lang: keyof typeof WORDS, now: number) {
     [w.program, w.programs[record.program]],
     [w.device, `${system([record.os, record.system].filter(Boolean).join(" "))} · ${record.arch}`],
     [w.version, record.version],
-    [w.received, at(now)],
+    [w.received, at(alert.receivedAt ?? now)],
     [w.first, at(alert.firstSeen)],
     [w.day, `${alert.day} · ${w.times(alert.count)}`],
     [w.recent, w.reports(recent.reports, recent.times)],
   ];
   const long: [string, string][] = [
-    [w.error, alert.title],
+    [w.error, record.kind === "failure" ? [`${record.name}: ${record.code}`, record.cause].filter(Boolean).join(" ") : alert.title],
     [w.systems, tally(recent.systems.map(([os, n]) => [system(os), n]))],
     [w.versions, tally(recent.versions)],
+    [w.facts, Object.entries(record.facts ?? {}).filter(([key]) => key !== "site").map(([name, value]) => `${name}=${value}`).join(", ")],
     [w.actions, (record.actions ?? []).slice(-8).join(" → ")],
     [w.frames, places(record).slice(0, FRAMES).join("\n")],
     [w.id, alert.id],

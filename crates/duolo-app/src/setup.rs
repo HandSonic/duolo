@@ -14,8 +14,8 @@ use std::time::Duration;
 use duolo_core::{t, tf, AgentKind, UserError};
 use duolo_engine::install::{self, Cause, NodeNeed, Tool};
 use duolo_engine::{
-    helpers, npm_install_of, start_copy_update, start_fix, start_limit_reset, start_login_command, start_setup,
-    Account, AccountSource, OutputSink, Registry, Session, SetupStep, Size,
+    helpers, npm_install_of, start_copy_update, start_fix, start_login_command, start_setup, Account, AccountSource,
+    OutputSink, Registry, Session, SetupStep, Size,
 };
 use duolo_host::agent_path;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -132,8 +132,8 @@ impl Output {
 
 /// Starts installing (`step` is `install`), updating (`update`) or signing in (`login`) `agent`, signing in the
 /// way task `task`'s chat-mode writer offered (`chatLogin`, its method `method`), or having agent `helper` install it
-/// (`fix`), or opening it to use a usage-limit reset (`limitReset`). One still running is ended first. Signing in and
-/// resetting, `account` is the account (see `Account::id`), `new` a new one; none: the one new tasks use.
+/// (`fix`). One still running is ended first. Signing in, `account` is the account (see `Account::id`), `new` a new one;
+/// none: the one new tasks use.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn setup_start(
@@ -154,7 +154,6 @@ pub fn setup_start(
         "update" => SetupStep::Update,
         "chatLogin" => SetupStep::ChatLogin,
         "fix" => SetupStep::Fix,
-        "limitReset" => SetupStep::LimitReset,
         _ => SetupStep::Login,
     };
     let size = Size::new(rows.max(4), cols.max(20));
@@ -187,10 +186,6 @@ pub fn setup_start(
         (SetupStep::Fix, None) => return Err(UserError::CommandNotFound { program: kind.0.clone() }.into()),
         _ => None,
     };
-    if step == SetupStep::LimitReset {
-        let id = account.as_ref().map(Account::id).unwrap_or_default();
-        duolo_host::accounts::limit_reset_opened(&state.host, &kind, &id);
-    }
     let signs_in = account.as_ref().filter(|_| step == SetupStep::Login).map(Account::id);
     let setup = &state.setup;
     let id = setup.next.fetch_add(1, Ordering::Relaxed);
@@ -208,7 +203,6 @@ pub fn setup_start(
                     .map_err(|e| e.to_string())
                     .and_then(|session| run.wait(session).ok_or_default())
             }
-            (SetupStep::LimitReset, ..) => run.limit_reset(&kind, account.as_ref()),
             (SetupStep::Fix, _, Some(helper)) => run.fix(&kind, &helper, &failed),
             (SetupStep::Install | SetupStep::Update, ..) => run.install(&kind, step, account.as_ref(), &failed),
             _ => {
@@ -418,17 +412,6 @@ impl Run {
     fn user_env(&self, kind: &AgentKind) -> duolo_core::UserEnv {
         let file = self.app.state::<AppState>().paths().settings_file();
         duolo_core::Settings::load(&file).unwrap_or_default().env_for(&kind.0)
-    }
-
-    /// `kind` opens as `account`, with its command for using a usage-limit reset.
-    fn limit_reset(&self, kind: &AgentKind, account: Option<&Account>) -> Result<Outcome, String> {
-        let dir = self.app.state::<AppState>().paths().root().join("setup-help");
-        let account = account.cloned().unwrap_or_else(Account::default_account);
-        let sink = self.output.sink(self.size);
-        let set = self.user_env(kind);
-        let session = start_limit_reset(&self.agents(), kind, &account, &set, &dir, self.size, sink)
-            .map_err(|e| format!("{e:#}"))?;
-        self.wait(session).ok_or_default()
     }
 
     /// `helper` installs `kind`, told what failed; then what it installed is looked for.

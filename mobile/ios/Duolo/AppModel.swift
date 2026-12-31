@@ -726,10 +726,13 @@ final class AppModel {
         // A message or a new task that didn't go through stays where it was written, to retry. Anything else has no place on
         // screen: say why at the top when it just failed (the computer may be too old for it, `computerTooOld`), and let it go.
         for item in outbox where item.state == .failed {
+            let newlyFailed = before.contains { $0.id == item.id && $0.state != .failed }
+            let failure = AppError(item.error ?? "internal")
+            if newlyFailed { recordDeliveryFailure(item.command, error: failure, queued: true) }
             switch item.command {
             case .sendMessage, .createTask: continue
             default:
-                if before.contains(where: { $0.id == item.id && $0.state != .failed }) { problem = AppError(item.error ?? "internal") }
+                if newlyFailed { problem = failure }
                 discard(item)
             }
         }
@@ -1048,7 +1051,12 @@ final class AppModel {
     private func deliverOrThrow(_ command: Command) async throws -> CommandResult {
         guard let engine else { throw AppError.unauthorized }
         log.notice("command \(command.name, privacy: .public) sent")
-        return try await engine.submit(command)
+        do {
+            return try await engine.submit(command)
+        } catch {
+            if let failure = error as? AppError { recordDeliveryFailure(command, error: failure) }
+            throw error
+        }
     }
 
     /// The task's changes as they were when the next-step line was closed, or when they were delivered from here: it
@@ -1068,12 +1076,6 @@ final class AppModel {
     func nextStepWaiting(_ task: TaskOverview) -> Bool {
         task.diff != nil && nextStepClosed[task.id] == task.diff && deliveredChanges[task.id] != task.diff
             && deliverUnavailable(task) == nil
-    }
-
-    /// How many times the task panel was opened: once it is known (`ComposerHint.learnedAfter`), the input stops
-    /// rotating through what it can do.
-    var panelOpened: Int = UserDefaults.standard.integer(forKey: "duolo.taskPanelOpened") {
-        didSet { UserDefaults.standard.set(panelOpened, forKey: "duolo.taskPanelOpened") }
     }
 
     // MARK: Changes
@@ -1474,6 +1476,7 @@ final class AppModel {
             return true
         } catch {
             let failure = error as? AppError ?? .server
+            recordDeliveryFailure(command, error: failure)
             log.error("command \(name, privacy: .public) failed: \(failure.code, privacy: .public)")
             problem = failure
             return false

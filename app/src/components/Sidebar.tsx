@@ -636,11 +636,15 @@ export function Sidebar(props: Props) {
             task={quotaTask?.id ?? null}
             onScreen={taskOnScreen !== null && props.page === null}
             taskAccount={quotaTask?.account ?? null}
+            startedAccount={quotaTask?.startedAccount}
+            writer={quotaTask && writerOf(quotaTask)}
+            waiting={quotaTask?.accountNote?.kind === "waiting"}
             running={(() => {
               const status = quotaTask && writerOf(quotaTask)?.status;
               return status === "running" || status === "needs_input" || status === "idle";
             })()}
             onConfirm={props.onConfirm}
+            onError={props.onError}
             onManage={() => {
               rememberSettingsTab("accounts");
               props.onOpenSettings();
