@@ -7,7 +7,7 @@
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -25,6 +25,9 @@ use crate::runner::Runner;
 const GRACE: Duration = Duration::from_secs(1);
 /// How long to wait for the process tree to disappear once it is killed.
 const KILL_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a process that closed its output gets to be gone, for its exit code.
+const EXIT_WAIT: Duration = Duration::from_millis(500);
 
 /// How long a built-in plugin in its own process gets to show it isn't stuck.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(5);
@@ -46,8 +49,9 @@ pub trait Handler: Send + Sync + 'static {
     fn notification(&self, method: &str, params: Value);
     /// A line that is not a protocol message: stderr, or stray stdout output.
     fn output(&self, stream: &str, line: &str);
-    /// The process ended. `expected` is true when the host stopped it.
-    fn exited(&self, expected: bool);
+    /// The process ended. `expected` is true when the host stopped it. `process` is there when it had a process of its
+    /// own, which may tell how ([`Process::exit_word`]).
+    fn exited(&self, expected: bool, process: Option<&Process>);
     fn runner_lost(&self) {}
 }
 
@@ -60,12 +64,17 @@ pub struct Process {
     stopping: Arc<AtomicBool>,
     gone: Arc<AtomicBool>,
     last_active: Arc<Mutex<Instant>>,
+    started: Instant,
 }
 
 #[derive(Debug)]
 enum Body {
     Own {
         child: Mutex<Option<Child>>,
+        /// How it ended by itself, once [`Process::stop`] took `child`.
+        ended: OnceLock<ExitStatus>,
+        /// All of its stderr was read.
+        said_all: Arc<(Mutex<bool>, Condvar)>,
         tree: ProcessTree,
         /// It runs a plugin compiled into Duolo (`native_program`).
         native: bool,
@@ -114,23 +123,36 @@ impl Process {
         let (mut child, tree) = duolo_core::process::spawn_tree(&mut cmd)?;
         let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (tx, rx) = mpsc::channel::<Outgoing>();
+        let said_all = Arc::new((Mutex::new(stderr.is_none()), Condvar::new()));
         let process = Arc::new(Self {
             conn: Arc::new(Connection::new(tx, None)),
-            body: Body::Own { child: Mutex::new(Some(child)), tree, native },
+            body: Body::Own {
+                child: Mutex::new(Some(child)),
+                ended: OnceLock::new(),
+                said_all: said_all.clone(),
+                tree,
+                native,
+            },
             stopping: Arc::new(AtomicBool::new(false)),
             gone: Arc::new(AtomicBool::new(false)),
             last_active: Arc::new(Mutex::new(Instant::now())),
+            started: Instant::now(),
         });
         if let Some(stdin) = stdin {
             thread::spawn(move || write_lines(rx, stdin));
         }
         if let Some(stderr) = stderr {
             let handler = handler.clone();
-            thread::spawn(move || drain_lines(stderr, |line| handler.output("stderr", line)));
+            thread::spawn(move || {
+                drain_lines(stderr, |line| handler.output("stderr", line));
+                *lock(&said_all.0) = true;
+                said_all.1.notify_all();
+            });
         }
         if let Some(stdout) = stdout {
             let route = Route::new(plugin, process.conn.clone(), handler, process.last_active.clone());
             let (stopping, gone) = (process.stopping.clone(), process.gone.clone());
+            let ended = Arc::downgrade(&process);
             thread::spawn(move || {
                 let mut stdout = BufReader::new(stdout);
                 while let Some(line) = read_line(&mut stdout, MAX_MESSAGE_BYTES) {
@@ -138,7 +160,7 @@ impl Process {
                 }
                 gone.store(true, Ordering::SeqCst);
                 route.conn.close();
-                route.handler.exited(stopping.load(Ordering::SeqCst));
+                route.handler.exited(stopping.load(Ordering::SeqCst), ended.upgrade().as_deref());
             });
         }
         Ok(process)
@@ -166,6 +188,7 @@ impl Process {
             stopping: Arc::new(AtomicBool::new(false)),
             gone: Arc::new(AtomicBool::new(false)),
             last_active: Arc::new(Mutex::new(Instant::now())),
+            started: Instant::now(),
         });
         let route = Arc::new(Route::new(plugin, process.conn.clone(), handler.clone(), process.last_active.clone()));
         let host: Arc<dyn duolo_plugin_api::HostApi> = Arc::new(NativeHost(handler));
@@ -216,7 +239,7 @@ impl Process {
             }
             gone.store(true, Ordering::SeqCst);
             route.conn.close();
-            route.handler.exited(stopping.load(Ordering::SeqCst));
+            route.handler.exited(stopping.load(Ordering::SeqCst), None);
             *lock(&ended.0) = true;
             ended.1.notify_all();
         })?;
@@ -249,6 +272,7 @@ impl Process {
             stopping,
             gone,
             last_active,
+            started: Instant::now(),
         }))
     }
 
@@ -302,6 +326,43 @@ impl Process {
         lock(&self.last_active).elapsed()
     }
 
+    /// Since it was started.
+    pub fn age(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// How its own process ended ([`duolo_core::process::exit_word`]), waiting a moment for it to be gone: its output
+    /// closes just before. None while it runs, or when it has none.
+    pub fn exit_word(&self) -> Option<String> {
+        let Body::Own { child, ended, .. } = &self.body else { return None };
+        if self.alive() {
+            return None;
+        }
+        let deadline = Instant::now() + EXIT_WAIT;
+        loop {
+            // `stop` may have taken it meanwhile, and waits for it too.
+            let status = match lock(child).as_mut() {
+                Some(child) => child.try_wait().ok()?,
+                None => ended.get().copied(),
+            };
+            if let Some(status) = status {
+                return Some(duolo_core::process::exit_word(&status));
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Once it closed its output, waits a moment until what it wrote to stderr was handled too: another thread reads it.
+    pub fn wait_said_all(&self) {
+        let Body::Own { said_all, .. } = &self.body else { return };
+        if !self.alive() {
+            let _ = said_all.1.wait_timeout_while(lock(&said_all.0), EXIT_WAIT, |all| !*all);
+        }
+    }
+
     /// Whether the program is still there (its stdout is still open).
     pub fn alive(&self) -> bool {
         !self.gone.load(Ordering::SeqCst)
@@ -326,8 +387,8 @@ impl Process {
             let _ = self.conn.call(method::SHUTDOWN, Value::Null, GRACE);
         }
         self.conn.close();
-        let (child, tree) = match &self.body {
-            Body::Own { child, tree, .. } => (child, tree),
+        let (child, ended, tree) = match &self.body {
+            Body::Own { child, ended, tree, .. } => (child, ended, tree),
             Body::Shared { runner, plugin } => {
                 // Ends the worker; the runner process goes when its last plugin does.
                 runner.unload(plugin, &self.conn);
@@ -348,6 +409,8 @@ impl Process {
         let members = tree.members();
         if !wait_exit(&mut child, GRACE) {
             tree.hang_up();
+        } else if let Ok(Some(status)) = child.try_wait() {
+            let _ = ended.set(status);
         }
         tree.kill(Some(members), KILL_WAIT);
         if !wait_exit(&mut child, Duration::ZERO) {
@@ -601,7 +664,7 @@ mod tests {
         }
         fn notification(&self, _: &str, _: Value) {}
         fn output(&self, _: &str, _: &str) {}
-        fn exited(&self, _: bool) {}
+        fn exited(&self, _: bool, _: Option<&Process>) {}
     }
 
     #[test]

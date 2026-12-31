@@ -51,7 +51,7 @@ export const HERE: Record<string, (args: Args, call: Call) => unknown> = {
     return null;
   },
   log: ({ message }) => console.warn(message),
-  ui_error: nothing,
+  // The host records its own failures. Never send the raw error message back to it.
   command_failed: nothing,
   page_visible: nothing,
   set_viewing: nothing,
