@@ -141,18 +141,25 @@ impl Remote {
     }
 
     fn request(&self, method: &str, key: Option<&str>, params: Value) -> Res<(u64, mpsc::Receiver<Res<Value>>)> {
-        if self.is_closed() {
-            return Err(disconnected());
-        }
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel();
-        lock(&self.pending).insert(id, tx);
-        let sent = match key {
+        self.request_with(|id| match key {
             Some(key) => self.out.request_once(id, key, method, params),
             None => self.out.request(id, method, params),
-        };
-        // The host may have gone between the look above and here: nobody would answer.
-        if sent.is_err() || self.is_closed() {
+        })
+    }
+
+    fn request_with(&self, send: impl FnOnce(u64) -> std::io::Result<()>) -> Res<(u64, mpsc::Receiver<Res<Value>>)> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        {
+            // Register before the reader can drain the pending calls on EOF. It may deliver
+            // the final reply and close the connection before send returns.
+            let mut pending = lock(&self.pending);
+            if self.is_closed() {
+                return Err(disconnected());
+            }
+            pending.insert(id, tx);
+        }
+        if send(id).is_err() {
             lock(&self.pending).remove(&id);
             return Err(disconnected());
         }
@@ -563,6 +570,28 @@ mod tests {
         c.remote.hello().unwrap();
         drop(c.remote);
         c.served.join().unwrap();
+    }
+
+    #[test]
+    fn a_last_reply_before_eof_reaches_the_caller() {
+        use std::io::Write;
+
+        let (input, mut host) = std::io::pipe().unwrap();
+        let (tx, closed) = mpsc::channel();
+        let remote = Remote::start(BufReader::new(input), std::io::sink(), |_, _| {}, move || tx.send(()).unwrap());
+        let (_, answer) = remote
+            .request_with(|id| {
+                remote.out.request(id, "shutdown", Value::Null)?;
+                writeln!(host, "{}", json!({ "id": id, "result": "done" }))?;
+                drop(host);
+                // The reader delivers the reply and observes EOF before the sender returns.
+                closed.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(answer.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(), json!("done"));
+        assert_eq!(remote.waiting(), 0);
+        assert!(remote.start_call("projects_home", Value::Null).is_err());
     }
 
     #[test]
