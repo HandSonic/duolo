@@ -19,7 +19,7 @@ class ErrorReportsTest {
     fun matchesTheContract() = runBlocking {
         val contract = Repo.json("mobile/contract/reports.json")
         val ours = contract.at("accepted").jsonArray.filter { it.at("record").at("os").jsonPrimitive.content == "android" }
-        assertEquals(2, ours.size)
+        assertEquals(3, ours.size)
         for (sample in ours) {
             val report = Json.decodeFromJsonElement(ErrorReport.serializer(), sample)
             val queue = ErrorReportQueue(File(file.parentFile, "${sample.hashCode()}.json"))
@@ -49,16 +49,56 @@ class ErrorReportsTest {
         val queue = ErrorReportQueue(file)
         queue.add(record, "2026-12-26")
         queue.add(record, "2026-12-27")
-        assertEquals(listOf(ErrorReport("2026-12-26", 2, record)), ErrorReportQueue(file).pending)
+        assertEquals(listOf("2026-12-26", "2026-12-27"), ErrorReportQueue(file).pending.map { it.day })
         queue.send("2026-12-27") { ErrorReportQueue.Answer.Later }
-        assertEquals(1, queue.pending.size)
+        assertEquals(2, queue.pending.size)
         queue.send("2026-12-27") { ErrorReportQueue.Answer.Taken }
         assertTrue(queue.pending.isEmpty())
         queue.add(record, "2026-12-27")
         queue.send("2026-12-27") { throw AssertionError("sent twice on a day") }
         queue.send("2026-12-28") { ErrorReportQueue.Answer.Refused }
         assertTrue(queue.pending.isEmpty())
-        assertEquals(1, queue.sent.size)
+        assertEquals(2, queue.sent.size)
+    }
+
+    @Test
+    fun deliveryHasNoContentAndCountsOnlyUnsentOccurrences() = runBlocking {
+        val command = Command.SendMessage(143, "secret")
+        fun failure(error: AppError) = ErrorReport.delivery(command, error, SyncEngine.Link.Waiting, "1", "15", "arm64-v8a")
+        val failed = requireNotNull(failure(AppError.noReply))
+        assertEquals(mapOf("link" to "waiting", "command" to "send_message", "stage" to "submit"), failed.facts)
+        assertEquals(null, failure(AppError("secret")))
+        val queue = ErrorReportQueue(file)
+        val day = "2026-12-27"
+        queue.add(failed, day)
+        queue.send(day) { body ->
+            assertFalse(body.contains("secret"))
+            assertFalse(body.contains("frames"))
+            queue.add(failed, day)
+            ErrorReportQueue.Answer.Taken
+        }
+        assertEquals(1, queue.pending.single().count)
+    }
+
+    @Test
+    fun aCrashTakesPriorityAndClearingCancelsAnOutstandingDelivery() = runBlocking {
+        val queue = ErrorReportQueue(file)
+        val command = Command.SendMessage(143, "secret")
+        val queued = requireNotNull(ErrorReport.delivery(command, AppError.noReply, SyncEngine.Link.Waiting,
+            "1", "15", "arm64-v8a", queued = true))
+        assertEquals("outbox", queued.facts?.get("stage"))
+        for (i in 1..20) queue.add(queued, "2026-12-" + i.toString().padStart(2, '0'))
+        val day = "2026-12-27"
+        queue.add(record, day)
+        assertEquals(20, queue.pending.size)
+        assertEquals(record, queue.pending.last().record)
+        queue.send(day) {
+            queue.clear()
+            queue.add(record, day)
+            ErrorReportQueue.Answer.Taken
+        }
+        assertTrue(queue.sent.isEmpty())
+        assertEquals(1, queue.pending.size)
     }
 
     @Test

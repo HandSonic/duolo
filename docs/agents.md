@@ -65,7 +65,7 @@ Droid 的配对码）。接回旧会话（`session/load`、`session/resume`、`s
   状态靠 OSC 7501、终端标题里的转圈（见 [agent-compat.md](agent-compat.md)）或者最近有没有输出。
   Cursor CLI、Droid、Kiro、Qoder、Auggie、OpenClaw 用真实的 CLI 启动过（带着 Duolo 拼的参数，停在登录上）；
   其余的照官方文档和 Orca 的清单写，插件开头注明"not yet run against a real install"，装上以后按下面「加一个内置插件」核对再往上加。
-  ZCode（没有公开的安装方式）没有内置，用设置里的"添加 Agent"。
+  ZCode 装的是 npm 上的 `zcode-app-cli`（非官方的命令行客户端，带着 ZCode 自己的运行时），用本地的模拟模型跑过，没登录过真实账号。
 - 新任务选 Agent 时，没装的超过 4 个就先收起（"还有 N 个未安装"），一个都没装时全部列出。
 
 ## 声明
@@ -109,6 +109,7 @@ apps = [                   # 装了这些客户端，说明用户有这个账号
 home_env = "TOY_HOME"      # 选账号的环境变量
 home = "~/.toy"            # 不设 home_env 时它用的文件夹（默认账号）
 share = ["sessions/"]      # 新账号的文件夹里链接到默认文件夹的：对话记录共用，换了账号能接着做
+# share_named = { file = "config.toml", keys = ["model_catalog_json"] }   # Files that shared TOML config names at these keys (`agents.*.config_file` for one in a table) by a relative path: linked too, before each run, never what is in `sign_in`. Codex declares this
 # sign_in = ["auth.json"]   # Files or folders that hold a sign-in and nothing the user would miss: deleted when the account is removed; the rest of its folder is kept
 # logout_args = ["auth", "logout"]  # Signs out without asking, run as an account being removed: for a sign-in in the system's credential store. Only when it leaves other accounts signed in. An agent with several accounts declares sign_in, logout_args or both
 # home_args = ["--home", "{home}"]  # For an agent that takes the folder as an option: right after its command on every run as another account
@@ -124,8 +125,6 @@ import = [                 # 别的软件里登录好的账号文件夹，一段
 ]                          # chosen (optional): that app's setting naming the account in use (the `*`), for moving over from it
 limit_errors = ["rate_limit"]  # 额度用完时它报的错误类型（钩子、聊天协议里的）：自动换下一个账号接着做，见下面「额度用完换账号」
 # checks_usage = true      # Its failures don't say why: after one, the account's usage (`usage`) is read, and a window at its limit counts as run out
-# reset_command = "/limits"   # Its usage-limit resets are used in the agent itself: Duolo opens it as the account with this as the first message, and the user picks and confirms there
-# reset_page = "https://toy.example/usage"   # The provider's own page for them, offered beside it
 # sign_in_errors = ["authentication_failed"]   # The kinds of error it reports when the account's sign-in expired: switched the same way, but it never waits for this account to come back
 # own_key = { vars = ["TOY_API_KEY"], settings = "settings.json", setting = "keyCommand", folder_settings = [".toy/settings.json"], declined = { var = "TOY_API_KEY", file = ".toy.json", list = "/keys/declined" } }   # With one of `vars` set (in its environment, or in `env` of `settings` in the account's folder), or `setting` in that file, or either in a `folder_settings` file of the folder it runs in, it runs on the user's own key, unless `list` (a JSON pointer) in `file` has the end of the one in `var`, which the user declined when it asked in the terminal: a `sign_in_errors` error is then about that key, and nothing is switched
 usage = "claude"           # Quota source in duolo-agent/src/usage_sources/ (part of Duolo, not a plugin).
@@ -143,6 +142,9 @@ prompt = "argument"        # 第一句话怎么给：argument（最后一个参�
 prompt_flag = "--prompt="  # prompt = "flag" 时，和第一句话拼成一个参数
 separator = "--"           # 放在第一句话前面。不写时，以 - 开头的第一句话前面会加一个空格
 image_ref = "@{path}"      # 消息带的图片在终端里怎么写，{path} 换成图片文件的路径。不写时就是路径本身（能认出粘贴、拖进来的图片文件的 Agent 会当成附件）
+# If the final output contains a listed phrase, count the failure under that reason without sending an alert.
+# These matches only affect error reports.
+# exit_reasons = { network = ["Failed to load cloud config bundle"], config = ["loading config.toml"] }
 resume_args = ["--continue"]     # 恢复这个目录里上一次会话（还不知道会话编号时用）。"最近一次"不分 worktree 的不要写
 resume_session_args = ["--resume", "{session}"]  # 按编号恢复，{session} 换成会话编号
 resume_creates_session = false                   # 恢复参数在会话不存在时会静默新建会话时设为 true，导入任务启动前会校验原记录还在
@@ -151,6 +153,7 @@ review_args = []           # Added when started as a reviewer in the terminal.
 # review_until = "2.0.0"   # From this version on the terminal takes no review_args (OpenCode 2's TUI): not offered as a reviewer there
 review_env = { TOY_MODE = "read-only" }  # 作为审阅者启动时设置的环境变量（只读模式靠环境变量选的 Agent）
 instructions_args = ["--append-system-prompt", "{instructions}"]  # 写代码时追加到系统提示的说明（怎么用 duolo 命令），{instructions} 换成说明，{instructions_json} 换成加了引号的 JSON 字符串（Codex 的 -c 要 TOML 值）；没有"追加"这种参数的不写
+instructions_by_file = { args = ["--append-system-prompt-file", "{file}"], since = "2.1.40" }  # 从哪个版本起能从文件里读这段说明：Duolo 写好文件，命令行只传路径。要先有 instructions_args，版本不够、用户自己带了这个选项时仍用它。写之前用真的 Agent 在终端和聊天模式里都试过
 instructions_file = "AGENTS.md"  # 它自己会读的工作目录里的说明文件（可以带子目录，如 .kimi-code/AGENTS.md）。没有 instructions_args 时，Duolo 只在自己的文件夹（Duolo Bot 的）里把说明写进去
 instructions_file_text = "---\nalwaysApply: true\n---\n{instructions}"  # 文件要自己的开头时（Cursor 规则的 front matter）；不写就是说明本身
 # Optional, once per tool plugin. Prefer HTTP when the agent can read the bearer token from its environment.
@@ -267,6 +270,7 @@ args = ["--settings", "{settings}"]   # Pass settings at launch, or use file bel
 # env_file = "hooks.json"
 # approve = "codex"         # Record approval of Duolo's own hooks (codex or hermes, see Approval).
 # approve_file = "../toy.toml"  # With codex: where it is recorded, relative to the hooks file's folder (default config.toml there).
+# powershell = true        # On Windows it may run its hooks in PowerShell, which takes a quoted program for a text: Duolo's command is written for both that and cmd.exe. Codex declares this
 # private_server = { flag = "--standalone", since = "2.0.0", server_flag = "--server" }
 # Use a per-task server for terminal hooks from this version on, unless the user chose a server.
 # Minimum versions per event. Skip events on older or unknown versions.
@@ -346,6 +350,7 @@ args = ["acp"]             # 跟在命令后面
 env = { TOY_NO_UPDATE = "1" }
 # resume_session_args = ["--resume", "{session}"]  # 只有接回会话靠启动参数的协议（claude）要写
 # instructions_args = []                         # 聊天模式追加说明的参数；不写时用 [start] 的，命令不认的写成 []（例如 goose acp）
+# instructions_in_session = true                 # codex：说明放在开会话的请求里（developerInstructions），不走启动参数
 # instructions_meta = '{"antigravity":{"systemPrompt":{"append":{instructions_json}}}}'  # ACP：开会话（新开、接回）时带的 _meta，说明换进 {instructions_json}
 # hooks = true             # Its [hooks] run in chat mode too, only for what the protocol doesn't say: that usage ran out
 # limit_messages = ["usage exhausted"]   # ACP: a message the agent refuses with an error saying one of these ran out of usage (Devin, which has no error type for it). Only the error's own text is looked at, never what the model says
@@ -552,12 +557,10 @@ credential store (`io.duolo.account…`), a set for each account; `settings.json
 the provider being asked and nowhere else, never given to the agent, and can't be read back in the interface. The
 credential store can ask the user first, so it is never used under the engine lock (`duolo_host::accounts`).
 
-Usage-limit resets are used in one of two ways. Codex's provider takes the request from Duolo (`UsageSource::reset`).
-Claude's are left to Claude Code: `[account].reset_command` opens it as the account in the setup window
-(`start_limit_reset`), and it asks before using one; `reset_page` is the provider's page. How many the account holds is
-asked for only once a limit is used up, as Duolo, and not shown when the provider doesn't say. Usage is read in the background
-while the agent is open, so what it was is noted as it opens (`limit_reset_opened`) and compared when the user is done
-(`limit_reset_used`): a window's usage only falls when it returned, which tells also where the count isn't known.
+Usage-limit resets are used from Duolo only where the provider takes the request from it (`UsageSource::reset`, Codex's).
+Claude's are used on Claude's own page or in Claude Code: Duolo neither asks how many an account holds nor uses one. When
+the user then refreshes the usage on the computer (`resume`, apart from `force`, which only asks the provider now), an account
+that had run out and reads below every limit is back (`ops::usage_read_again`).
 Phones only see what Duolo can spend itself.
 
 ## 额度用完换账号
@@ -627,17 +630,22 @@ the user gave the agent in Settings, which may point it at another folder. Only 
   conversation along (`Engine::would_start_over`, below), the agent stays as it is and its own error is shown
   (`Phase::SignedOut`).
 
-**Taking running conversations along after choosing another account.** The account chosen counts from an agent's next start. On
-the desktop, choosing one while tasks still run with another lists those (`MoveTasks.tsx`, as Orca does): the ones picked go on
-with it (`Engine::follow_chosen_account`), told to go on only when they were in the middle of something, or, with only commands
-left in the background, that those ended with it; the others stay where they are. Where the new account can't open their
-conversations (`Plugin::sessions_apart`) the dialog says that each starts a new session with a handoff, and finished ones aren't
-picked. Nor are those with something typed in their terminal and not sent, which starting again loses; something typed there after
-the dialog opened keeps the agent where it is. One whose session isn't known yet, and which can't take the latest one up either,
-is refused before it is stopped (`WouldStartOver`): it would get its first request again. The same when other tasks work in its
-folder, as the latest one may be theirs. When the account turns out not to have the conversation, the agent stops there
-(`keep_session`), also when switching by itself. A remote host too old to know this isn't asked for it. Tasks with an account of
-their own and those waiting for usage (which go on by themselves) aren't listed.
+**Choosing another account.** The account chosen counts from an agent's next start: new tasks use it, and agents already running
+keep the one they started with. Nothing is asked. To switch a running task now, the user picks Auto for it in the usage panel,
+which goes on with the account chosen and still switches when that runs out, or an account of its own, which is then the only
+one it uses (`Engine::set_task_account`). An agent without a `usage` source has no such panel. The desktop asks first and sends
+what it showed along (`AccountSeen`): with another writer, default account, account of the task's own or draft
+(`Engine::input_held_id`) by then, nothing is changed. Not asked (a phone, "Use Other Accounts This Time"), a draft keeps the
+agent where it is (`UnsentDraft`). An agent that waits for usage goes on at once with an account chosen for its task, so the
+same holds before that is saved. Switching by itself, or going on once usage is back, doesn't look at drafts.
+
+Desktops of 0.2.54 and 0.2.55 asked which running tasks to bring along, and still can on a remote host that is newer:
+`Engine::follow_chosen_account` stays for them. Either way, an agent switched while it runs is told to go on only when it was in
+the middle of something, or, with only commands left in the background, that those ended with it. One with something typed in
+its terminal and not sent stays, unless the user agreed to lose it. One whose session isn't known yet, and which can't take the
+latest one up either, is refused before it is stopped (`WouldStartOver`): it would get its first request again. The same when
+other tasks work in its folder, as the latest one may be theirs. When the account turns out not to have the conversation, the
+agent stops there (`keep_session`), also when switching by itself.
 
 **任务指定账号**（`Task.account`，带着 Agent 种类，因为默认账号的 id 对每种 Agent 都是空字符串）：新建任务、定时任务、
 `duolo new --account`、手机新建任务（`CreateTask.account`，用匿名编号）时选，已有任务用 `Engine::set_task_account`

@@ -663,6 +663,9 @@ pub struct AgentView {
     /// The terminal input box may hold something Duolo didn't send (the next message goes after it). Left out when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub input_held: bool,
+    /// Which draft that is (`Engine::input_held_id`), for agreeing to lose this one only. Left out without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_held_id: Option<u64>,
     /// A paired phone shows this terminal and may type into it. Left out when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_watching: bool,
@@ -1096,15 +1099,12 @@ pub struct PluginView {
     /// When one of them runs out it says so, and the next takes over by itself (`Plugin::reports_limits`).
     pub switches_accounts: bool,
     /// One can't open another's conversations: going on with another starts a new session (`Plugin::sessions_apart`).
+    /// Only read by desktops of 0.2.54 and 0.2.55, which take a remote host that leaves it out for too old.
     pub sessions_apart: bool,
     /// Settings → AI accounts has something to show or do about its account (`Plugin::has_account`).
     pub has_account: bool,
     /// What to type in it to sign in, when it has no command for that (`Plugin::login_command`).
     pub login_command: Option<String>,
-    /// Its usage-limit resets are used in the agent itself, opened with this command (`Plugin::reset_command`).
-    pub reset_command: Option<String>,
-    /// The provider's page for using them.
-    pub reset_page: Option<String>,
     /// What the user can save for reading its accounts' usage (`Plugin::usage_keys`).
     pub usage_keys: Vec<UsageKeyView>,
     /// 在终端里能选的权限。
@@ -1152,8 +1152,6 @@ impl PluginView {
             sessions_apart: plugin.account_env().is_some() && plugin.sessions_apart(),
             has_account: plugin.has_account(),
             login_command: plugin.login_command().map(Into::into),
-            reset_command: plugin.reset_command().map(Into::into),
-            reset_page: plugin.reset_page().map(Into::into),
             usage_keys: plugin
                 .usage_keys()
                 .iter()
@@ -1593,6 +1591,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
             background: engine.chat_background(task.key(agent.id)).into_iter().map(Into::into).collect(),
             waiting: engine.waiting_messages(task.key(agent.id)).into_iter().filter_map(waiting_message_view).collect(),
             input_held: engine.input_held(task.key(agent.id)),
+            input_held_id: engine.input_held_id(task.key(agent.id)),
             phone_watching: engine.terminal_watched(task.key(agent.id)),
             phone_fitted: engine.phone_fitted(task.key(agent.id)) && !engine.browser_fitted(task.key(agent.id)),
             browser_fitted: engine.browser_fitted(task.key(agent.id)),
@@ -2221,7 +2220,7 @@ impl From<duolo_engine::ops::TaskFiles> for TaskFilesView {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Preview {
     Markdown,
@@ -2230,7 +2229,7 @@ pub enum Preview {
 }
 
 /// A file as the side panel shows it. Neither `text` nor `preview`: only another app can open it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentView {
     /// Relative to the task's folder (with `/`) when inside it, otherwise absolute. Opens the same file again.
@@ -2246,7 +2245,7 @@ pub struct DocumentView {
     pub version: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentText {
     pub content: String,
