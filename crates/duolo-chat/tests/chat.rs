@@ -2262,3 +2262,32 @@ fn real_pi_chat_and_resume() {
     c.stop();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Why there is no list, for the log: what the agent said as it ended, or that it said nothing in time.
+#[cfg(unix)]
+#[test]
+fn a_model_list_that_failed_tells_why() {
+    let spec = |script: &str| Spec {
+        protocol: Protocol::Pi,
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: std::env::temp_dir(),
+        ..Spec::default()
+    };
+    let err =
+        Chat::list_models(spec("echo 'Configuration is invalid' >&2; exit 1"), Duration::from_secs(20)).unwrap_err();
+    assert!(err.to_string().contains("Configuration is invalid"), "{err:#}");
+    // Node says what was thrown above the stack.
+    let node =
+        "echo 'SyntaxError: Unexpected token' >&2; for i in 1 2 3 4 5 6 7 8 9 10; do echo \"    at f$i\" >&2; done; \
+                echo 'Node.js v18.19.1' >&2; exit 1";
+    let err = Chat::list_models(spec(node), Duration::from_secs(20)).unwrap_err();
+    assert!(err.to_string().starts_with("SyntaxError"), "{err:#}");
+    let err = Chat::list_models(spec("sleep 20"), Duration::from_millis(300)).unwrap_err();
+    let kind = err.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
+    assert_eq!(kind, Some(std::io::ErrorKind::TimedOut), "{err:#}");
+    let err = Chat::list_models(spec("echo 'waiting for the lock' >&2; sleep 20"), Duration::from_secs(1)).unwrap_err();
+    let kind = err.chain().find_map(|e| e.downcast_ref::<std::io::Error>()).map(std::io::Error::kind);
+    assert_eq!(kind, Some(std::io::ErrorKind::TimedOut), "{err:#}");
+    assert!(err.to_string().contains("waiting for the lock"), "{err:#}");
+}

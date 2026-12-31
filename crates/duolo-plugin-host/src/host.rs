@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use duolo_core::tools::ToolInfo;
 use duolo_core::{t, tf, Paths};
+use duolo_plugin_api::native::DOING;
 use duolo_plugin_api::protocol::{
     hook, method, ActionStateParams, AgentPromptBefore, CommandRunParams, ErrorCode, EventsSinceParams, ExecuteParams,
     GrantInheritParams, GrantSetParams, GrantsGetParams, InitializeParams, InitializeResult, LegacySecretParams,
@@ -300,6 +301,64 @@ struct Slot {
     /// Hook calls to the running process that ran out of time in a row.
     hook_timeouts: u32,
     log: Arc<PluginLog>,
+    doing: Doing,
+}
+
+/// What a built-in plugin says it is at ([`duolo_plugin_api::native::doing`]), one for each of its calls.
+type Doing = Arc<Mutex<Vec<String>>>;
+
+/// What it was at, what it began last first, as many as fit in a fact.
+fn latest(doing: &[String]) -> String {
+    let mut told: Vec<&str> = Vec::new();
+    for what in doing.iter().rev() {
+        let length = told.iter().map(|t| t.len() + 1).sum::<usize>() + what.len();
+        if !told.contains(&what.as_str()) && length <= duolo_core::errors::MAX_FACT {
+            told.push(what);
+        }
+    }
+    told.join("+")
+}
+
+/// How a run of a plugin that counts as a crash went wrong.
+struct Crash<'a> {
+    /// A word for the error record.
+    why: &'static str,
+    process: Option<&'a Process>,
+    /// The method it was called with.
+    method: Option<&'a str>,
+    os_error: Option<i32>,
+}
+
+impl<'a> Crash<'a> {
+    fn new(why: &'static str) -> Self {
+        Self { why, process: None, method: None, os_error: None }
+    }
+
+    fn of(why: &'static str, process: &'a Process) -> Self {
+        Self { process: Some(process), ..Self::new(why) }
+    }
+
+    fn at(self, method: &'a str) -> Self {
+        Self { method: Some(method), ..self }
+    }
+
+    /// What an error record says of it. May wait a moment for the process to be gone.
+    fn facts(&self, doing: &[String]) -> Vec<duolo_core::errors::Fact> {
+        let ran = self.process.map(Process::age);
+        // Facts have no slashes.
+        let method = self.method.map(|method| method.replace('/', "."));
+        let doing = latest(doing);
+        [
+            ("exit", self.process.and_then(Process::exit_word)),
+            ("ran_ms", ran.map(|ran| ran.as_millis().to_string())),
+            ("method", method),
+            ("doing", Some(doing).filter(|doing| !doing.is_empty())),
+            ("os_error", self.os_error.map(|code| code.to_string())),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect()
+    }
 }
 
 impl Host {
@@ -421,6 +480,7 @@ impl Host {
                 start_lock: Arc::new(Mutex::new(())),
                 hook_timeouts: 0,
                 log: Arc::new(PluginLog::new(&data)),
+                doing: Doing::default(),
             });
         }
         stop
@@ -588,6 +648,7 @@ impl Host {
             origin,
             granted,
             generation: 0,
+            doing: Doing::default(),
             desk: self.inner.desk.clone(),
             log: Arc::new(PluginLog::new(&self.inner.paths.plugin_data().join(plugin))),
             warnings_to_stderr: origin == Origin::Builtin && self.inner.options.warnings_to_stderr,
@@ -651,7 +712,7 @@ impl Host {
                         .filter(|s| s.process.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process)))
                         .map(|s| s.generation);
                     if let Some(generation) = generation {
-                        self.inner.crashed(plugin, generation);
+                        self.inner.crashed(plugin, generation, Crash::of("call_timed_out", &process).at(method));
                         thread::spawn({
                             let process = process.clone();
                             move || process.stop()
@@ -683,7 +744,7 @@ impl Host {
             slot.start_lock.clone()
         };
         let _one_at_a_time = lock(&start_lock);
-        let (start, init, origin, granted, log, generation, actions, levels) = {
+        let (start, init, origin, granted, log, generation, actions, levels, doing) = {
             let mut state = self.state();
             let plugin = state.registry.get(id).filter(|p| self.runnable(p)).cloned().ok_or_else(unavailable)?;
             let granted = state.registry.granted(&plugin);
@@ -700,6 +761,8 @@ impl Host {
                 return Err(HostError::Restarting { plugin: id.into() });
             }
             slot.generation = generation;
+            slot.doing = Doing::default();
+            let doing = slot.doing.clone();
             let data = self.inner.paths.plugin_data().join(id);
             let init = InitializeParams {
                 api: API_VERSION,
@@ -727,7 +790,7 @@ impl Host {
                 }
             };
             let (actions, levels) = (action_ids(&plugin), grant_levels(&plugin));
-            (start, init, plugin.origin, granted, slot.log.clone(), generation, actions, levels)
+            (start, init, plugin.origin, granted, slot.log.clone(), generation, actions, levels, doing)
         };
         let mut start = start;
         if let Start::Program { launch, .. } = &mut start {
@@ -756,6 +819,7 @@ impl Host {
             origin,
             granted,
             generation,
+            doing,
             desk: self.inner.desk.clone(),
             log: log.clone(),
             warnings_to_stderr: origin == Origin::Builtin && self.inner.options.warnings_to_stderr,
@@ -788,7 +852,7 @@ impl Host {
         drop(live);
         let process = spawned.map_err(|e| {
             log.write("error", &format!("cannot start {what}: {e}"));
-            self.inner.crashed(id, generation);
+            self.inner.crashed(id, generation, Crash { os_error: e.raw_os_error(), ..Crash::new("not_started") });
             failed(e.to_string())
         })?;
         let params = serde_json::to_value(&init).unwrap_or_default();
@@ -827,7 +891,8 @@ impl Host {
         detail: String,
     ) -> HostError {
         log.write("error", &format!("initialize failed: {detail}"));
-        self.inner.crashed(id, generation);
+        let why = if process.alive() { "initialize" } else { "exited" };
+        self.inner.crashed(id, generation, Crash::of(why, process).at(method::INITIALIZE));
         let process = process.clone();
         thread::spawn(move || process.stop());
         HostError::Failed { plugin: id.into(), detail }
@@ -992,7 +1057,7 @@ impl Host {
         }
         for (id, generation, process) in hung {
             self.log(&id, "error", "stopped reading its input; stopping it");
-            self.inner.crashed(&id, generation);
+            self.inner.crashed(&id, generation, Crash::of("stopped_reading", &process));
             stop.push(process);
         }
         stop_all_in_background(stop);
@@ -1125,7 +1190,7 @@ impl Host {
         };
         if let Some(generation) = hung {
             self.log(id, "error", &format!("{HOOK_TIMEOUTS} hook calls in a row ran out of time; stopping it"));
-            self.inner.crashed(id, generation);
+            self.inner.crashed(id, generation, Crash::of("hooks_timed_out", process));
             let process = process.clone();
             thread::spawn(move || process.stop());
         }
@@ -1338,27 +1403,47 @@ fn pump(weak: Weak<Inner>, queued: &duolo_core::wake::Signal) {
 
 impl Inner {
     /// Counts a crash: start again after a pause, or turn the plugin off and tell the user.
-    fn crashed(&self, id: &str, generation: u64) {
-        let decision = {
+    fn crashed(&self, id: &str, generation: u64, mut crash: Crash<'_>) {
+        let (decision, doing, log) = {
             let mut state = lock(&self.state);
             let Some(slot) = state.slots.get_mut(id).filter(|s| s.generation == generation) else { return };
             slot.generation = 0;
-            slot.process = None;
-            let decision = slot.crashes.record(Instant::now(), self.options.backoff);
-            if let Decision::Retry(pause) = decision {
-                slot.retry_at = Some(Instant::now() + pause);
-                slot.log.write("warn", &format!("crashed; starting again in {} s", pause.as_secs_f32()));
+            // It is there from its answer to `initialize` on.
+            if slot.process.take().is_none() && crash.process.is_some() {
+                crash.method = crash.method.or(Some(method::INITIALIZE));
             }
-            decision
+            let decision = slot.crashes.record(Instant::now(), self.options.backoff);
+            match decision {
+                Decision::Retry(pause) => {
+                    slot.retry_at = Some(Instant::now() + pause);
+                    slot.log.write("warn", &format!("crashed; starting again in {} s", pause.as_secs_f32()));
+                }
+                // Not again until it is turned off below, which takes this slot away.
+                Decision::Disable => slot.retry_at = Some(Instant::now() + crate::crash::WINDOW),
+            }
+            (decision, slot.doing.clone(), slot.log.clone())
         };
+        // Not under the lock: these may wait for the process to be gone.
+        if let Some(process) = crash.process {
+            process.wait_said_all();
+        }
+        let doing = lock(&doing).clone();
+        let facts = crash.facts(&doing);
+        let told = facts.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(", ");
+        let told = format!("crashed ({}): {told}", crash.why);
+        log.write("warn", &told);
         // Duolo's own plugins only: what another does wrong, or is called, is nothing to send.
         if lock(&self.state).registry.get(id).is_some_and(|p| p.origin == Origin::Builtin) {
-            duolo_core::errors::failure(&format!("plugin.{id}"), "internal", Some("crashed"));
+            if self.options.warnings_to_stderr {
+                eprintln!("plugin {id}: {told}");
+            }
+            let cause = format!("crashed.{}", crash.why);
+            duolo_core::errors::failure_with(&format!("plugin.{id}"), "internal", Some(&cause), facts);
         }
         if decision == Decision::Disable {
             let name = {
                 let state = lock(&self.state);
-                state.registry.get(id).and_then(|p| p.manifest.as_ref().map(|m| m.name.clone())).unwrap_or(id.into())
+                state.registry.get(id).and_then(|p| p.manifest.as_ref().map(|m| p.text(&m.name))).unwrap_or(id.into())
             };
             PluginLog::new(&self.paths.plugin_data().join(id)).write("error", "crashed too often; turned off");
             let _ = state::set_enabled(&self.paths.plugin_state_file(), id, false);
@@ -1375,9 +1460,9 @@ impl Inner {
     }
 
     /// A process ended. Unexpected ends of the current process count as crashes.
-    fn exited(&self, id: &str, generation: u64, expected: bool) {
+    fn exited(&self, id: &str, generation: u64, expected: bool, process: Option<&Process>) {
         if !expected && !self.stopped.load(Ordering::SeqCst) {
-            self.crashed(id, generation);
+            self.crashed(id, generation, Crash { process, ..Crash::new("exited") });
         } else if let Some(slot) = lock(&self.state).slots.get_mut(id).filter(|s| s.generation == generation) {
             slot.process = None;
         }
@@ -1560,6 +1645,7 @@ struct PluginHandler {
     actions: Vec<String>,
     /// The grant levels its manifest declares, the only ones it may set.
     levels: Vec<String>,
+    doing: Doing,
 }
 
 type Answer = Result<Value, (ErrorCode, String)>;
@@ -1802,6 +1888,16 @@ impl Handler for PluginHandler {
     }
 
     fn output(&self, stream: &str, line: &str) {
+        // What a plugin somebody else made writes there is only text.
+        if let Some(what) = line.strip_prefix(DOING).filter(|_| self.origin == Origin::Builtin) {
+            let mut doing = lock(&self.doing);
+            if let Some(what) = what.strip_prefix('+') {
+                doing.push(what.trim_end().to_string());
+            } else if let Some(at) = doing.iter().position(|d| what.strip_prefix('-') == Some(d.as_str())) {
+                doing.remove(at);
+            }
+            return;
+        }
         self.log.write(stream, line);
     }
 
@@ -1813,11 +1909,11 @@ impl Handler for PluginHandler {
         }
     }
 
-    fn exited(&self, expected: bool) {
+    fn exited(&self, expected: bool, process: Option<&Process>) {
         // What it showed goes with it.
         self.desk.badge(&self.id, None);
         if let Some(inner) = self.inner.upgrade() {
-            inner.exited(&self.id, self.generation, expected);
+            inner.exited(&self.id, self.generation, expected, process);
         }
     }
 }
@@ -1832,5 +1928,13 @@ mod tests {
         assert!(runs_alone(Origin::User, false, &[Capability::TaskRead, Capability::AgentSend]));
         assert!(runs_alone(Origin::User, true, &[]), "a plugin that crashed the runner");
         assert!(runs_alone(Origin::Dev, false, &[]));
+    }
+
+    #[test]
+    fn what_it_was_at_fits_in_a_fact() {
+        let of = |all: &[&str]| latest(&all.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(of(&[]), "");
+        assert_eq!(of(&["oracle", "db2", "db2"]), "db2+oracle");
+        assert_eq!(of(&["cockroachdb", "postgres", "sqlserver", "yugabytedb"]), "yugabytedb+sqlserver+postgres");
     }
 }

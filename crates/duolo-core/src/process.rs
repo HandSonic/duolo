@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, RwLock};
+use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::proctree::ProcessTree;
@@ -1523,14 +1523,76 @@ fn read_all(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle
 
 /// 运行 `command`（和它启动的子进程），读它的 stdout；超过 `timeout` 就全部结束，返回 `TimedOut`。
 pub fn output_within(mut command: Prompted, timeout: Duration) -> io::Result<(ExitStatus, String)> {
-    command.cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+    command.cmd.stderr(Stdio::null());
+    let (status, out, _) = collect_within(command, timeout)?;
+    Ok((status, out))
+}
+
+/// As [`output_within`], with what it wrote to stderr last.
+pub fn output_and_errors_within(mut command: Prompted, timeout: Duration) -> io::Result<(ExitStatus, String, String)> {
+    command.cmd.stderr(Stdio::piped());
+    collect_within(command, timeout)
+}
+
+/// How a program ended, as a word for logs and error records: `1`, `signal_11`, `0xC0000005` (Windows' exceptions).
+pub fn exit_word(status: &ExitStatus) -> String {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(status) {
+        return format!("signal_{signal}");
+    }
+    match status.code() {
+        Some(code) if code < 0 => format!("0x{code:08X}"),
+        Some(code) => code.to_string(),
+        None => "unknown".into(),
+    }
+}
+
+/// The end of what a program writes to stderr. What it left running, out of its process tree, may hold the pipe open for
+/// good: that isn't waited for.
+struct LastWords {
+    kept: Arc<Mutex<Vec<u8>>>,
+    /// Closed once all was read.
+    over: mpsc::Receiver<()>,
+}
+
+impl LastWords {
+    const MAX_BYTES: usize = 64 * 1024;
+    const WAIT: Duration = Duration::from_millis(500);
+
+    fn read(mut pipe: impl Read + Send + 'static) -> Self {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let (reading, over) = mpsc::channel();
+        let theirs = kept.clone();
+        std::thread::spawn(move || {
+            let _reading = reading;
+            let mut chunk = [0; 8 * 1024];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => {
+                        let mut kept = theirs.lock().unwrap_or_else(PoisonError::into_inner);
+                        kept.extend_from_slice(&chunk[..read]);
+                        let over = kept.len().saturating_sub(Self::MAX_BYTES);
+                        kept.drain(..over);
+                    }
+                }
+            }
+        });
+        Self { kept, over }
+    }
+
+    fn take(self) -> Vec<u8> {
+        let _ = self.over.recv_timeout(Self::WAIT);
+        std::mem::take(&mut *self.kept.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn collect_within(mut command: Prompted, timeout: Duration) -> io::Result<(ExitStatus, String, String)> {
+    command.cmd.stdout(Stdio::piped());
     let (mut child, tree) = command.spawn()?;
-    let mut stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
-        out
-    });
+    let reader = read_all(child.stdout.take());
+    let errors = child.stderr.take().map(LastWords::read);
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait()? {
@@ -1539,15 +1601,24 @@ pub fn output_within(mut command: Prompted, timeout: Duration) -> io::Result<(Ex
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     };
-    // 正常结束的，它留下的后台进程也可能还占着输出管道，不结束就一直读不完。
+    // Descendants may hold the pipes open even after the command exits.
     tree.kill(None, KILL_WAIT);
+    // Windows batch files may write errors in the system's code page.
+    let stderr = || errors.map(|errors| crate::text::decode_local(&errors.take())).unwrap_or_default();
     let Some(status) = status else {
         let _ = child.kill();
         let _ = child.wait();
+        let said = stderr();
+        if !said.trim().is_empty() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("timed out\n{said}")));
+        }
         return Err(io::ErrorKind::TimedOut.into());
     };
-    let out = reader.join().unwrap_or_default();
-    Ok((status, String::from_utf8_lossy(&out).into_owned()))
+    let read = |reader: std::thread::JoinHandle<io::Result<Vec<u8>>>| {
+        reader.join().ok().and_then(Result::ok).unwrap_or_default()
+    };
+    let said = stderr();
+    Ok((status, String::from_utf8_lossy(&read(reader)).into_owned(), said))
 }
 
 /// Windows 上 npm 装的命令（`claude.cmd`、`codex.cmd`）是批处理文件，不能直接作为程序启动，
@@ -2986,5 +3057,19 @@ mod tests {
         let git = resolve("git");
         assert!(git.is_absolute(), "{}", git.display());
         assert_eq!(resolve("definitely-not-a-command"), PathBuf::from("definitely-not-a-command"));
+    }
+
+    /// A service it started out of its process tree, holding on to its stderr, isn't waited for.
+    #[cfg(unix)]
+    #[test]
+    fn a_service_left_behind_does_not_hold_up_what_was_said() {
+        let service = "perl -MPOSIX -e 'exit if fork; setsid; exit if fork; open STDOUT, \">/dev/null\"; sleep 15'";
+        let script = format!("echo out; echo why >&2; {service}; sleep 0.5; exit 3");
+        let run = OneShot { argv: vec!["sh".into(), "-c".into(), script], ..Default::default() };
+        let started = Instant::now();
+        let run = Prompted::new(&run, None).unwrap();
+        let (status, out, said) = output_and_errors_within(run, Duration::from_secs(10)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+        assert_eq!((exit_word(&status).as_str(), out.trim(), said.trim()), ("3", "out", "why"));
     }
 }

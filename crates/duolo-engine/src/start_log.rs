@@ -3,6 +3,7 @@
 //! all there is to go by.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use duolo_agent::Plugin;
 use duolo_core::errors::Fact;
@@ -13,7 +14,11 @@ use crate::early_exit::EARLY_EXIT;
 use crate::engine::Engine;
 
 /// The most of what an agent said last that goes in the log.
-const SAID_CHARS: usize = 1000;
+const SAID_CHARS: usize = 2000;
+/// Lines of it, and characters of each: Node says what was thrown above ten lines of stack, and below a line of the
+/// source, which may be all of a minified file.
+const SAID_LINES: usize = 20;
+const LINE_CHARS: usize = 300;
 
 #[derive(Debug, Default)]
 pub(crate) struct StartLog {
@@ -25,7 +30,17 @@ pub(crate) struct StartLog {
     /// [`plugin_facts`] as each was started.
     facts: HashMap<AgentKey, Vec<Fact>>,
     /// Exits to note once all the agent said was read.
-    exits: Vec<(AgentKey, Exit)>,
+    exits: Vec<(AgentKey, Exit, Option<Duration>)>,
+    /// When each was started.
+    started: HashMap<AgentKey, Instant>,
+}
+
+/// The end of what a program said, on one line, for `duolo.log` alone.
+pub(crate) fn last_lines(said: &str) -> String {
+    let short = |line: &str| line.trim().chars().take(LINE_CHARS).collect::<String>();
+    let lines: Vec<String> = duolo_core::text::strip_ansi(said).lines().map(short).filter(|l| !l.is_empty()).collect();
+    let last = lines[lines.len().saturating_sub(SAID_LINES)..].join(" / ");
+    last.chars().skip(last.chars().count().saturating_sub(SAID_CHARS)).collect()
 }
 
 /// The user pressed keys, rather than their terminal answering what the program asks it: that starts with an escape too.
@@ -63,7 +78,8 @@ impl Engine {
         known.facts.retain(|key, _| key.task != task);
         known.typed.retain(|key| key.task != task);
         known.ended.retain(|key| key.task != task);
-        known.exits.retain(|(key, _)| key.task != task);
+        known.exits.retain(|(key, ..)| key.task != task);
+        known.started.retain(|key, _| key.task != task);
     }
 
     /// `key` exited, as `duolo.log` says. Where it failed, or the user is told that it did ([`Engine::early_exit`]), it
@@ -72,7 +88,11 @@ impl Engine {
         if !self.start_log.ended.insert(key) {
             return;
         }
-        if let Some((_, ran)) = self.sessions.get(&key).and_then(|session| session.exited_after()) {
+        let ran = match self.sessions.get(&key) {
+            Some(session) => session.exited_after().map(|(_, ran)| ran),
+            None => self.start_log.started.get(&key).map(Instant::elapsed),
+        };
+        if let Some(ran) = ran {
             let seconds = ran.as_secs_f32();
             log::note(&format!(
                 "task {} agent {}: ended, exit {} after {seconds:.1} s",
@@ -80,7 +100,7 @@ impl Engine {
             ));
         }
         if !exit.success || self.early_exit(key).is_some() {
-            self.start_log.exits.push((key, exit));
+            self.start_log.exits.push((key, exit, ran));
         }
     }
 
@@ -112,7 +132,8 @@ impl Engine {
 
     /// Notes in `duolo.log` how `key` is started: the program, where it was found and how much it is given, not what.
     pub(crate) fn log_start(&mut self, key: AgentKey, program: &str, args: &[String], resumed: bool) {
-        self.start_log.exits.retain(|(other, _)| *other != key);
+        self.start_log.exits.retain(|(other, ..)| *other != key);
+        self.start_log.started.insert(key, Instant::now());
         self.start_log.typed.remove(&key);
         self.start_log.ended.remove(&key);
         if let Ok(facts) = self.plugin_of(key).map(|plugin| plugin_facts(plugin, program)) {
@@ -137,44 +158,48 @@ impl Engine {
     }
 
     pub(crate) fn tell_failed_exits(&mut self) {
-        for (key, exit) in std::mem::take(&mut self.start_log.exits) {
+        for (key, exit, ran) in std::mem::take(&mut self.start_log.exits) {
             match self.chats.get(&key).is_some_and(|chat| !chat.has_said_all()) {
-                true => self.start_log.exits.push((key, exit)),
-                false => self.tell_failed_exit(key, exit),
+                true => self.start_log.exits.push((key, exit, ran)),
+                false => self.tell_failed_exit(key, exit, ran),
             }
         }
     }
 
     /// Only a start that failed, or a chat that broke off: a terminal the user worked in may end with any code.
-    fn tell_failed_exit(&mut self, key: AgentKey, exit: Exit) {
+    fn tell_failed_exit(&mut self, key: AgentKey, exit: Exit, ran: Option<Duration>) {
         let role = self.state().task(key.task).and_then(|t| t.agent(key.agent)).map(|a| a.role);
         if role.is_none_or(|role| role == AgentRole::Shell) {
             return;
         }
-        let (what, said) = if let Some(chat) = self.chats.get_mut(&key) {
+        let (what, error, said) = if let Some(chat) = self.chats.get_mut(&key) {
             // Said to the user, who can start a new one, or sign in.
             if chat.session_lost() || !chat.logins().is_empty() {
                 return;
             }
-            (if chat.was_ready() { "agent.exit" } else { "agent.start" }, chat.error().unwrap_or_default())
+            let (error, stderr) = (chat.error().unwrap_or_default(), chat.stderr());
+            // The error may be the end of stderr.
+            let said = if stderr.ends_with(&error) { stderr } else { format!("{stderr}\n{error}") };
+            (if chat.was_ready() { "agent.exit" } else { "agent.start" }, error, said)
         } else if let Some(session) = self.sessions.get(&key) {
             if session.exited_after().is_none_or(|(_, ran)| ran >= EARLY_EXIT) {
                 return;
             }
-            ("agent.start", session.with_screen(|screen| screen.contents()))
+            ("agent.start", String::new(), session.with_screen(|screen| screen.contents()))
         } else {
             return;
         };
         let mut facts = self.agent_facts(key);
         let of = |name: &str| facts.iter().find(|(n, _)| *n == name).map(|(_, value)| value.clone());
         let (Some(id), Some(started)) = (of("agent"), of("launch")) else { return };
-        if let Some((_, ran)) = self.sessions.get(&key).and_then(|session| session.exited_after()) {
-            facts.push(("ran_ms", ran.as_millis().to_string()));
-        }
+        facts.extend(ran.map(|ran| ("ran_ms", ran.as_millis().to_string())));
         facts.push(("said", if said.trim().is_empty() { "nothing" } else { "something" }.to_string()));
-        let lines: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let last = lines[lines.len().saturating_sub(10)..].join(" / ");
-        let last: String = last.chars().take(SAID_CHARS).collect();
+        // The error first: stderr may also hold a warning from long before.
+        let told = duolo_core::errors::said_facts(&error);
+        let more = duolo_core::errors::said_facts(&said);
+        facts.extend(more.into_iter().filter(|(name, _)| told.iter().all(|(known, _)| known != name)));
+        facts.extend(told);
+        let last = last_lines(&said);
         let (task, agent, code) = (key.task, key.agent, exit.code);
         log::note(&format!("task {task} agent {agent}: {what} {id} failed, exit {code} ({started}): {last}"));
         if !self.chats.contains_key(&key) && self.start_log.typed.contains(&key) {
@@ -197,6 +222,16 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::early_exit::script_tests::engine_running;
+
+    #[test]
+    fn a_long_line_of_source_does_not_hide_what_was_thrown() {
+        let stack = "    at f (/x.js:1:2)\n".repeat(10);
+        let said =
+            format!("/x/all.js:12\n{}\n\nSyntaxError: Unexpected token\n{stack}\nNode.js v18.19.1\n", "x".repeat(9000));
+        let last = last_lines(&said);
+        assert!(last.contains("SyntaxError: Unexpected token") && last.ends_with("Node.js v18.19.1"), "{last}");
+        assert!(last.chars().count() <= SAID_CHARS);
+    }
 
     #[test]
     fn keys_are_typed_and_a_terminals_answers_are_not() {

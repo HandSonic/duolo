@@ -628,6 +628,19 @@ pub enum ListFormat {
     Opencode,
 }
 
+/// Whether an output that yielded no models explicitly reports an empty list, as when nobody is signed in.
+pub(crate) fn lists_no_models(format: ListFormat, output: &str) -> bool {
+    use serde_json::Value;
+    let empty = |list: &Value| list.as_array().is_some_and(Vec::is_empty);
+    match format {
+        ListFormat::Kiro => serde_json::from_str::<Value>(output).is_ok_and(|value| empty(&value["models"])),
+        ListFormat::Pi => output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).any(|reply| {
+            reply["command"] == "get_available_models" && reply["success"] == true && empty(&reply["data"]["models"])
+        }),
+        ListFormat::Opencode | ListFormat::Lines | ListFormat::Tsv => output.trim().is_empty(),
+    }
+}
+
 /// The models in a list command's output. Lines that can't be an id (blank, a heading ending in `:`, with spaces
 /// before a tab) are skipped; ids are kept once, in order.
 pub(crate) fn parse_models(format: ListFormat, output: &str) -> Vec<duolo_core::models::ModelInfo> {

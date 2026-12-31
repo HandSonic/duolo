@@ -638,7 +638,7 @@ struct Inner {
     /// Going back to an earlier message ([`Rewind`]): messages wait until it is done.
     rewinding: bool,
     /// What [`Chat::list_models`] waits for: the models, or why there are none.
-    listed: Option<Result<Vec<ModelInfo>, String>>,
+    listed: Option<Result<Vec<ModelInfo>>>,
     stderr: VecDeque<String>,
     /// All of its stderr was read.
     stderr_over: bool,
@@ -729,15 +729,47 @@ impl Chat {
                 if let Some(listed) = inner.listed.take() {
                     break listed;
                 }
-                let left = deadline.saturating_duration_since(Instant::now());
-                if inner.closed.is_some() || left.is_zero() {
-                    break Err(inner.failed.clone().unwrap_or_else(|| "no models listed".into()));
+                let mut left = deadline.saturating_duration_since(Instant::now());
+                if let Some(closed) = inner.closed {
+                    // Its answer may have come just before, and be on its way here.
+                    let grace = CLOSED_GRACE.saturating_sub(closed.elapsed());
+                    if grace.is_zero() {
+                        break Err(anyhow::Error::msg(inner.failed.clone().unwrap_or_default()));
+                    }
+                    left = left.min(grace);
+                }
+                if left.is_zero() {
+                    break Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
                 }
                 inner = chat.link.shared.wake.wait_timeout(inner, left).unwrap_or_else(|p| p.into_inner()).0;
             }
         };
+        let listed = listed.map_err(|err| match err.to_string().is_empty() {
+            true => anyhow::Error::msg(chat.last_words()),
+            // Silent on its output, it may have told why on stderr.
+            false if err.is::<std::io::Error>() && !chat.stderr().is_empty() => err.context(chat.stderr()),
+            false => err,
+        });
         chat.stop();
-        listed.map_err(anyhow::Error::msg)
+        listed
+    }
+
+    /// The end of what it wrote to stderr, once it has closed its output.
+    fn last_words(&self) -> String {
+        let deadline = Instant::now() + CLOSED_GRACE;
+        while !self.link.inner().stderr_over && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        match self.stderr() {
+            said if said.is_empty() => "it closed without a word".into(),
+            said => said,
+        }
+    }
+
+    /// The last [`STDERR_LINES`] it wrote to stderr, but the blank ones: for logs. [`Chat::error`] is for the user.
+    pub fn stderr(&self) -> String {
+        let inner = self.link.inner();
+        inner.stderr.iter().map(String::as_str).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
     }
 
     fn start(spec: Spec, deliver: Box<ContextDelivery>, list_only: bool) -> Result<Self> {
@@ -1388,9 +1420,10 @@ fn collect(inner: &mut Inner) {
 /// Only the handshake, for the models it lists ([`Chat::list_models`]).
 fn list(link: &Link, driver: &dyn Driver, spec: &Spec) {
     let listed = driver.list_models(link, spec).map_err(|failure| match failure {
-        Failure::Rejected(err) => err.message,
-        Failure::TimedOut => "timed out".into(),
-        Failure::Closed | Failure::SessionLost => String::new(),
+        Failure::Rejected(err) => anyhow::Error::msg(err.message),
+        Failure::TimedOut => std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+        // What it said on stderr tells why.
+        Failure::Closed | Failure::SessionLost => anyhow::Error::msg(""),
     });
     link.inner().listed = Some(listed);
     link.shared.wake.notify_all();

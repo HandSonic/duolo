@@ -31,7 +31,7 @@ const MAX_NAME: usize = 200;
 const MAX_ACTIONS: usize = 20;
 /// As the server takes them (server/src/reports.ts).
 const MAX_FACTS: usize = 16;
-const MAX_FACT: usize = 40;
+pub const MAX_FACT: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -351,6 +351,57 @@ pub fn failure_with(name: &str, code: &str, cause: Option<&str>, facts: Vec<Fact
         let facts = facts.map(|(name, value)| (name.to_string(), value)).collect();
         record_with(Error::Failure { name: name.into(), code: code.into(), cause }, facts);
     }
+}
+
+/// What a program's last words may say, and the word an error record has for it. The first that fits counts. One with
+/// capitals is a name: found as it is written and whole, so `EACCES` isn't in `checkFileAccess`.
+const REASONS: &[(&str, &str)] = &[
+    ("file is not a database", "database_broken"),
+    ("database disk image is malformed", "database_broken"),
+    ("database is locked", "database_locked"),
+    ("configuration is invalid", "config_invalid"),
+    ("config file at", "config_invalid"),
+    ("invalid config", "config_invalid"),
+    ("ERR_DLOPEN_FAILED", "library_broken"),
+    ("cannot find module", "module_missing"),
+    ("ERR_MODULE_NOT_FOUND", "module_missing"),
+    ("unsupported engine", "runtime_unsupported"),
+    ("SyntaxError", "syntax_error"),
+    ("heap out of memory", "out_of_memory"),
+    ("ENOSPC", "disk_full"),
+    ("no space left on device", "disk_full"),
+    ("EACCES", "permission_denied"),
+    ("EPERM", "permission_denied"),
+    ("permission denied", "permission_denied"),
+    ("EADDRINUSE", "port_in_use"),
+    ("command not found", "command_missing"),
+    ("unknown option", "bad_argument"),
+    ("unknown argument", "bad_argument"),
+    ("unexpected argument", "bad_argument"),
+    ("ENOENT", "file_missing"),
+    ("no such file or directory", "file_missing"),
+    ("TypeError", "type_error"),
+    ("ReferenceError", "reference_error"),
+];
+
+/// Facts told by what a program said as it failed: a word of [`REASONS`], and the version of Node, which ends what it
+/// says of an exception with it. Nothing of the text itself is kept.
+pub fn said_facts(said: &str) -> Vec<Fact> {
+    let said = &crate::text::strip_ansi(said);
+    let lower = said.to_lowercase();
+    let reason = REASONS
+        .iter()
+        .find(|(words, _)| match words.contains(char::is_uppercase) {
+            true => said.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| word == *words),
+            false => lower.contains(words),
+        })
+        .map(|(_, reason)| reason.to_string());
+    let node = said.lines().rev().find_map(|line| {
+        let version = line.trim().strip_prefix("Node.js v")?;
+        let number = version.split('.').count() == 3 && version.chars().all(|c| c.is_ascii_digit() || c == '.');
+        number.then(|| version.to_string())
+    });
+    [("reason", reason), ("node_version", node)].into_iter().filter_map(|(name, value)| Some((name, value?))).collect()
 }
 
 /// Records a crash of an earlier run that the system reported (`duolo-app/src/crashes.rs`), in the version that ran.
@@ -674,6 +725,19 @@ mod tests {
         let written = read(&paths);
         assert_eq!(written.len(), 1, "the same error");
         assert_eq!(written[0].facts, version("1.0.0"));
+    }
+
+    #[test]
+    fn tells_why_a_program_failed_without_its_words() {
+        let node = "file:///Users/someone/pi/all.js:12\nSyntaxError: Unexpected token 'with'\n\nNode.js v18.19.1\n";
+        assert_eq!(said_facts(node), [("reason", "syntax_error".into()), ("node_version", "18.19.1".into())]);
+        let config = "\u{1b}[91mError: \u{1b}[0mConfiguration is invalid at /Users/someone/opencode.json";
+        assert_eq!(said_facts(config), [("reason", "config_invalid".to_string())]);
+        let access = "TypeError: Cannot read properties of undefined\n    at checkFileAccess (/x.js:1:2)";
+        assert_eq!(said_facts(access), [("reason", "type_error".to_string())]);
+        assert_eq!(said_facts("\u{1b}[91mTypeError\u{1b}[0m: x"), [("reason", "type_error".to_string())]);
+        assert_eq!(said_facts("Error: EACCES, open"), [("reason", "permission_denied".to_string())]);
+        assert_eq!(said_facts("secret\nNode.js v18 of someone\nNode.js v1.2.secret"), []);
     }
 
     #[test]

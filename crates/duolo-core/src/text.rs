@@ -275,6 +275,27 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Without a terminal's colours and other CSI sequences.
+pub fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Text from a file or a program in the encoding it was written in: line by line, UTF-8 when it is, otherwise (old
 /// files on Windows, often GBK or Shift JIS) the system's ANSI code page there; elsewhere the bytes that are not
 /// UTF-8 become U+FFFD.

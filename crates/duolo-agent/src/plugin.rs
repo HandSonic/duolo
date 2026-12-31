@@ -1616,6 +1616,12 @@ impl Plugin {
         crate::manifest::parse_models(format, output)
     }
 
+    /// Whether `output`, in which [`Plugin::parse_models`] found none, says that there are none.
+    pub fn lists_no_models(&self, output: &str) -> bool {
+        let format = self.manifest.models.as_ref().map(|m| m.format).unwrap_or_default();
+        crate::manifest::lists_no_models(format, output)
+    }
+
     /// Prefer direct HTTP for agents that declare it. Older declarations keep their stdio bridge.
     pub fn mcp_server_args(&self, exe: &Path, name: &str, plugin: &str, http_url: Option<&str>) -> Vec<String> {
         let http = &self.manifest.start.mcp_http_args;

@@ -25,7 +25,7 @@
 | 命令失败 | `app/src/lib/invoke.ts`：界面调用的命令返回错误时；`errors::failed` 用于后台（写不进文件、Agent 起不来、更新装不上……）、手机发来的命令、命令行的内部错误 | 命令名、`UserError` 错误码；内部错误另记类别（`io.NotFound`），不记原文；用户能处理的错误也带类别（`git.worktree` 是哪个 git 子命令失败）；`plugin_call` 只有内置插件记插件和命令名，装的插件记成 `plugin_call.installed`；主机没连上（`hostNotConnected`）不算命令失败，不记；往已经退出的 Agent 的终端里输入（`write`、`newline` 返回 `agentNotRunning`）也不记；Tauri 自己拒绝的（参数对不上）记成 `internal` / `refused` |
 | Agent 启动失败、聊天中断 | `duolo-engine/src/start_log.rs`：Agent 的进程启动了，随后自己带着错误退出（终端里 10 秒内，聊天模式任何时候）。它不是 Duolo 的命令失败，上一行收不到 | `agent.start.<Agent>` 或 `agent.exit.<Agent>`（用户自己加的 Agent 记成 `custom`），退出码和启动方式（`exit_255.program`；还有 `npm_shim`、`batch`、`through_cmd`）。插件的 `[start].exit_reasons` 认得的原因（断网、它自己的配置写错）用错误码 `agentCantStart`，后面加上原因（`exit_1.program.network`），只计数、不告警。它最后说的几行只写进本机的 `duolo.log` |
 | 审阅失败 | `Engine::poll_reviews`：审阅没有得出结论（用户自己停的不算） | `review.<Agent>`，原因是固定的词（`timed_out`、`no_output`、`agent_error`、`not_started`……），错误码 `reviewFailed`，只计数、不告警 |
-| 内置插件 | 插件进程意外退出由宿主记（`plugin.<id>`）；插件自己用 `errors::failure` 记失败的类别 | 固定的名字和类别，如 `plugin.duolo.database.connect`、`mysql.timed_out`；多半是我们的问题的用 `internal`（会告警），密码错、连不上的用 `plain`（只计数） |
+| 内置插件 | 插件运行出错由宿主记（`plugin.<id>`，原因是 `crashed.<怎么出的错>`：`exited` 自己退出、`call_timed_out` 调用超时后被停掉、`stopped_reading`、`hooks_timed_out`、`initialize`、`not_started`）；插件自己用 `errors::failure` 记失败的类别 | 固定的名字和类别，如 `plugin.duolo.database.connect`、`mysql.timed_out`；多半是我们的问题的用 `internal`（会告警），密码错、连不上的用 `plain`（只计数） |
 | 原生崩溃 | `duolo-app/src/crashes.rs`：下次启动时读系统写的崩溃报告（macOS 的 `.ips`、Windows 的 `Report.wer`） | 信号或异常码、每一帧的模块名和偏移（Windows 只有出错的那一个地址） |
 | 没有正常退出 | `duolo-app/src/uptime.rs` 发现上次没有正常退出，又找不到系统的崩溃报告（Linux 总是这样） | 只有这件事本身；断电、强制退出也算 |
 
@@ -34,11 +34,16 @@
 
 和 Agent 有关的记录另带几项事实（`facts`，`Engine::agent_facts`）：是哪个 Agent、它的版本、终端还是聊天、怎么启动的（`launch`）、`node` 来自哪个版本管理器
 （`node`，如 `nvmd`、`volta`，认不出的是 `other`）、有没有会话、运行了多久、有没有输出；系统错误带错误号（`os_error`）。
+启动失败、列不出模型时，另从它最后说的话里认出原因（`reason`，`errors::REASONS` 里固定的词，如 `config_invalid`、`syntax_error`）和 Node 的版本
+（`node_version`），原文不进记录。列模型的命令失败时原因是 `exit_<退出码>`；能运行但一个模型都没有（多半没登录）记成 `plain` / `no_models`，只计数；
+有输出却认不出模型（多半是新版本换了格式）记成 `internal` / `unreadable`。
+内置插件出错时带退出码（`exit`，如 `0xC0000005`、`signal_11`）、运行了多久、卡在哪个协议方法（`method`）、当时在用什么（`doing`，插件用
+`native::doing` 说的固定的词，如 `oracle`）：原生库崩溃时进程来不及自己报告，只能提前说。
 每项只能是 40 个字以内的字母、数字和 `_.:+-`，不合格的整项丢掉，所以放不进路径和句子。
 旧的服务端不认识 `facts`，会拒绝整条：客户端被拒绝后去掉它再发一次。自己部署时先更新服务端，再发新版客户端。
 
 本机的 `duolo.log` 写得更全，用户发来日志就能看出问题在哪：启动时的系统和处理器；每次启动 Agent（版本、方式、程序的位置、参数个数和长度，不写参数内容）；
-每次退出（退出码、运行了多久）；启动失败时屏幕上最后 10 行；命令失败和审阅失败的错误原文（同一个命令的同一种错误 5 分钟写一次）。
+每次退出（退出码、运行了多久）；启动失败时屏幕上（聊天模式是 stderr）最后 20 行；列不出模型时它的 stderr 最后 20 行（列表本身不写，里面可能有用户自己配的密钥）；内置插件每次出错的上述事实；命令失败和审阅失败的错误原文（同一个命令的同一种错误 5 分钟写一次）。
 
 - 后台失败只写 `eprintln!` 的话，我们收不到：不该发生的，旁边再加一行 `errors::failed("<名字>", &err)`。网络不通这类平常的事不加。
 - 同一个错误一次运行只记一条，一次运行最多 100 条。
