@@ -24,8 +24,6 @@ pub enum SetupStep {
     ChatLogin,
     /// Another agent on this computer installs it (see [`start_fix`]).
     Fix,
-    /// Opens the agent as an account, to use one of its usage-limit resets there (see [`start_limit_reset`]).
-    LimitReset,
 }
 
 /// The plugin's install command when it is `npm install -g …`.
@@ -63,7 +61,7 @@ pub fn start_setup(
             let args = plugin.login_args().or(plugin.login_command().map(|_| &[][..])).ok_or_else(missing)?;
             (plugin.command().to_string(), args.to_vec(), plugin.start_env())
         }
-        SetupStep::ChatLogin | SetupStep::Fix | SetupStep::LimitReset => return Err(missing().into()),
+        SetupStep::ChatLogin | SetupStep::Fix => return Err(missing().into()),
     };
     // Signing in to an account: in its folder (see `accounts.rs`).
     if let Some(account) = account.filter(|_| step == SetupStep::Login) {
@@ -131,38 +129,8 @@ pub fn start_fix(
     size: Size,
     sink: OutputSink,
 ) -> Result<Session> {
-    start_with(agents, helper, &Account::default_account(), set, prompt, dir, size, sink)
-}
-
-/// Opens `kind` as `account` in the terminal with its command for using a usage-limit reset
-/// ([`duolo_agent::Plugin::reset_command`]): the agent says what the account holds and asks before using one. Runs in
-/// `dir`, as [`start_fix`].
-pub fn start_limit_reset(
-    agents: &Registry,
-    kind: &AgentKind,
-    account: &Account,
-    set: &UserEnv,
-    dir: &Path,
-    size: Size,
-    sink: OutputSink,
-) -> Result<Session> {
-    let command = agents.get(kind)?.reset_command().ok_or(UserError::UsageResetNotOffered)?;
-    start_with(agents, kind, account, set, command, dir, size, sink)
-}
-
-/// Starts `kind` as `account` in the terminal with `prompt` as its first message, in `dir`, trusted beforehand.
-#[allow(clippy::too_many_arguments)]
-fn start_with(
-    agents: &Registry,
-    kind: &AgentKind,
-    account: &Account,
-    set: &UserEnv,
-    prompt: &str,
-    dir: &Path,
-    size: Size,
-    sink: OutputSink,
-) -> Result<Session> {
-    let plugin = agents.get(kind)?;
+    let account = &Account::default_account();
+    let plugin = agents.get(helper)?;
     std::fs::create_dir_all(dir)?;
     // Not trusted when it can't be written down: then it asks, and still starts.
     let _ = plugin.trust(&plugin.home_for(&Home::User, account, set), dir, dir);
@@ -368,48 +336,6 @@ mod tests {
             Box::new(|_| {})
         )
         .is_err());
-    }
-
-    /// Its command for using a reset is run as the account, by the agent itself; one without such a command isn't started.
-    #[cfg(unix)]
-    #[test]
-    fn a_limit_reset_opens_the_agent_as_the_account() {
-        use std::sync::{Arc, Mutex};
-        let dir = tempfile::tempdir().unwrap();
-        let write = |id: &str, account: &str| {
-            let plugin = dir.path().join("agents").join(id);
-            std::fs::create_dir_all(&plugin).unwrap();
-            let toml = format!(
-                "schema = 1\nid = \"{id}\"\nname = \"{id}\"\ncommand = \"sh\"\n\n[start]\n\
-                 args = [\"-c\", 'echo \"as=$TOY_ACCOUNT in=$TOY_REGION said=$1\"', \"sh\"]\nprompt = \"argument\"\n\n\
-                 [account]\nhome_env = \"TOY_ACCOUNT\"\nhome = \"~/.toy-none\"\n{account}"
-            );
-            std::fs::write(plugin.join("agent.toml"), toml).unwrap();
-        };
-        write("resets", "reset_command = \"/limits\"\n");
-        write("plain", "");
-        let (agents, _) = Registry::load(&duolo_core::Config::default(), &dir.path().join("agents"));
-        let account = Account { dir: Some("/toy/2".into()), source: duolo_agent::AccountSource::Duolo };
-        let work = dir.path().join("work");
-        let mut settings = duolo_core::Settings::default();
-        settings.agent_env.insert("resets".into(), [("TOY_REGION".to_string(), "eu".to_string())].into());
-        let set = settings.env_for("resets");
-        let start = |id: &str, sink: OutputSink| {
-            start_limit_reset(&agents, &AgentKind(id.into()), &account, &set, &work, Size::new(10, 80), sink)
-        };
-        assert!(start("plain", Box::new(|_| {})).is_err());
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let kept = Arc::clone(&seen);
-        let mut session =
-            start("resets", Box::new(move |bytes| kept.lock().unwrap().extend_from_slice(bytes))).unwrap();
-        let text = || String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
-        for _ in 0..100 {
-            if text().contains("said=") && session.poll_exit().is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        assert!(text().contains("as=/toy/2 in=eu said=/limits"), "{}", text());
     }
 
     /// The helping agent starts in the folder it is given, trusted before it starts.

@@ -226,7 +226,7 @@ export function UsageMeter({
           onConfirm={onConfirm}
           anchor={button.current}
           usage={data}
-          onRefresh={async () => { await polling.current?.refresh(true); }}
+          onRefresh={async () => { await polling.current?.refresh(true, true); }}
           onManage={() => {
             setOpen(false);
             onManage();

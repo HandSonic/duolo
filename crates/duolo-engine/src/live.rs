@@ -6986,6 +6986,74 @@ pub(crate) mod tests {
         assert_eq!(engine.started_account(key).as_deref(), Some(""));
     }
 
+    #[cfg(unix)]
+    fn default_usage(kind: &duolo_core::AgentKind, percent: f64) -> crate::usage::AccountUsage {
+        crate::usage::AccountUsage {
+            agent: kind.clone(),
+            account: duolo_agent::Account::default_account(),
+            name: String::new(),
+            email: None,
+            plan: None,
+            renews_at: None,
+            windows: vec![crate::UsageWindow { minutes: 300, percent, resets_at: None, model: None }],
+            extra: None,
+            reset_credits: None,
+            checked_at: Some(1),
+            problem: None,
+        }
+    }
+
+    /// A reset used on the provider's page shows when the user has the usage read again. A reading that failed or still
+    /// has a window used up wakes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn usage_read_again_wakes_what_waits_only_when_it_is_back() {
+        let (_dir, engine, key, kind, _) = waiting_account();
+        let before = engine.known_out();
+        let engine = std::sync::Mutex::new(engine);
+        let waits = || engine.lock().unwrap().quota_wait(key.task).is_some();
+        let failed = crate::usage::AccountUsage {
+            problem: Some(crate::usage::UsageProblem::Failed),
+            ..default_usage(&kind, 0.0)
+        };
+        for not_back in [default_usage(&kind, 100.0), failed] {
+            crate::ops::usage_read_again(&engine, &not_back, &before);
+            assert!(waits(), "{not_back:?}");
+        }
+        let slow = crate::held::slow_calls();
+        crate::ops::usage_read_again(&engine, &default_usage(&kind, 0.0), &before);
+        assert!(!waits());
+        assert_eq!(crate::held::slow_calls(), slow, "something slow ran under the engine's lock");
+    }
+
+    /// Another account takes longer to answer, and meanwhile an agent runs out of the one read first: that reading is from
+    /// before, for an account not known to be out as well as for one out already.
+    #[cfg(unix)]
+    #[test]
+    fn usage_read_before_an_account_ran_out_wakes_nothing() {
+        for out_before in [false, true] {
+            let (_dir, mut engine, key, kind, _) = waiting_account();
+            engine.set_auto_switch_account(true).unwrap();
+            if out_before {
+                engine.ran_out(&kind, "", None);
+            } else {
+                engine.limit_reset(&kind, "");
+            }
+            let before = engine.known_out();
+            engine.ran_out(&kind, "", None);
+            if !out_before {
+                engine.wait_for_quota(key, &kind, "", crate::Cause::RanOut, Default::default());
+            }
+            let session = engine.session_id(key);
+            let engine = std::sync::Mutex::new(engine);
+            crate::ops::usage_read_again(&engine, &default_usage(&kind, 20.0), &before);
+            let engine = engine.lock().unwrap();
+            assert!(engine.quota_wait(key.task).is_some(), "out before: {out_before}");
+            assert_eq!(engine.session_id(key), session);
+            assert!(engine.accounts.limits.is_out(&kind, ""), "switching still skips it");
+        }
+    }
+
     /// The account that ran out is removed, before or while waiting: it goes on with the one new tasks use, unless the
     /// user left that out of switching. Then they choose, and putting it back in is choosing too.
     #[cfg(unix)]

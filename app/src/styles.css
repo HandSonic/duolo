@@ -1707,10 +1707,6 @@ body.is-resizing * {
   justify-content: flex-end;
   gap: 6px;
 }
-/* The provider's page, apart from what ends the window. */
-.setup-page {
-  margin-right: auto;
-}
 .account-reset.is-confirming {
   color: var(--orange);
   border-color: var(--orange);

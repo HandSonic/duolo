@@ -916,7 +916,7 @@ export interface AppUpdate {
 }
 
 /** Installing or updating an agent, or signing in to its account; `fix` is another agent on this computer installing it. */
-export type SetupStep = "install" | "update" | "login" | "chatLogin" | "fix" | "limitReset";
+export type SetupStep = "install" | "update" | "login" | "chatLogin" | "fix";
 
 /** How a setup run ended (the `setup-exit` event). */
 export interface SetupExit {
@@ -1308,10 +1308,6 @@ export interface AgentPlugin {
   hasAccount?: boolean;
   /** What to type in it to sign in, when it has no command for that (`/login`). */
   loginCommand?: string | null;
-  /** Its usage-limit resets are used in the agent itself, opened with this command (`/limit-reset`). */
-  resetCommand?: string | null;
-  /** The provider's page for using them. */
-  resetPage?: string | null;
   /** What can be saved for reading its accounts' usage. Not said by a remote host of an older version. */
   usageKeys?: UsageKey[];
   /** 在终端里能选的权限。 */
@@ -2453,8 +2449,6 @@ export const api = {
   restoreAccounts: (agent: string) => invoke<void>("restore_accounts", { agent }),
   /** The account was signed in in the setup dialog: switching may use it again. */
   accountSignedIn: (agent: string, id: string) => invoke<void>("account_signed_in", { agent, id }),
-  /** The user was in the agent to use a reset (`SetupStep` `limitReset`): what waits for the account goes on if so. */
-  limitResetUsed: (agent: string, id: string) => invoke<boolean>("limit_reset_used", { agent, id }),
   /** Spends one of the account's usage-limit resets (Codex's); what it did. */
   resetUsageLimit: (agent: string, id: string) =>
     invoke<"reset" | "nothingToReset" | "noCredit">("reset_usage_limit", { agent, id }),
@@ -2467,9 +2461,11 @@ export const api = {
   autoSwitchAccount: () => invoke<boolean | null>("auto_switch_account"),
   /** 任务现在用的账号的额度；不支持、查不到时为 null。后端按账号缓存，过一两分钟重新查。 */
   reportedUsage: () => invoke<ProviderUsage[]>("reported_usage"),
-  accountUsage: (task: number, force = false) => invoke<AccountUsage | null>("account_usage", { task, force }),
-  agentUsage: (agent: string, force = false, task?: number) =>
-    onHostOf<AccountUsage[]>(task, "agent_usage", { agent, force }),
+  accountUsage: (task: number, force = false, resume = false) =>
+    invoke<AccountUsage | null>("account_usage", { task, force, resume }),
+  /** `force` asks the provider now. `resume`: the user asked for it, and what waits for an account that is back goes on. */
+  agentUsage: (agent: string, force = false, task?: number, resume = false) =>
+    onHostOf<AccountUsage[]>(task, "agent_usage", { agent, force, resume }),
   setAutoSwitchAccount: (on: boolean) => invoke<void>("set_auto_switch_account", { on }),
   /** 换账号时上下文太大就开新会话接着做（默认开着）。 */
   freshSessionOnSwitch: () => invoke<boolean>("fresh_session_on_switch"),

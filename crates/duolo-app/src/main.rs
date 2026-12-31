@@ -605,7 +605,6 @@ fn main() {
             commands::removed_accounts,
             commands::restore_accounts,
             commands::account_signed_in,
-            commands::limit_reset_used,
             commands::reset_usage_limit,
             commands::auto_switch_account,
             commands::set_auto_switch_account,

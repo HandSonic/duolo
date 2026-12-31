@@ -1101,10 +1101,6 @@ pub struct PluginView {
     pub has_account: bool,
     /// What to type in it to sign in, when it has no command for that (`Plugin::login_command`).
     pub login_command: Option<String>,
-    /// Its usage-limit resets are used in the agent itself, opened with this command (`Plugin::reset_command`).
-    pub reset_command: Option<String>,
-    /// The provider's page for using them.
-    pub reset_page: Option<String>,
     /// What the user can save for reading its accounts' usage (`Plugin::usage_keys`).
     pub usage_keys: Vec<UsageKeyView>,
     /// 在终端里能选的权限。
@@ -1152,8 +1148,6 @@ impl PluginView {
             sessions_apart: plugin.account_env().is_some() && plugin.sessions_apart(),
             has_account: plugin.has_account(),
             login_command: plugin.login_command().map(Into::into),
-            reset_command: plugin.reset_command().map(Into::into),
-            reset_page: plugin.reset_page().map(Into::into),
             usage_keys: plugin
                 .usage_keys()
                 .iter()

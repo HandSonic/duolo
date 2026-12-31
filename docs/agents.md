@@ -125,8 +125,6 @@ import = [                 # 别的软件里登录好的账号文件夹，一段
 ]                          # chosen (optional): that app's setting naming the account in use (the `*`), for moving over from it
 limit_errors = ["rate_limit"]  # 额度用完时它报的错误类型（钩子、聊天协议里的）：自动换下一个账号接着做，见下面「额度用完换账号」
 # checks_usage = true      # Its failures don't say why: after one, the account's usage (`usage`) is read, and a window at its limit counts as run out
-# reset_command = "/limits"   # Its usage-limit resets are used in the agent itself: Duolo opens it as the account with this as the first message, and the user picks and confirms there
-# reset_page = "https://toy.example/usage"   # The provider's own page for them, offered beside it
 # sign_in_errors = ["authentication_failed"]   # The kinds of error it reports when the account's sign-in expired: switched the same way, but it never waits for this account to come back
 # own_key = { vars = ["TOY_API_KEY"], settings = "settings.json", setting = "keyCommand", folder_settings = [".toy/settings.json"], declined = { var = "TOY_API_KEY", file = ".toy.json", list = "/keys/declined" } }   # With one of `vars` set (in its environment, or in `env` of `settings` in the account's folder), or `setting` in that file, or either in a `folder_settings` file of the folder it runs in, it runs on the user's own key, unless `list` (a JSON pointer) in `file` has the end of the one in `var`, which the user declined when it asked in the terminal: a `sign_in_errors` error is then about that key, and nothing is switched
 usage = "claude"           # Quota source in duolo-agent/src/usage_sources/ (part of Duolo, not a plugin).
@@ -559,12 +557,10 @@ credential store (`io.duolo.account…`), a set for each account; `settings.json
 the provider being asked and nowhere else, never given to the agent, and can't be read back in the interface. The
 credential store can ask the user first, so it is never used under the engine lock (`duolo_host::accounts`).
 
-Usage-limit resets are used in one of two ways. Codex's provider takes the request from Duolo (`UsageSource::reset`).
-Claude's are left to Claude Code: `[account].reset_command` opens it as the account in the setup window
-(`start_limit_reset`), and it asks before using one; `reset_page` is the provider's page. How many the account holds is
-asked for only once a limit is used up, as Duolo, and not shown when the provider doesn't say. Usage is read in the background
-while the agent is open, so what it was is noted as it opens (`limit_reset_opened`) and compared when the user is done
-(`limit_reset_used`): a window's usage only falls when it returned, which tells also where the count isn't known.
+Usage-limit resets are used from Duolo only where the provider takes the request from it (`UsageSource::reset`, Codex's).
+Claude's are used on Claude's own page or in Claude Code: Duolo neither asks how many an account holds nor uses one. When
+the user then refreshes the usage on the computer (`resume`, apart from `force`, which only asks the provider now), an account
+that had run out and reads below every limit is back (`ops::usage_read_again`).
 Phones only see what Duolo can spend itself.
 
 ## 额度用完换账号

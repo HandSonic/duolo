@@ -8,7 +8,7 @@ import { clock, day, duration, extraLine, resetCaption, windowName } from "../li
 import { agentOptions } from "../lib/agents";
 import { listOf } from "../lib/format";
 import { allPlugins } from "../lib/plugins";
-import { onSetupReady, requestLimitReset, requestSetup } from "../lib/setup";
+import { onSetupReady, requestSetup } from "../lib/setup";
 import { AgentIcon } from "./AgentIcon";
 import { ContextMenu, type MenuEntry } from "./ContextMenu";
 import { useAccountUsage } from "../lib/useAccountUsage";
@@ -114,7 +114,6 @@ export function AccountSettings({ env = null, onRefreshEnv, onError }: {
           // An installed version may be too old to sign in with a command. In a browser there is no terminal for it.
           signIn={!__WEB__ && (!!p.loginCommand || installed.get(p.id)?.canSignIn !== false)}
           switches={p.switchesAccounts !== false}
-          resetsInside={!!p.resetCommand}
           keys={__WEB__ ? undefined : p.usageKeys}
           onDefault={onRefreshEnv}
           onError={onError}
@@ -154,7 +153,7 @@ function OtherAgent({ agent, name, signIn, keys = [], onError }: {
   }), [agent, refresh]);
   const refreshNow = () => {
     setBusy(true);
-    void refresh(true).catch(onError).finally(() => setBusy(false));
+    void refresh(true, true).catch(onError).finally(() => setBusy(false));
   };
   const account = accounts?.[0];
   const u = rows[0];
@@ -224,7 +223,7 @@ function OtherAgent({ agent, name, signIn, keys = [], onError }: {
         </div>
       )}
       {editing && account && (
-        <UsageKeys agent={agent} account={account} keys={keys} onSaved={refreshNow} onClose={() => setEditing(false)} onError={onError} />
+        <UsageKeys agent={agent} account={account} keys={keys} onSaved={() => void refresh(true).catch(onError)} onClose={() => setEditing(false)} onError={onError} />
       )}
     </div>
   );
@@ -236,16 +235,14 @@ const windowKey = (w: UsageWindow) => `${w.minutes}-${w.model ?? ""}`;
 const usedUp = (u: AccountUsage | undefined) => !!u?.windows.some((w) => w.percent >= 100);
 
 /**
- * `switches`: the next account takes over by itself when one runs out, in the order of the list. `resetsInside`: its
- * usage-limit resets are used in the agent itself. `keys`: what can be saved for reading an account's usage. `onDefault`:
- * another account is the default now.
+ * `switches`: the next account takes over by itself when one runs out, in the order of the list. `keys`: what can
+ * be saved for reading an account's usage. `onDefault`: another account is the default now.
  */
-function AgentAccounts({ agent, name, signIn, switches, resetsInside, keys = [], onDefault, onError }: {
+function AgentAccounts({ agent, name, signIn, switches, keys = [], onDefault, onError }: {
   agent: string;
   name: string;
   signIn: boolean;
   switches: boolean;
-  resetsInside: boolean;
   keys?: UsageKey[];
   onDefault?(): void;
   onError(err: unknown): void;
@@ -284,7 +281,7 @@ function AgentAccounts({ agent, name, signIn, switches, resetsInside, keys = [],
     setBusy(true);
     setNotice(t("usage.refreshing"));
     try {
-      const fresh = await refresh(true);
+      const fresh = await refresh(true, true);
       // Nothing came back: the read failed (and said so) or another one took its place.
       if (fresh === undefined) {
         setNotice(null);
@@ -416,7 +413,6 @@ function AgentAccounts({ agent, name, signIn, switches, resetsInside, keys = [],
     ...(a.chosen ? [] : [{ label: t("account.use"), run: () => void choose(a, name) }]),
     ...(signIn ? [{ label: t("usage.signIn"), run: () => requestSetup(agent, a.id) }] : []),
     { label: t("usage.refresh"), run: () => void refreshNow() },
-    ...(resetsInside && !__WEB__ ? [{ label: t("usage.resetInside"), run: () => requestLimitReset(agent, a.id) }] : []),
     ...(keys.length > 0 ? [{ label: t("account.keys"), run: () => setEditing(a.id) }] : []),
     { sep: true as const },
     { label: t("sidebar.rename"), run: () => setRenaming(a.id) },
@@ -563,13 +559,7 @@ function AgentAccounts({ agent, name, signIn, switches, resetsInside, keys = [],
                 </span>
               </button>
               )}
-              {resetsInside ? (
-                !__WEB__ && (u?.resetCredits || usedUp(u)) && !signedOut ? (
-                  <button className="btn small account-reset" title={t("usage.resetInsideTip", { agent: name })} onClick={() => requestLimitReset(agent, a.id)}>
-                    {t("usage.resetInside")}
-                  </button>
-                ) : null
-              ) : u?.resetCredits ? (
+              {u?.resetCredits ? (
                 <button
                   className={`btn small account-reset${confirming === a.id ? " is-confirming" : ""}`}
                   disabled={busy}

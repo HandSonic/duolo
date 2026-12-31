@@ -621,7 +621,7 @@ describe("Sidebar footer and quota balls", () => {
     expect(balls()).toBe(2);
     await show({ kind: "automations", project: null, near: null });
     expect(balls()).toBe(2);
-    expect(api.accountUsage).toHaveBeenLastCalledWith(task.id, false);
+    expect(api.accountUsage).toHaveBeenLastCalledWith(task.id, false, false);
     const closed = snapshot(0);
     closed.projects[0].tasks = [];
     await show({ kind: "empty" }, closed);
