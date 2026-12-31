@@ -248,8 +248,8 @@ pub(crate) mod script_tests {
         let (dir, mut engine, task, _) = engine_running(script, "");
         let key = engine.writer_key(task).unwrap();
         engine.plugin_of(key).unwrap().learn_version();
+        // Switching to chat starts the agent. Only the refusal handler should launch it again.
         engine.set_surface(task, Surface::Chat).unwrap();
-        engine.start_agent(key).unwrap();
         assert!(
             run(&mut engine, Duration::from_secs(20), |_| starts(dir.path()).len() > 1),
             "{:?}",
