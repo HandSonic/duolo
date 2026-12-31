@@ -51,7 +51,7 @@ impl Member {
     fn end(self) {
         self.gone.store(true, Ordering::SeqCst);
         self.route.conn.close();
-        self.route.handler.exited(self.stopping.load(Ordering::SeqCst));
+        self.route.handler.exited(self.stopping.load(Ordering::SeqCst), None);
     }
 }
 

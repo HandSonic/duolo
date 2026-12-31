@@ -83,6 +83,7 @@ fn prompt_arrives_whole_and_is_never_an_option() {
                 hooks: None,
                 prompt: Some(prompt),
                 instructions: None,
+                instructions_by_file: None,
                 permission: Permission::Own,
                 args: &[],
                 model: None,
@@ -104,6 +105,7 @@ fn prompt_arrives_whole_and_is_never_an_option() {
             hooks: None,
             prompt: None,
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -116,6 +118,7 @@ fn prompt_arrives_whole_and_is_never_an_option() {
             hooks: None,
             prompt: None,
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -133,6 +136,7 @@ fn prompt_arrives_whole_and_is_never_an_option() {
                 hooks: None,
                 prompt: None,
                 instructions: None,
+                instructions_by_file: None,
                 permission: Permission::Own,
                 args: &[],
                 model: None,
@@ -147,6 +151,7 @@ fn prompt_arrives_whole_and_is_never_an_option() {
                 hooks: None,
                 prompt: Some("- x"),
                 instructions: None,
+                instructions_by_file: None,
                 permission: Permission::Own,
                 args: &[],
                 model: None,
@@ -314,7 +319,8 @@ fn only_plugins_know_product_names() {
     let mut dirs = vec![repo().join("crates"), repo().join("app/src")];
     while let Some(dir) = dirs.pop() {
         for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
-            if path.is_dir() && !path.ends_with("target") && !path.ends_with("gen") {
+            // A crate's `tests` folder is test code as a whole, like what follows `#[cfg(test)]`.
+            if path.is_dir() && !["target", "gen", "tests"].iter().any(|skipped| path.ends_with(skipped)) {
                 dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "rs" || e == "ts" || e == "tsx") {
                 sources.push(path);

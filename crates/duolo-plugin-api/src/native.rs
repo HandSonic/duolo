@@ -10,6 +10,7 @@
 //! thread of its own, so the plugin's other calls don't wait behind it.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -184,6 +185,41 @@ pub fn asked() -> Instant {
 /// For whoever calls [`dispatch`]: when the message it is about to hand over arrived.
 pub fn set_asked(at: Instant) {
     ASKED.set(Some(at));
+}
+
+/// Begins a line on stderr by which a built-in plugin in a process of its own tells what it is at: `+oracle` as it
+/// begins, `-oracle` once done.
+pub const DOING: &str = "\u{1}doing ";
+static TELLS_DOING: AtomicBool = AtomicBool::new(false);
+
+/// This process is the plugin's own: Duolo reads its stderr.
+pub fn tell_doing() {
+    TELLS_DOING.store(true, Ordering::Relaxed);
+}
+
+/// The plugin is at `what` until this is dropped. A library that crashes takes the process along before it can say
+/// anything, so Duolo is told ahead, and has it in the record of the crash: a word of the source, never the user's.
+#[must_use]
+pub fn doing(what: &'static str) -> Doing {
+    say_doing('+', what);
+    Doing(what)
+}
+
+#[derive(Debug)]
+pub struct Doing(&'static str);
+
+impl Drop for Doing {
+    fn drop(&mut self) {
+        say_doing('-', self.0);
+    }
+}
+
+fn say_doing(sign: char, what: &str) {
+    if TELLS_DOING.load(Ordering::Relaxed) {
+        // In one piece, so nothing a library writes meanwhile gets in between. Not `eprintln`, which panics once Duolo
+        // is gone.
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{DOING}{sign}{what}\n").as_bytes());
+    }
 }
 
 /// Answers one host → plugin message (a JSON-RPC line) with `plugin`. Used by the host's native runner; kept

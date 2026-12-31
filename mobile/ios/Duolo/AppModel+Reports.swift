@@ -34,6 +34,20 @@ extension AppModel {
         UserDefaults.standard.set(true, forKey: Self.agreedKey)
     }
 
+    func recordDeliveryFailure(_ command: Command, error: AppError, queued: Bool = false) {
+        guard errorReportsOn, errorReportsAgreed, errorReportsServer != nil else { return }
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        #if arch(x86_64)
+        let arch = "x86_64"
+        #else
+        let arch = "arm64"
+        #endif
+        guard let record = ErrorReport.delivery(command: command, error: error, link: link, version: Self.installedVersion,
+            system: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", arch: arch, queued: queued) else { return }
+        let day = ErrorReport.day(.now)
+        Task { await errorReports.add(record, day: day) }
+    }
+
     /// When the app comes to the front.
     func sendErrorReports() {
         #if !DEBUG

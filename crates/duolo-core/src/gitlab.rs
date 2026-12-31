@@ -318,7 +318,7 @@ pub fn parse_auth_status(text: &str) -> Vec<KnownHost> {
     let mut hosts: Vec<(KnownHost, bool)> = Vec::new();
     let mut active = false;
     for line in text.lines() {
-        let line = strip_ansi(line);
+        let line = crate::text::strip_ansi(line);
         let detail = line.trim();
         if detail.is_empty() {
             continue;
@@ -359,26 +359,6 @@ pub fn parse_auth_status(text: &str) -> Vec<KnownHost> {
     hosts.into_iter().filter(|(_, signed_in)| *signed_in).map(|(host, _)| host).collect()
 }
 
-fn strip_ansi(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// `glab: 404 Project Not Found (HTTP 404)` → 404. When the server's answer has no message of its own (an endpoint
 /// an older version lacks) glab says only `glab: HTTP 404`.
 fn parse_http_status(stderr: &str) -> Option<u16> {
@@ -400,7 +380,7 @@ fn classify(host: &str, stderr: &str, status: Option<u16>) -> UserError {
     }
     let detail = stderr
         .lines()
-        .map(|l| strip_ansi(l).trim().to_string())
+        .map(|l| crate::text::strip_ansi(l).trim().to_string())
         .map(|l| l.strip_prefix("glab:").map(str::trim).map(String::from).unwrap_or(l))
         .find(|l| !l.is_empty() && l != "ERROR")
         .unwrap_or_default();

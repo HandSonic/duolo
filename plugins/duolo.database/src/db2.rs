@@ -509,7 +509,11 @@ pub(super) fn run(
     let turn = Arc::new(Turn::default());
     let (tx, done) = mpsc::channel();
     let (op, theirs) = (op.clone(), turn.clone());
-    std::thread::spawn(move || drop(tx.send(work(&string, &op, deadline, &theirs))));
+    std::thread::spawn(move || {
+        // For as long as it is in the library, which may be after nobody waits for it any more.
+        let _doing = duolo_plugin_api::native::doing("db2");
+        drop(tx.send(work(&string, &op, deadline, &theirs)));
+    });
     let late = || anyhow::anyhow!(timed_out(TIMEOUT));
     // A second more, for the message of a query the library ended.
     match done.recv_timeout(deadline.saturating_duration_since(Instant::now()) + Duration::from_secs(1)) {
