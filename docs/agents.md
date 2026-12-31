@@ -630,17 +630,22 @@ the user gave the agent in Settings, which may point it at another folder. Only 
   conversation along (`Engine::would_start_over`, below), the agent stays as it is and its own error is shown
   (`Phase::SignedOut`).
 
-**Taking running conversations along after choosing another account.** The account chosen counts from an agent's next start. On
-the desktop, choosing one while tasks still run with another lists those (`MoveTasks.tsx`, as Orca does): the ones picked go on
-with it (`Engine::follow_chosen_account`), told to go on only when they were in the middle of something, or, with only commands
-left in the background, that those ended with it; the others stay where they are. Where the new account can't open their
-conversations (`Plugin::sessions_apart`) the dialog says that each starts a new session with a handoff, and finished ones aren't
-picked. Nor are those with something typed in their terminal and not sent, which starting again loses; something typed there after
-the dialog opened keeps the agent where it is. One whose session isn't known yet, and which can't take the latest one up either,
-is refused before it is stopped (`WouldStartOver`): it would get its first request again. The same when other tasks work in its
-folder, as the latest one may be theirs. When the account turns out not to have the conversation, the agent stops there
-(`keep_session`), also when switching by itself. A remote host too old to know this isn't asked for it. Tasks with an account of
-their own and those waiting for usage (which go on by themselves) aren't listed.
+**Choosing another account.** The account chosen counts from an agent's next start: new tasks use it, and agents already running
+keep the one they started with. Nothing is asked. To switch a running task now, the user picks Auto for it in the usage panel,
+which goes on with the account chosen and still switches when that runs out, or an account of its own, which is then the only
+one it uses (`Engine::set_task_account`). An agent without a `usage` source has no such panel. The desktop asks first and sends
+what it showed along (`AccountSeen`): with another writer, default account, account of the task's own or draft
+(`Engine::input_held_id`) by then, nothing is changed. Not asked (a phone, "Use Other Accounts This Time"), a draft keeps the
+agent where it is (`UnsentDraft`). An agent that waits for usage goes on at once with an account chosen for its task, so the
+same holds before that is saved. Switching by itself, or going on once usage is back, doesn't look at drafts.
+
+Desktops of 0.2.54 and 0.2.55 asked which running tasks to bring along, and still can on a remote host that is newer:
+`Engine::follow_chosen_account` stays for them. Either way, an agent switched while it runs is told to go on only when it was in
+the middle of something, or, with only commands left in the background, that those ended with it. One with something typed in
+its terminal and not sent stays, unless the user agreed to lose it. One whose session isn't known yet, and which can't take the
+latest one up either, is refused before it is stopped (`WouldStartOver`): it would get its first request again. The same when
+other tasks work in its folder, as the latest one may be theirs. When the account turns out not to have the conversation, the
+agent stops there (`keep_session`), also when switching by itself.
 
 **任务指定账号**（`Task.account`，带着 Agent 种类，因为默认账号的 id 对每种 Agent 都是空字符串）：新建任务、定时任务、
 `duolo new --account`、手机新建任务（`CreateTask.account`，用匿名编号）时选，已有任务用 `Engine::set_task_account`

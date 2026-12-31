@@ -1086,8 +1086,14 @@ pub fn chat_new_session(state: State<'_, AppState>, task: u64) -> Res<()> {
 }
 
 #[tauri::command]
-pub fn set_task_account(state: State<'_, AppState>, task: u64, account: Option<String>, restart: bool) -> Res<()> {
-    Ok(host::set_task_account(&state.host, task, account, restart)?)
+pub fn set_task_account(
+    state: State<'_, AppState>,
+    task: u64,
+    account: Option<String>,
+    restart: bool,
+    seen: Option<duolo_engine::AccountSeen>,
+) -> Res<()> {
+    Ok(host::set_task_account(&state.host, task, account, restart, seen)?)
 }
 
 #[tauri::command]

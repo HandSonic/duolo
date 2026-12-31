@@ -3,9 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { createPortal } from "react-dom";
 import { Check, LogIn, RefreshCw } from "lucide-react";
 
-import { useI18n } from "../i18n";
+import { useI18n, type MessageKey } from "../i18n";
 import { pollVisible } from "../lib/visibility";
-import { api, type ProviderUsage, type AccountUsage, type UsageWindow } from "../lib/api";
+import { api, type Agent, type ProviderUsage, type AccountUsage, type UsageWindow } from "../lib/api";
 import { pluginName } from "../lib/plugins";
 import { requestSetup } from "../lib/setup";
 import {
@@ -26,9 +26,8 @@ import {
 import { useAccountUsage } from "../lib/useAccountUsage";
 import { pollAccountUsage } from "../lib/usagePolling";
 import { AgentIcon } from "./AgentIcon";
-import { AccountPicker } from "./AccountPicker";
+import { AccountChoice } from "./AccountPicker";
 import type { ConfirmSpec } from "./Confirm";
-import { offerToMove } from "./MoveTasks";
 
 /** 多久问一次后端（后端按账号缓存，过几分钟才真的重新查）。 */
 const POLL_MS = 60_000;
@@ -87,19 +86,29 @@ export function UsageMeter({
   task,
   onScreen,
   taskAccount,
+  startedAccount,
   running,
+  writer,
+  waiting,
   onManage,
   onConfirm,
+  onError,
 }: {
   task: number | null;
   /** The task is the one being looked at, not the last one while another page is open. */
   onScreen: boolean;
   /** The account chosen for the task (`Task.account`). */
   taskAccount: string | null;
+  /** The account its writer runs with (`Task.startedAccount`). */
+  startedAccount?: string;
   /** Its writer is running: a new account would only be used from its next start. */
   running: boolean;
+  writer?: Agent;
+  /** Its writer waits for usage to come back: it goes on right away with an account chosen for it. */
+  waiting: boolean;
   onManage(): void;
   onConfirm(spec: ConfirmSpec): void;
+  onError(err: unknown): void;
 }) {
   const { t, locale } = useI18n();
   const [usage, setUsage] = useState<{ task: number; data: AccountUsage } | null>(null);
@@ -222,8 +231,12 @@ export function UsageMeter({
           task={task}
           onScreen={onScreen}
           taskAccount={taskAccount}
+          startedAccount={startedAccount}
           running={running}
+          writer={writer}
+          waiting={waiting}
           onConfirm={onConfirm}
+          onError={onError}
           anchor={button.current}
           usage={data}
           onRefresh={async () => { await polling.current?.refresh(true, true); }}
@@ -264,8 +277,12 @@ function UsagePanel({
   task,
   onScreen,
   taskAccount,
+  startedAccount,
   running,
+  writer,
+  waiting,
   onConfirm,
+  onError,
   anchor,
   usage,
   onRefresh,
@@ -276,8 +293,12 @@ function UsagePanel({
   task: number;
   onScreen: boolean;
   taskAccount: string | null;
+  startedAccount?: string;
   running: boolean;
+  writer?: Agent;
+  waiting: boolean;
   onConfirm(spec: ConfirmSpec): void;
+  onError(err: unknown): void;
   anchor: HTMLElement | null;
   usage: AccountUsage;
   onRefresh(): Promise<void>;
@@ -350,27 +371,39 @@ function UsagePanel({
     }
   };
   const others = rows.filter(row => row.account !== usage.account);
-  const choose = (id: string, name: string) =>
+  const choose = (id: string) =>
     api.chooseAccount(agent, id, task).then(() => {
       setAccounts((list) => list.map((a) => ({ ...a, chosen: a.id === id })));
       accountsChanged();
-      offerToMove({ agent, account: id, name, task });
-    }, () => {});
+    }, onError);
   const now = Date.now() / 1000;
   const chosen = accounts?.find((a) => a.chosen)?.id;
-  // The task's own account: from its next start; asked whether to switch now while it runs.
-  const pickForTask = (id: string | null) => {
-    if (id === taskAccount) return;
-    api.setTaskAccount(task, id, false).then(() => {
-      if (!running) return;
+  // The task's own account: from its next start; asked whether to switch now while it runs with another. Also when the
+  // same is picked again: on Auto, the default may have changed since it started.
+  const pickForTask = async (id: string | null) => {
+    const to = id ?? chosen;
+    const started = to === startedAccount;
+    if (to === undefined || (id === taskAccount && (started || startedAccount === undefined))) return;
+    const draft = !!writer?.inputHeld;
+    // `account`: the one chosen for the task when the user is asked.
+    const ask = (account: string | null, body: MessageKey, cancel?: string) =>
+      writer &&
       onConfirm({
         title: t("accountPick.nowTitle"),
-        body: t("accountPick.nowBody"),
+        body: t(body),
         action: t("accountPick.now"),
-        cancel: t("accountPick.later"),
-        run: () => api.setTaskAccount(task, id, true),
+        cancel,
+        run: () => api.setTaskAccount(task, id, true, { agent: writer.id, account, to, held: writer.inputHeldId ?? null }),
       });
-    }, console.error);
+    // Choosing it is enough for one that waits to go on, so it is asked about before.
+    if (waiting && draft) return ask(taskAccount, "accountPick.waitingDraft");
+    try {
+      if (id !== taskAccount || waiting) await api.setTaskAccount(task, id, false);
+    } catch (err) {
+      return onError(err);
+    }
+    if (!running || started || waiting) return;
+    ask(id, draft ? "accountPick.nowBodyDraft" : "accountPick.nowBody", t("accountPick.later"));
   };
 
   return createPortal(
@@ -492,7 +525,7 @@ function UsagePanel({
                   {t("usage.chosen")}
                 </span>
               ) : (
-                <button className="btn small" title={t("usage.switchHint")} onClick={() => void choose(o.account, accountName(t, o))}>
+                <button className="btn small" title={t("usage.switchHint")} onClick={() => void choose(o.account)}>
                   {t("usage.switch")}
                 </button>
               )}
@@ -505,7 +538,7 @@ function UsagePanel({
       {onScreen && accounts && accounts.length > 1 && (
         <div className="usage-section usage-task-account">
           <span className="meta grow">{t("accountPick.forTask")}</span>
-          <AccountPicker agent={agent} task={task} value={taskAccount} onPick={pickForTask} />
+          <AccountChoice accounts={accounts} rows={rows} value={taskAccount} onPick={(id) => void pickForTask(id)} />
         </div>
       )}
 

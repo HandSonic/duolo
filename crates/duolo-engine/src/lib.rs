@@ -59,7 +59,7 @@ mod updates;
 pub mod usage;
 mod waiting;
 
-pub use accounts::{account_status, account_token, AccountList, AccountReader, AccountStatus};
+pub use accounts::{account_status, account_token, AccountList, AccountReader, AccountSeen, AccountStatus};
 pub use automation::AutomationDraft;
 pub use changes::LineComment;
 pub use duolo_agent::custom::{CustomAgent, NewAgent};

@@ -21,6 +21,7 @@ import { loadBundledPlugins } from "../lib/bundledPlugins";
 import { loadPlugins } from "../lib/plugins";
 import type { View } from "../App";
 import { WINDOWS } from "../plugins/views";
+import type { ConfirmSpec } from "./Confirm";
 import { loadPluginWindows } from "./PluginGuard";
 import { Sidebar } from "./Sidebar";
 import { TaskContext } from "./TaskContext";
@@ -211,7 +212,13 @@ afterEach(async () => {
 
 async function renderShell(
   usage: AccountUsage | null,
-  options: { running?: number; reported?: ProviderUsage[]; view?: View } = {},
+  options: {
+    running?: number;
+    reported?: ProviderUsage[];
+    view?: View;
+    onConfirm?(spec: ConfirmSpec): void;
+    onError?(err: unknown): void;
+  } = {},
 ) {
   vi.spyOn(api, "accountUsage").mockResolvedValue(usage);
   if (options.reported) vi.spyOn(api, "reportedUsage").mockResolvedValue(options.reported);
@@ -226,7 +233,7 @@ async function renderShell(
             snap={snap}
             preparing={[]}
             cloning={null}
-            onConfirm={() => {}}
+            onConfirm={options.onConfirm ?? (() => {})}
             onOpenSettings={() => {}}
             appUpdate={appUpdate}
             updating={false}
@@ -259,7 +266,7 @@ async function renderShell(
             onAddProject={() => {}}
             onJumpToWaiting={() => {}}
             commands={[]}
-            onError={() => {}}
+            onError={options.onError ?? (() => {})}
           />
           <main className="main">
             <div className="task-main" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
@@ -796,5 +803,94 @@ describe("Sidebar footer and quota balls", () => {
       a.getBoundingClientRect().right >= b.getBoundingClientRect().right ? a : b,
     );
     expect(rightmost.getBoundingClientRect().right).toBeLessThanOrEqual(foot.getBoundingClientRect().right - 3);
+  });
+
+  describe("switching accounts", () => {
+    const onConfirm = vi.fn<(spec: ConfirmSpec) => void>();
+    const onError = vi.fn();
+    /** The panel of a task that started with the first account, while `chosen` is the default now. */
+    const open = async (chosen: string, extra: Partial<Task> = {}, writer: Partial<Agent> = {}) => {
+      onConfirm.mockReset();
+      onError.mockReset();
+      vi.spyOn(api, "setTaskAccount").mockResolvedValue();
+      vi.spyOn(api, "agentAccounts").mockResolvedValue(
+        ["", "/second"].map((id) => ({
+          id, source: id ? "duolo" : "default", email: id ? "b@example.com" : "a@example.com", signedIn: true, chosen: id === chosen,
+        })) as Awaited<ReturnType<typeof api.agentAccounts>>,
+      );
+      const usage = usageOf({ agent: "pool-windows", windows: [win(300, 25)] });
+      vi.spyOn(api, "agentUsage").mockResolvedValue([usage, { ...usage, account: "/second", email: "b@example.com" }]);
+      const show = await renderShell(usage, { onConfirm, onError });
+      const snap = snapshot(1);
+      snap.projects[0].tasks = [{ ...task, startedAccount: "", ...extra, agents: [{ ...agent, ...writer }] }];
+      await show({ kind: "task", task: task.id }, snap);
+      await act(async () => document.querySelector<HTMLElement>(".usage-meter")!.click());
+      await waitFrame();
+    };
+    const pick = async (row: number) => {
+      await act(async () => document.querySelector<HTMLElement>(".account-picker > button")!.click());
+      await act(async () => document.querySelectorAll<HTMLElement>(".account-picker .menu-item")[row].click());
+    };
+
+    it("offers a running task on Auto the default chosen since, and nothing when it uses that", async () => {
+      await open("/second");
+      await pick(0);
+      expect(api.setTaskAccount).not.toHaveBeenCalled();
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      await onConfirm.mock.calls[0][0].run();
+      expect(api.setTaskAccount).toHaveBeenCalledWith(task.id, null, true, { agent: agent.id, account: null, to: "/second", held: null });
+    });
+
+    it("saves an account the task already runs with without asking to switch", async () => {
+      await open("");
+      await pick(0);
+      expect(api.setTaskAccount).not.toHaveBeenCalled();
+      await pick(1);
+      expect(vi.mocked(api.setTaskAccount).mock.calls).toEqual([[task.id, "", false]]);
+      expect(onConfirm).not.toHaveBeenCalled();
+    });
+
+    it("says that what is typed and not sent is lost before switching", async () => {
+      await open("", {}, { inputHeld: true, inputHeldId: 9 });
+      await pick(2);
+      expect(vi.mocked(api.setTaskAccount).mock.calls).toEqual([[task.id, "/second", false]]);
+      const [spec] = onConfirm.mock.calls[0];
+      expect(spec.body).toContain("hasn't been sent");
+      await spec.run();
+      expect(api.setTaskAccount).toHaveBeenLastCalledWith(task.id, "/second", true, { agent: agent.id, account: "/second", to: "/second", held: 9 });
+    });
+
+    it("asks before choosing an account for one that waits, which goes on with it at once, when that loses a draft", async () => {
+      const accountNote: Task["accountNote"] = { kind: "waiting", seq: 1, agent: "pool-windows", until: null };
+      await open("", { accountNote }, { inputHeld: true, inputHeldId: 9 });
+      await pick(2);
+      expect(api.setTaskAccount).not.toHaveBeenCalled();
+      const [spec] = onConfirm.mock.calls[0];
+      expect(spec.body).toContain("waiting for usage");
+      await spec.run();
+      expect(api.setTaskAccount).toHaveBeenCalledWith(task.id, "/second", true, { agent: agent.id, account: null, to: "/second", held: 9 });
+    });
+
+    it("doesn't ask about one that waits with nothing to lose", async () => {
+      await open("", { accountNote: { kind: "waiting", seq: 1, agent: "pool-windows", until: null } });
+      await pick(2);
+      expect(vi.mocked(api.setTaskAccount).mock.calls).toEqual([[task.id, "/second", false]]);
+      expect(onConfirm).not.toHaveBeenCalled();
+    });
+
+    it("names the default just chosen in the task's own choice, also on a host that doesn't tell", async () => {
+      await open("");
+      vi.spyOn(api, "chooseAccount").mockResolvedValue();
+      await act(async () => document.querySelector<HTMLElement>(".usage-other button")!.click());
+      await act(async () => document.querySelector<HTMLElement>(".account-picker > button")!.click());
+      expect(document.querySelector(".account-picker .menu-item")!.textContent).toContain("b@example.com now");
+    });
+
+    it("says when another default couldn't be chosen", async () => {
+      await open("");
+      vi.spyOn(api, "chooseAccount").mockRejectedValue("gone");
+      await act(async () => document.querySelector<HTMLElement>(".usage-other button")!.click());
+      expect(onError).toHaveBeenCalledWith("gone");
+    });
   });
 });

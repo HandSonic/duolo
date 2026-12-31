@@ -1080,13 +1080,26 @@ impl Engine {
         }
         let to = accounts.iter().find(|a| a.id() == account).filter(|_| self.chosen_account_id(&kind) == account);
         let to = to.ok_or(UserError::AccountChanged)?;
-        if self.input_held(key) && !drop_draft {
-            return Err(UserError::TaskChanged.into());
+        self.may_switch(key, to, self.input_held_id(key).filter(|_| drop_draft))?;
+        self.switch_running(key, to)
+    }
+
+    /// Whether the running `key` can go on with account `to`: an error when it would start over there, or when something
+    /// typed in its terminal and not sent would be lost, other than the draft the user agreed to lose ([`Engine::input_held_id`]).
+    pub(crate) fn may_switch(&self, key: AgentKey, to: &Account, agreed: Option<u64>) -> Result<()> {
+        let title = || self.state.task(key.task).map(|task| task.title.clone()).unwrap_or_default();
+        if self.input_held_id(key).is_some_and(|held| agreed != Some(held)) {
+            return Err(UserError::UnsentDraft { task: title() }.into());
         }
         if self.would_start_over(key, to) {
-            let task = self.state.task(key.task).map(|task| task.title.clone()).unwrap_or_default();
-            return Err(UserError::WouldStartOver { task }.into());
+            return Err(UserError::WouldStartOver { task: title() }.into());
         }
+        Ok(())
+    }
+
+    /// The running `key` goes on with account `to` ([`Engine::may_switch`]), told to only when it has something to go on
+    /// with.
+    pub(crate) fn switch_running(&mut self, key: AgentKey, to: &Account) -> Result<()> {
         let tell = if self.accounts.limits.stopped(key).is_some() || self.agent_status(key) != AgentStatus::Idle {
             Tell::GoOn
         } else if self.sessions.get(&key).is_some_and(|session| session.commands_left()) {

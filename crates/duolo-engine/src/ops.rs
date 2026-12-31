@@ -1133,7 +1133,7 @@ pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Comma
                     .map(Some),
                 None => Ok(None),
             };
-            id.and_then(|id| engine.set_task_account(task, id.as_deref(), restart)).map(|()| None)
+            id.and_then(|id| engine.set_task_account(task, id.as_deref(), restart, None)).map(|()| None)
         }
         Command::RestartAgent { task } => {
             duolo_core::process::await_shell_env();
@@ -1736,6 +1736,15 @@ mod tests {
         };
         assert_eq!(slow_calls_held(follow), 0, "going on with the account just chosen");
         lock(&engine).choose_account(&kind, "").unwrap();
+        let mut next = [other.as_str(), ""].into_iter().cycle();
+        let own = || {
+            let account = next.next().unwrap();
+            find_writer(&engine, task);
+            lock(&engine).set_task_account(task, Some(account), true, None).unwrap();
+            assert_eq!(lock(&engine).started_account(key).as_deref(), Some(account));
+        };
+        assert_eq!(slow_calls_held(own), 0, "going on with an account of the task's own");
+        lock(&engine).set_task_account(task, None, false, None).unwrap();
         let to = std::cell::Cell::new("idle");
         let switch = || {
             to.set(if to.get() == "idle" { "other" } else { "idle" });

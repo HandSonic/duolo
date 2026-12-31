@@ -663,6 +663,9 @@ pub struct AgentView {
     /// The terminal input box may hold something Duolo didn't send (the next message goes after it). Left out when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub input_held: bool,
+    /// Which draft that is (`Engine::input_held_id`), for agreeing to lose this one only. Left out without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_held_id: Option<u64>,
     /// A paired phone shows this terminal and may type into it. Left out when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_watching: bool,
@@ -1096,6 +1099,7 @@ pub struct PluginView {
     /// When one of them runs out it says so, and the next takes over by itself (`Plugin::reports_limits`).
     pub switches_accounts: bool,
     /// One can't open another's conversations: going on with another starts a new session (`Plugin::sessions_apart`).
+    /// Only read by desktops of 0.2.54 and 0.2.55, which take a remote host that leaves it out for too old.
     pub sessions_apart: bool,
     /// Settings → AI accounts has something to show or do about its account (`Plugin::has_account`).
     pub has_account: bool,
@@ -1587,6 +1591,7 @@ fn task_view(engine: &mut Engine, task: &Task, project_root: &std::path::Path) -
             background: engine.chat_background(task.key(agent.id)).into_iter().map(Into::into).collect(),
             waiting: engine.waiting_messages(task.key(agent.id)).into_iter().filter_map(waiting_message_view).collect(),
             input_held: engine.input_held(task.key(agent.id)),
+            input_held_id: engine.input_held_id(task.key(agent.id)),
             phone_watching: engine.terminal_watched(task.key(agent.id)),
             phone_fitted: engine.phone_fitted(task.key(agent.id)) && !engine.browser_fitted(task.key(agent.id)),
             browser_fitted: engine.browser_fitted(task.key(agent.id)),

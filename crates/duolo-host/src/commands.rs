@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use duolo_core::{AgentKey, AgentKind, AutomationId, Command, CommandResult, ProjectId, TaskEvent, TaskId};
 use duolo_core::{Permission, Surface, UserError};
-use duolo_engine::{automation, ops, AutomationDraft, LineComment, Size};
+use duolo_engine::{automation, ops, AccountSeen, AutomationDraft, LineComment, Size};
 use serde::{Deserialize, Serialize};
 
 use crate::view::{self, ChatCommandView, DiffView, RewindPointView};
@@ -818,17 +818,18 @@ host_commands! {
     }
 
     /// The account the task's writer uses (an account's folder; none: the one chosen for the agent), from its next
-    /// start, or now when `restart` (docs/design/task-accounts.md).
-    fn set_task_account(host, task: u64, account: Option<String>, restart: bool) -> () {
+    /// start, or now when `restart` (docs/design/task-accounts.md). `seen`: what the user was shown when asked. Not asked
+    /// (a phone, an older desktop), what is typed in its terminal and not sent keeps it where it is.
+    fn set_task_account(host, task: u64, account: Option<String>, restart: bool, seen: Option<AccountSeen>) -> () {
         launches();
         if restart {
             ops::find_writer(&host.engine, TaskId(task));
         }
-        host.engine().set_task_account(TaskId(task), account.as_deref(), restart)
+        host.engine().set_task_account(TaskId(task), account.as_deref(), restart, seen.as_ref())
     }
 
     /// The task's running writer `agent` goes on with `account`, just chosen for its kind. `drop_draft`: the user knows that what is
-    /// typed in its terminal and not sent is lost.
+    /// typed in its terminal and not sent is lost. Only desktops of 0.2.54 and 0.2.55 ask for it, of a host they reach.
     fn follow_chosen_account(host, task: u64, agent: u32, account: String, drop_draft: bool) -> () {
         launches();
         ops::follow_chosen_account(&host.engine, key(task, agent), &account, drop_draft)
