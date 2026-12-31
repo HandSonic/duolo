@@ -112,12 +112,16 @@ pub use duolo_host::{Error, Res};
 
 /// Turns a Tauri error (a background job that panicked, a window that's gone) into a command's error.
 pub(crate) trait OrInternal<T> {
+    #[track_caller]
     fn or_internal(self) -> Res<T>;
 }
 
 impl<T> OrInternal<T> for Result<T, tauri::Error> {
     fn or_internal(self) -> Res<T> {
-        self.map_err(|err| Error::internal(err.to_string()))
+        match self {
+            Ok(value) => Ok(value),
+            Err(err) => Err(Error::internal(err.to_string())),
+        }
     }
 }
 
@@ -1071,6 +1075,7 @@ pub fn refresh_menu(app: &AppHandle) {
         let _ = app.run_on_main_thread(move || {
             if let Err(err) = set_menu(&handle, duolo_core::i18n::locale()) {
                 eprintln!("menu: {err}");
+                duolo_core::errors::failed_std("menu.set", &err);
             }
         });
     }

@@ -661,6 +661,8 @@ impl Hosts {
             None => "closed its output before answering and is still running".to_string(),
         };
         eprintln!("hosts: {} {how}; it printed: {printed:?}", entry.name);
+        let how = if exited.is_some() { "ended" } else { "silent" };
+        duolo_core::errors::failure("hosts.start", "hostNotAnswering", Some(how));
     }
 
     /// Connects the host again after the next wait, unless it was connected, stopped or removed meanwhile, or its
@@ -791,6 +793,7 @@ impl Hosts {
                 cmd.stdin(Stdio::null());
                 if let Err(err) = duolo_core::process::output_tree_within(&mut cmd, Duration::from_secs(30)) {
                     eprintln!("hosts: couldn't end the host in {distro}: {err}");
+                    duolo_core::errors::failed_std("hosts.end", &err);
                 }
             });
         }
@@ -820,7 +823,13 @@ impl Hosts {
     /// The same, waiting at most `timeout`: for the desktop's own loops, which a host that hangs mustn't stop.
     pub fn call_within(&self, id: &str, method: &str, params: Value, timeout: Duration) -> Res<Value> {
         let (host, to) = self.ask(id, method, params)?;
-        self.answer(host, to, timeout)
+        self.answer(host, to, timeout).map_err(|err| {
+            // The report's system is the desktop's. Include the target OS separately when known.
+            match lock(&self.conns).get(id).map(|c| &c.status) {
+                Some(Status::Connected { os, .. }) => err.with_host_os(os),
+                _ => err,
+            }
+        })
     }
 
     /// The same, returning once the request is on its way (see [`Remote::start_call`]). Not yet for what is typed while
@@ -1067,6 +1076,7 @@ impl Hosts {
                     Ok(marked) => marked.as_u64().unwrap_or(0) as usize,
                     Err(err) => {
                         eprintln!("host {}: cannot prepare the restart: {err}", entry.id);
+                        duolo_core::errors::failure("hosts.prepare_restart", err.code(), None);
                         0
                     }
                 })

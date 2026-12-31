@@ -913,8 +913,10 @@ function useTimeline(task: number, kindOf: (agent: number) => string | undefined
     let alive = true;
     let confirmed = { last: 0, items: [] as Item[], earlier: [] as Entry[] };
     let shown = confirmed;
-    const buffered: TaskEvent[] = [];
-    let status: "loading" | "failed" | "live" = "loading";
+    const buffered = new Map<number, TaskEvent>();
+    const spans: { first: number; last: number }[] = [];
+    const bySeq = (a: TaskEvent, b: TaskEvent) => a.seq - b.seq;
+    let status: "loading" | "repairing" | "failed" | "live" = "loading";
     const append = (old: typeof confirmed, events: TaskEvent[]) => {
       let { last, items, earlier } = old;
       for (const e of events) {
@@ -930,49 +932,77 @@ function useTimeline(task: number, kindOf: (agent: number) => string | undefined
       }
       return last === old.last ? old : { last, items, earlier };
     };
+    // Keep only timeline events. Even statuses fill their place in sequence, tracked as contiguous runs.
+    const buffer = (batch: TaskEvent[]) => {
+      for (const e of batch) {
+        if (e.type === "conversation_started" || isItem(e)) buffered.set(e.seq, e);
+        spans.push({ first: e.seq, last: e.seq });
+      }
+      const all = spans.splice(0).sort((a, b) => a.first - b.first);
+      for (const span of all) {
+        const tail = spans[spans.length - 1];
+        if (tail && span.first <= tail.last + 1) tail.last = Math.max(tail.last, span.last);
+        else spans.push(span);
+      }
+    };
     const display = (next: typeof shown) => {
       if (next.items !== shown.items || next.earlier !== shown.earlier) setTimeline(next);
       shown = next;
-      if (status === "live") {
+    };
+    const replay = () => {
+      const next = append(confirmed, [...buffered.values()].sort(bySeq));
+      const tail = spans[spans.length - 1];
+      display(tail && tail.last > next.last ? { ...next, last: tail.last } : next);
+      // A successful history read can still end before the first push. Keep the gap open for a late batch.
+      if (status === "live" && (!tail || tail.first <= confirmed.last + 1)) {
         confirmed = shown;
-        buffered.length = 0;
+        buffered.clear();
+        spans.length = 0;
       }
     };
     setTimeline(shown);
-    // After a failed read, show live events without advancing the next history request past the gap.
-    const unlisten = listen<TaskEvent[]>("task-events", ({ payload }) => {
-      if (!alive) return;
-      if (status !== "live") {
-        // A failed read can leave us buffering until the next reconnect. Keep only what the timeline needs.
-        for (const e of payload) {
-          if (e.task !== task || (e.type !== "conversation_started" && !isItem(e))) continue;
-          if (e.seq > (buffered[buffered.length - 1]?.seq ?? confirmed.last)) buffered.push(e);
-        }
-      }
-      if (status !== "loading") display(append(shown, payload));
-    });
     let generation = 0;
-    const load = () => {
-      status = "loading";
+    const load = (during: "loading" | "repairing") => {
+      status = during;
       const request = ++generation;
       api.taskEvents(task, confirmed.last).catch(() => null).then((events) => {
         if (!alive || status === "live") return;
         // An overlapping read can supply earlier events, but only the latest can release the buffer.
         if (events) confirmed = append(confirmed, events);
         if (request === generation) status = events ? "live" : "failed";
-        if (status !== "loading") display(append(confirmed, buffered));
+        if (status === "failed" || status === "live") replay();
       });
     };
-    load();
+    const unlisten = listen<TaskEvent[]>("task-events", ({ payload }) => {
+      if (!alive) return;
+      // An event from another process can follow our own later one, even in the next batch.
+      const batch = payload.filter((e) => e.task === task && e.seq > confirmed.last).sort(bySeq);
+      if (!batch.length) return;
+      if (status === "live" && !spans.length) {
+        const gap = batch.some((e, i) => e.seq > (batch[i - 1]?.seq ?? confirmed.last) + 1);
+        if (!gap) {
+          confirmed = append(confirmed, batch);
+          return display(confirmed);
+        }
+        load("repairing");
+      }
+      // During a repair or after a failure, show new messages without advancing past the gap.
+      buffer(batch);
+      if (status === "loading") return;
+      if (batch[0].seq <= shown.last) replay();
+      else display(append(shown, batch));
+    });
+    const reload = () => load("loading");
+    reload();
     // What a server's agent said while the connection to it was gone.
     const offConnected = onHostConnected((host) => {
-      if (taskOn(task)?.host === host) load();
+      if (taskOn(task)?.host === host) reload();
     });
-    if (__WEB__) window.addEventListener("duolo:reconnected", load);
+    if (__WEB__) window.addEventListener("duolo:reconnected", reload);
     return () => {
       alive = false;
       offConnected();
-      if (__WEB__) window.removeEventListener("duolo:reconnected", load);
+      if (__WEB__) window.removeEventListener("duolo:reconnected", reload);
       void unlisten.then((stop) => stop());
     };
   }, [task]);

@@ -263,6 +263,116 @@ describe("chat timeline", () => {
     };
   }
 
+  it("keeps an earlier message after a newer local status in the same batch", async () => {
+    const read = vi.mocked(api.taskEvents).mockResolvedValueOnce([said(1, "First")]);
+    const stop = await onServer();
+    try {
+      const status: TaskEvent = { ...event(3), task: remoteId(), type: "status", status: "idle" };
+      const earlier = said(2, "From another process");
+      await act(async () => emit("task-events", [status, earlier, earlier]));
+      expect(shown()).toEqual(["First", "From another process"]);
+      await reconnect();
+      expect(read).toHaveBeenLastCalledWith(remoteId(), 3);
+    } finally {
+      stop();
+    }
+  });
+
+  it("keeps a gap open when history ends before the first buffered message", async () => {
+    let finish = () => {};
+    const read = vi.mocked(api.taskEvents).mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve([said(1, "First")]);
+    }));
+    const stop = await onServer();
+    try {
+      await act(async () => emit("task-events", [said(3, "Third")]));
+      await act(async () => finish());
+      expect(shown()).toEqual(["First", "Third"]);
+      let reads = 0;
+      const status: TaskEvent = { ...event(4), task: remoteId(), type: "status", status: "idle", get seq() { reads++; return 4; } };
+      await act(async () => emit("task-events", [status, said(5, "Fifth")]));
+      reads = 0;
+      await act(async () => emit("task-events", [said(2, "Second")]));
+      expect(reads, "later status events do not accumulate behind a missing message").toBe(0);
+      expect(shown()).toEqual(["First", "Second", "Third", "Fifth"]);
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => emit("task-events", [said(7, "Seventh")]));
+      expect(read).toHaveBeenLastCalledWith(remoteId(), 5);
+    } finally {
+      stop();
+    }
+  });
+
+  it("skips another history read for a status received while loading", async () => {
+    let finish = () => {};
+    const read = vi.mocked(api.taskEvents).mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve([said(1, "First")]);
+    }));
+    const stop = await onServer();
+    try {
+      const status: TaskEvent = { ...event(2), task: remoteId(), type: "status", status: "idle" };
+      await act(async () => emit("task-events", [status]));
+      await act(async () => finish());
+      await act(async () => emit("task-events", [said(3, "Third")]));
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(shown()).toEqual(["First", "Third"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["succeeds", "fails"])("checks a live gap once when a message arrives a batch late and the read %s", async (outcome) => {
+    let finish = () => {};
+    const second = said(2, "Second");
+    const third = said(3, "Third");
+    const read = vi.mocked(api.taskEvents).mockResolvedValueOnce([said(1, "First")])
+      .mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = () => outcome === "succeeds" ? resolve([second]) : reject(new Error("offline"));
+      }));
+    const stop = await onServer();
+    try {
+      await act(async () => emit("task-events", [third, third]));
+      expect(read).toHaveBeenLastCalledWith(remoteId(), 1);
+      expect(shown()).toEqual(["First", "Third"]);
+      await act(async () => emit("task-events", [second, third]));
+      expect(shown()).toEqual(["First", "Second", "Third"]);
+      await act(async () => finish());
+      expect(shown()).toEqual(["First", "Second", "Third"]);
+      await act(async () => emit("task-events", [third, said(4, "Fourth")]));
+      expect(shown()).toEqual(["First", "Second", "Third", "Fourth"]);
+      expect(read).toHaveBeenCalledTimes(2);
+      await reconnect();
+      expect(read).toHaveBeenLastCalledWith(remoteId(), outcome === "succeeds" ? 4 : 1);
+      expect(shown()).toEqual(["First", "Second", "Third", "Fourth"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("orders late messages across batches during a failed read and its retry", async () => {
+    let fail = () => {};
+    const read = vi.mocked(api.taskEvents).mockReturnValueOnce(new Promise((_, reject) => {
+      fail = () => reject(new Error("offline"));
+    })).mockResolvedValueOnce([said(1, "First")]);
+    const stop = await onServer();
+    try {
+      const second = said(2, "Second");
+      const third = said(3, "Third");
+      const fourth = said(4, "Fourth");
+      await act(async () => emit("task-events", [fourth]));
+      await act(async () => emit("task-events", [third, fourth]));
+      await act(async () => fail());
+      expect(shown()).toEqual(["Third", "Fourth"]);
+      await act(async () => emit("task-events", [second, third]));
+      expect(shown()).toEqual(["Second", "Third", "Fourth"]);
+      await reconnect();
+      expect(read).toHaveBeenLastCalledWith(remoteId(), 0);
+      expect(shown()).toEqual(["First", "Second", "Third", "Fourth"]);
+    } finally {
+      stop();
+    }
+  });
+
   it("keeps live messages through a failed history request and fills the gap on reconnect", async () => {
     let fail = () => {};
     const events = [said(1, "Earlier"), said(2, "During load"), said(3, "After load")];

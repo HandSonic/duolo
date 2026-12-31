@@ -6,18 +6,16 @@
 //! an error's text, which may quote a path, a branch or what the user wrote: that goes to `duolo.log` alone. The
 //! exceptions are a panic message that is a literal in the source, and the system's error number in any other.
 
-use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::PanicHookInfo;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::log::Log;
-use crate::reports::Reports;
+use crate::reports::{self, Report, Reports};
 use crate::{Paths, UserError};
 
 /// The records, a line each: the time in UTC, a space, a [`Record`] as JSON.
@@ -29,6 +27,9 @@ const MAX_FRAMES: usize = 64;
 const MAX_NAME: usize = 200;
 /// What was done last, kept for each record.
 const MAX_ACTIONS: usize = 20;
+/// As the server takes them (server/src/reports.ts).
+pub const MAX_FACTS: usize = 16;
+pub const MAX_FACT: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -43,6 +44,10 @@ pub struct Record {
     /// The commands run before it, latest last: their names in the source, never what they were given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
+    /// What it happened with, for finding out why: the agent and its version, how it was started. Words and numbers of
+    /// Duolo's own choosing, with stable categories used by reports::identity.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub facts: BTreeMap<String, String>,
     #[serde(flatten)]
     pub error: Error,
 }
@@ -57,6 +62,7 @@ impl Record {
             arch: std::env::consts::ARCH.into(),
             program,
             actions: Vec::new(),
+            facts: BTreeMap::new(),
             error,
         }
     }
@@ -162,8 +168,29 @@ struct Recorder {
     program: Program,
     log: Log,
     reports: Reports,
-    /// How often each error happened in this run.
-    seen: Mutex<HashMap<u64, u32>>,
+    /// One log line per distinct error. Frequent repeats share a single delta until the writer wakes up.
+    seen: Mutex<HashMap<u64, Seen>>,
+}
+
+#[derive(Debug)]
+struct Seen {
+    priority: u8,
+    pending: Option<Delta>,
+}
+
+#[derive(Debug)]
+struct Delta {
+    report: Report,
+    era: u32,
+}
+
+impl Delta {
+    fn save(self, recorder: &Recorder) {
+        let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        if self.era == ERA.load(Ordering::SeqCst) {
+            recorder.reports.put(self.report);
+        }
+    }
 }
 
 impl Recorder {
@@ -171,39 +198,84 @@ impl Recorder {
         Self { program, log: Log::new(&paths.logs(), FILE), reports: Reports::new(paths), seen: Mutex::default() }
     }
 
-    fn record(&self, error: Error) {
-        let mut hasher = DefaultHasher::new();
-        error.hash(&mut hasher);
-        let times = {
-            // Never waits: a panic hook that did could hang the thread that panicked.
-            let mut seen = match self.seen.try_lock() {
-                Ok(seen) => seen,
-                Err(TryLockError::Poisoned(seen)) => seen.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
-            };
-            if seen.len() >= MAX_PER_RUN && !seen.contains_key(&hasher.finish()) {
+    fn record(&self, error: Error, facts: BTreeMap<String, String>) {
+        let record = Record { facts, ..Record::new(self.program, error) };
+        let id = reports::identity(&record);
+        let priority = reports::priority(&record.error);
+        let queue = QUEUE.get().filter(|_| matches!(record.error, Error::Failure { .. } | Error::Ui(_)));
+        let era = ERA.load(Ordering::SeqCst);
+        let mut displaced = None;
+        let mut seen = match self.seen.try_lock() {
+            Ok(seen) => seen,
+            Err(TryLockError::Poisoned(seen)) => seen.into_inner(),
+            Err(TryLockError::WouldBlock) if matches!(record.error, Error::Panic { .. }) => {
+                // A panic may be on the very thread that holds this lock.
+                self.keep(&record, 1, true, era);
                 return;
             }
-            let times = seen.entry(hasher.finish()).or_default();
-            *times = times.saturating_add(1);
-            *times
+            Err(TryLockError::WouldBlock) => self.seen.lock().unwrap_or_else(|e| e.into_inner()),
         };
-        // Counted on disk the 1st, 2nd, 4th, 8th time and so on, so one in every frame hardly writes.
-        if !times.is_power_of_two() {
+        if seen.len() >= MAX_PER_RUN && !seen.contains_key(&id) {
+            let Some((&victim, _)) =
+                seen.iter().filter(|(_, entry)| entry.priority < priority).min_by_key(|(_, entry)| entry.priority)
+            else {
+                return;
+            };
+            displaced = seen.remove(&victim).and_then(|entry| entry.pending);
+        }
+        let first = !seen.contains_key(&id);
+        let entry = seen.entry(id).or_insert(Seen { priority, pending: None });
+        if let Some(queue) = queue.filter(|_| !first) {
+            let day = reports::today();
+            if let Some(delta) = &mut entry.pending {
+                if delta.era == era && delta.report.day == day {
+                    delta.report.count = delta.report.count.saturating_add(1);
+                    return;
+                }
+                displaced = entry.pending.take();
+            }
+            let report = Report { day, count: 1, record: Record { actions: actions(), ..record } };
+            entry.pending = Some(Delta { report, era });
+            drop(seen);
+            if let Some(delta) = displaced {
+                let _ = queue.send(Job::Save(Box::new(delta)));
+            }
+            let _ = queue.send(Job::Wake);
             return;
         }
-        let record = Record { actions: actions(), ..Record::new(self.program, error) };
-        self.keep(&record, times - times / 2, times == 1);
+        drop(seen);
+        if let Some(delta) = displaced {
+            if let Some(queue) = QUEUE.get() {
+                let _ = queue.send(Job::Save(Box::new(delta)));
+            }
+        }
+        self.keep(&Record { actions: actions(), ..record }, 1, first, era);
     }
 
-    fn keep(&self, record: &Record, count: u32, log: bool) {
-        // A panic may end the process at once, so only what Duolo goes on after is left for the thread.
-        let later = QUEUE.get().filter(|_| matches!(record.error, Error::Failure { .. }));
-        let job = || Job::Keep { record: Box::new(record.clone()), count, log, era: ERA.load(Ordering::SeqCst) };
-        if later.is_none_or(|queue| queue.send(job()).is_err()) {
-            self.write(record, log);
-            self.reports.add(record, count);
+    fn flush(&self) {
+        let pending: Vec<_> = self
+            .seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values_mut()
+            .filter_map(|entry| entry.pending.take())
+            .collect();
+        for delta in pending {
+            delta.save(self);
         }
+    }
+
+    fn keep(&self, record: &Record, count: u32, log: bool, era: u32) {
+        // A panic may end the process at once. Command failures can wait for the writer.
+        if let Some(queue) = QUEUE.get().filter(|_| matches!(record.error, Error::Failure { .. })) {
+            let report = Report { day: reports::today(), count, record: record.clone() };
+            let delta = Box::new(Delta { report, era });
+            if queue.send(Job::First(delta)).is_ok() {
+                return;
+            }
+        }
+        self.write(record, log);
+        self.reports.add(record, count);
     }
 
     fn write(&self, record: &Record, log: bool) {
@@ -241,12 +313,9 @@ pub fn program() -> Option<Program> {
 }
 
 enum Job {
-    Keep {
-        record: Box<Record>,
-        count: u32,
-        log: bool,
-        era: u32,
-    },
+    First(Box<Delta>),
+    Save(Box<Delta>),
+    Wake,
     /// Everything before it is saved.
     Settled(mpsc::Sender<()>),
 }
@@ -257,16 +326,30 @@ pub fn write_behind() {
     let Some(recorder) = RECORDER.get() else { return };
     let (queue, jobs) = mpsc::channel();
     let work = move || {
-        for job in jobs {
+        let mut deadline: Option<Instant> = None;
+        loop {
+            // No polling while idle and no unbounded delay during a stream of failures.
+            let job = match deadline {
+                None => jobs.recv().ok(),
+                Some(at) if Instant::now() >= at => None,
+                Some(at) => jobs.recv_timeout(at.saturating_duration_since(Instant::now())).ok(),
+            };
             match job {
-                Job::Keep { record, count, log, era } => {
-                    recorder.write(&record, log);
-                    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-                    if era == ERA.load(Ordering::SeqCst) {
-                        recorder.reports.add(&record, count);
-                    }
+                Some(Job::First(delta)) => {
+                    recorder.write(&delta.report.record, true);
+                    delta.save(recorder);
                 }
-                Job::Settled(done) => drop(done.send(())),
+                Some(Job::Save(delta)) => delta.save(recorder),
+                Some(Job::Wake) => {
+                    deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                }
+                Some(Job::Settled(done)) => {
+                    recorder.flush();
+                    deadline = None;
+                    let _ = done.send(());
+                }
+                None if deadline.take().is_some() => recorder.flush(),
+                None => break,
             }
         }
     };
@@ -292,8 +375,12 @@ pub fn forget(reports: &Reports) {
 
 /// Nothing happens before [`install`].
 fn record(error: Error) {
+    record_with(error, BTreeMap::new());
+}
+
+fn record_with(error: Error, facts: BTreeMap<String, String>) {
     if let Some(recorder) = RECORDER.get() {
-        recorder.record(error);
+        recorder.record(error, facts);
     }
 }
 
@@ -302,18 +389,137 @@ pub fn ui(error: UiError) {
     record(Error::Ui(bounded(error)));
 }
 
+/// A browser can supply its own JSON, so retain only recognized classes and positions in built scripts.
+/// Function names and exception text are not needed to look up the source maps.
+pub fn web_ui(mut error: UiError) {
+    if !matches!(
+        error.name.as_str(),
+        "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" | "URIError" | "AggregateError" | "DOMException"
+    ) {
+        error.name = "Error".into();
+    }
+    for frames in [&mut error.frames, &mut error.components] {
+        frames.retain_mut(|frame| {
+            frame.name = None;
+            frame.file.ends_with(".js")
+                && frame.file.len() <= MAX_NAME
+                && frame.file.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        });
+    }
+    record_with(Error::Ui(bounded(error)), BTreeMap::from([("host".into(), "web".into())]));
+}
+
+/// Something an error happened with ([`Record::facts`]): its name, and a word or number.
+pub type Fact = (&'static str, String);
+
+/// A location in Duolo source, with no build directory, user path or third-party module name.
+#[track_caller]
+pub fn site() -> Option<String> {
+    let location = std::panic::Location::caller();
+    let file = source_path(location.file());
+    let (root, rest) = file.split_once('/')?;
+    if !matches!(root, "crates" | "plugins") {
+        return None;
+    }
+    let (package, source) = rest.split_once("/src/")?;
+    let module = source.strip_suffix(".rs")?.replace('/', ".");
+    let at = format!("{package}.{module}:{}", location.line());
+    is_fact(&at).then_some(at)
+}
+
 /// Records that `name` (as the source calls it) failed with `err`, of which only the kind is kept.
+#[track_caller]
 pub fn failed(name: &str, err: &anyhow::Error) {
+    failed_with(name, err, Vec::new());
+}
+
+/// As [`failed`], with what it happened with.
+#[track_caller]
+pub fn failed_with(name: &str, err: &anyhow::Error, mut facts: Vec<Fact>) {
     let user = err.chain().find_map(|e| e.downcast_ref::<UserError>());
-    failure(name, user.map_or("internal", |e| e.code()), cause(err).as_deref());
+    let os_error = err.chain().find_map(|e| e.downcast_ref::<std::io::Error>()?.raw_os_error());
+    facts.extend(os_error.map(|code| ("os_error", code.to_string())));
+    failure_with(name, user.map_or("internal", |e| e.code()), cause(err).as_deref(), facts);
+}
+
+/// [`failed`] for an error that is no `anyhow` one.
+#[track_caller]
+pub fn failed_std(name: &str, err: &(dyn std::error::Error + 'static)) {
+    let io = std::iter::successors(Some(err), |e| e.source()).find_map(|e| e.downcast_ref::<std::io::Error>());
+    let cause = io.map(|io| format!("io.{:?}", io.kind()));
+    let os_error = io.and_then(|io| io.raw_os_error()).map(|code| ("os_error", code.to_string()));
+    failure_with(name, "internal", cause.as_deref(), os_error.into_iter().collect());
 }
 
 /// As [`failed`], with the kind already told.
+#[track_caller]
 pub fn failure(name: &str, code: &str, cause: Option<&str>) {
+    failure_with(name, code, cause, Vec::new());
+}
+
+/// As [`failure`], with what it happened with. A fact that isn't a word or number is left out.
+#[track_caller]
+pub fn failure_with(name: &str, code: &str, cause: Option<&str>, mut facts: Vec<Fact>) {
+    if code == "internal" && !facts.iter().any(|(name, _)| *name == "site") && !name.starts_with("command.") {
+        facts.extend(site().map(|at| ("site", at)));
+    }
     if is_name(name) && is_name(code) {
         let cause = cause.filter(|cause| is_name(cause)).map(Into::into);
-        record(Error::Failure { name: name.into(), code: code.into(), cause });
+        let facts = facts.into_iter().filter(|(name, value)| is_name(name) && is_fact(value)).take(MAX_FACTS);
+        let facts = facts.map(|(name, value)| (name.to_string(), value)).collect();
+        record_with(Error::Failure { name: name.into(), code: code.into(), cause }, facts);
     }
+}
+
+/// What a program's last words may say, and the word an error record has for it. The first that fits counts. One with
+/// capitals is a name: found as it is written and whole, so `EACCES` isn't in `checkFileAccess`.
+const REASONS: &[(&str, &str)] = &[
+    ("file is not a database", "database_broken"),
+    ("database disk image is malformed", "database_broken"),
+    ("database is locked", "database_locked"),
+    ("configuration is invalid", "config_invalid"),
+    ("config file at", "config_invalid"),
+    ("invalid config", "config_invalid"),
+    ("ERR_DLOPEN_FAILED", "library_broken"),
+    ("cannot find module", "module_missing"),
+    ("ERR_MODULE_NOT_FOUND", "module_missing"),
+    ("unsupported engine", "runtime_unsupported"),
+    ("SyntaxError", "syntax_error"),
+    ("heap out of memory", "out_of_memory"),
+    ("ENOSPC", "disk_full"),
+    ("no space left on device", "disk_full"),
+    ("EACCES", "permission_denied"),
+    ("EPERM", "permission_denied"),
+    ("permission denied", "permission_denied"),
+    ("EADDRINUSE", "port_in_use"),
+    ("command not found", "command_missing"),
+    ("unknown option", "bad_argument"),
+    ("unknown argument", "bad_argument"),
+    ("unexpected argument", "bad_argument"),
+    ("ENOENT", "file_missing"),
+    ("no such file or directory", "file_missing"),
+    ("TypeError", "type_error"),
+    ("ReferenceError", "reference_error"),
+];
+
+/// Facts told by what a program said as it failed: a word of [`REASONS`], and the version of Node, which ends what it
+/// says of an exception with it. Nothing of the text itself is kept.
+pub fn said_facts(said: &str) -> Vec<Fact> {
+    let said = &crate::text::strip_ansi(said);
+    let lower = said.to_lowercase();
+    let reason = REASONS
+        .iter()
+        .find(|(words, _)| match words.contains(char::is_uppercase) {
+            true => said.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| word == *words),
+            false => lower.contains(words),
+        })
+        .map(|(_, reason)| reason.to_string());
+    let node = said.lines().rev().find_map(|line| {
+        let version = line.trim().strip_prefix("Node.js v")?;
+        let number = version.split('.').count() == 3 && version.chars().all(|c| c.is_ascii_digit() || c == '.');
+        number.then(|| version.to_string())
+    });
+    [("reason", reason), ("node_version", node)].into_iter().filter_map(|(name, value)| Some((name, value?))).collect()
 }
 
 /// Records a crash of an earlier run that the system reported (`duolo-app/src/crashes.rs`), in the version that ran.
@@ -335,13 +541,75 @@ fn earlier(version: Option<String>, error: Error) {
     if let Some(recorder) = RECORDER.get() {
         let record = Record::new(recorder.program, error);
         let version = version.unwrap_or_else(|| record.version.clone());
-        recorder.keep(&Record { version, ..record }, 1, true);
+        recorder.keep(&Record { version, ..record }, 1, true, ERA.load(Ordering::SeqCst));
     }
+}
+
+/// Git's commands as Duolo runs them, the only words of a failed one that are kept: the rest names files and branches.
+const GIT: [&str; 42] = [
+    "add",
+    "apply",
+    "branch",
+    "cat-file",
+    "check-ignore",
+    "check-ref-format",
+    "checkout",
+    "clone",
+    "commit",
+    "commit-tree",
+    "config",
+    "diff",
+    "diff-files",
+    "diff-tree",
+    "fetch",
+    "for-each-ref",
+    "gc",
+    "init",
+    "log",
+    "ls-files",
+    "ls-remote",
+    "ls-tree",
+    "merge",
+    "merge-base",
+    "merge-tree",
+    "mv",
+    "push",
+    "read-tree",
+    "rebase",
+    "remote",
+    "restore",
+    "rev-list",
+    "rev-parse",
+    "show",
+    "stash",
+    "status",
+    "symbolic-ref",
+    "update-index",
+    "update-ref",
+    "var",
+    "worktree",
+    "write-tree",
+];
+
+/// The git command of `args`: the first word after git's own options. Any later one may be the user's.
+fn git_command(args: &str) -> &'static str {
+    let mut words = args.split_whitespace();
+    while let Some(word) = words.next() {
+        match word {
+            "-c" | "-C" => drop(words.next()),
+            option if option.starts_with('-') => {}
+            _ => return GIT.iter().find(|known| **known == word).copied().unwrap_or("other"),
+        }
+    }
+    "other"
 }
 
 /// The kind of error at the bottom of `err`, without its text.
 pub fn cause(err: &anyhow::Error) -> Option<String> {
     err.chain().find_map(|e| {
+        if let Some(UserError::GitFailed { command, .. }) = e.downcast_ref::<UserError>() {
+            return Some(format!("git.{}", git_command(command)));
+        }
         if let Some(io) = e.downcast_ref::<std::io::Error>() {
             return Some(format!("io.{:?}", io.kind()));
         }
@@ -374,6 +642,11 @@ fn is_name(text: &str) -> bool {
     text.len() <= 80
         && text.starts_with(|c: char| c.is_ascii_alphabetic())
         && text.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
+}
+
+/// A word or number: no spaces and no slashes, so no sentence and no path.
+fn is_fact(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_FACT && text.chars().all(|c| c.is_ascii_alphanumeric() || "_.:+-".contains(c))
 }
 
 fn panic_error(info: &PanicHookInfo<'_>) -> Error {
@@ -537,15 +810,64 @@ mod tests {
     }
 
     #[test]
+    fn a_git_failure_is_named_by_its_command_not_by_the_users_words() {
+        assert_eq!(git_command("commit -q -m Show status in the log"), "commit");
+        assert_eq!(git_command("-c core.quotepath=off --no-pager diff --stat"), "diff");
+        assert_eq!(git_command("my-alias status"), "other");
+        assert_eq!(git_command(""), "other");
+    }
+
+    #[test]
+    fn keeps_what_it_happened_with_and_no_text() {
+        for fact in ["codex", "0.180.0", "npm_shim", "2.1.0-beta+1", "255"] {
+            assert!(is_fact(fact), "{fact}");
+        }
+        for text in ["", "C:\\Users\\someone", "/home/someone", "my project", &"x".repeat(41)] {
+            assert!(!is_fact(text), "{text}");
+        }
+        let git = |command: &str| {
+            let failed = UserError::GitFailed { command: command.into(), detail: "secret".into() };
+            cause(&anyhow::Error::from(failed).context("making the task"))
+        };
+        assert_eq!(git("worktree add /home/someone/x -b secret").as_deref(), Some("git.worktree"));
+        assert_eq!(git("-c core.editor=true rebase secret").as_deref(), Some("git.rebase"));
+        assert_eq!(git("secret").as_deref(), Some("git.other"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let recorder = Recorder::new(&paths, Program::App);
+        let failure = || Error::Failure { name: "agent.start".into(), code: "internal".into(), cause: None };
+        let version = |v: &str| BTreeMap::from([("agent_version".to_string(), v.to_string())]);
+        recorder.record(failure(), version("1.0.0"));
+        recorder.record(failure(), version("2.0.0"));
+        let written = read(&paths);
+        assert_eq!(written.len(), 1, "the same error");
+        assert_eq!(written[0].facts, version("1.0.0"));
+    }
+
+    #[test]
+    fn tells_why_a_program_failed_without_its_words() {
+        let node = "file:///Users/someone/pi/all.js:12\nSyntaxError: Unexpected token 'with'\n\nNode.js v18.19.1\n";
+        assert_eq!(said_facts(node), [("reason", "syntax_error".into()), ("node_version", "18.19.1".into())]);
+        let config = "\u{1b}[91mError: \u{1b}[0mConfiguration is invalid at /Users/someone/opencode.json";
+        assert_eq!(said_facts(config), [("reason", "config_invalid".to_string())]);
+        let access = "TypeError: Cannot read properties of undefined\n    at checkFileAccess (/x.js:1:2)";
+        assert_eq!(said_facts(access), [("reason", "type_error".to_string())]);
+        assert_eq!(said_facts("\u{1b}[91mTypeError\u{1b}[0m: x"), [("reason", "type_error".to_string())]);
+        assert_eq!(said_facts("Error: EACCES, open"), [("reason", "permission_denied".to_string())]);
+        assert_eq!(said_facts("secret\nNode.js v18 of someone\nNode.js v1.2.secret"), []);
+    }
+
+    #[test]
     fn writes_the_same_error_once_and_stops_at_the_limit() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         let recorder = Recorder::new(&paths, Program::App);
-        recorder.record(Error::Ui(ui_error(1)));
-        recorder.record(Error::Ui(ui_error(1)));
+        recorder.record(Error::Ui(ui_error(1)), BTreeMap::new());
+        recorder.record(Error::Ui(ui_error(1)), BTreeMap::new());
         assert_eq!(read(&paths).len(), 1);
         for line in 2..500 {
-            recorder.record(Error::Ui(ui_error(line)));
+            recorder.record(Error::Ui(ui_error(line)), BTreeMap::new());
         }
         assert_eq!(read(&paths).len(), MAX_PER_RUN);
     }
@@ -555,8 +877,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         let recorder = Recorder::new(&paths, Program::App);
-        (0..9).for_each(|_| recorder.record(Error::UncleanExit));
-        assert_eq!(Reports::new(&paths).take().iter().map(|r| r.count).collect::<Vec<_>>(), [8]);
+        (0..9).for_each(|_| recorder.record(Error::UncleanExit, BTreeMap::new()));
+        assert_eq!(Reports::new(&paths).take().iter().map(|r| r.count).collect::<Vec<_>>(), [9]);
     }
 
     #[test]

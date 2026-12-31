@@ -143,8 +143,14 @@ pub fn send_findings(
 /// Finds what a review by `kind` (the task's own reviewer when None) runs, before the lock is taken to start it.
 pub fn find_reviewer(engine: &Mutex<Engine>, task: TaskId, kind: Option<&AgentKind>) {
     // Bound first: the lock is let go here.
-    let programs = lock(engine).review_programs(task, kind);
+    let (programs, kind) = {
+        let engine = lock(engine);
+        (engine.review_programs(task, kind), kind.cloned().or_else(|| engine.reviewer_of(task).ok()))
+    };
     programs.iter().for_each(duolo_core::process::find_before_start);
+    if let Some(kind) = kind {
+        share_account_files(engine, &kind);
+    }
 }
 
 /// [`Engine::start_self_review`], what it runs found before the lock is taken.
@@ -176,8 +182,7 @@ pub fn review_with(
         engine.available_agent(&AgentKind(kind.clone()))?;
     }
     if let Some(kind) = reviewer.map(AgentKind) {
-        engine.set_reviewer(task, kind.clone())?;
-        engine.set_default_reviewer(kind)?;
+        engine.pick_reviewer(task, kind)?;
     }
     engine.start_review_with(task, reason, focus)
 }
@@ -231,6 +236,12 @@ fn local_base(engine: &Mutex<Engine>, project: &ProjectId, opts: &TaskOptions) -
         }
     }
     if let Some(repo) = repo {
+        // With no base chosen the task starts from the repository's current branch, as `look` would default it. Naming
+        // it here lets `tracked_base` fetch and fast-forward it first, so a new task begins from what is on the remote
+        // now rather than a local copy that may be behind.
+        if ready.base.as_deref().map(str::trim).is_none_or(str::is_empty) {
+            ready.base = duolo_git::current_branch(&repo).ok();
+        }
         if let Some(local) = tracked_base(&repo, ready.base.clone().as_deref(), chosen)? {
             ready.base = Some(local);
         }
@@ -255,6 +266,14 @@ fn tracked_base(repo: &Path, base: Option<&str>, chosen: Option<&str>) -> Result
         return Ok(None);
     };
     if !duolo_git::has_commits(repo) {
+        return Ok(None);
+    }
+    // A local base branch that follows a remote is refreshed in place before the task starts from it: its upstream is
+    // fetched and the branch fast-forwarded to it, so the task begins from what is on the remote now, not a local copy
+    // that may be behind. The branch keeps its name and base (the task already starts from it), and is left as it is
+    // when it tracks no remote or cannot be fast-forwarded; see [`duolo_git::refresh_tracking_base`].
+    if duolo_git::branch_exists(repo, base) {
+        duolo_git::refresh_tracking_base(repo, base)?;
         return Ok(None);
     }
     // The local branch that will track the base is made only when the task's branch can be made next to it, as git
@@ -1202,10 +1221,8 @@ pub fn execute_from(engine: &Mutex<Engine>, origin: Option<&str>, command: Comma
         Ok(task) => CommandResult { ok: true, task, error: None, url, ..Default::default() },
         Err(err) => {
             let user = err.chain().find_map(|e| e.downcast_ref::<UserError>());
-            if user.is_none() {
-                // The answer says only `internal`: what it was is known here alone.
-                eprintln!("{name}: {err:#}");
-            }
+            // The answer says only what kind it was: the rest is known here alone.
+            eprintln!("{name}: {err:#}");
             duolo_core::errors::failed(&name, &err);
             let code = user.map_or("internal", UserError::code);
             let params =
@@ -1445,10 +1462,20 @@ fn make_ready(engine: &Mutex<Engine>, key: AgentKey, either: bool) {
 
 /// Which release of `kind` runs in the task, also for one that isn't in it yet (`release.rs`).
 fn make_kind_ready(engine: &Mutex<Engine>, task: TaskId, kind: &AgentKind) {
+    share_account_files(engine, kind);
     let ask = lock(engine).release_ask(task, kind);
     if let Some(ask) = ask {
         let answer = ask.answer();
         lock(engine).learned(ask, answer);
+    }
+}
+
+/// What the config shared by the accounts of `kind` names, there for each of them.
+fn share_account_files(engine: &Mutex<Engine>, kind: &AgentKind) {
+    // Bound first: the lock is let go here.
+    let reader = lock(engine).account_reader(kind);
+    if let Ok(reader) = reader {
+        reader.share_named_files();
     }
 }
 
@@ -1476,6 +1503,7 @@ fn place_session(engine: &Mutex<Engine>, key: AgentKey) {
     let Some(account) = session.find() else { return };
     if let Err(err) = lock(engine).place_session(key, &session.id, &account) {
         eprintln!("cannot note the account of a session: {err:#}");
+        duolo_core::errors::failed("accounts.place", &err);
     }
 }
 
@@ -2393,6 +2421,72 @@ mod tests {
         lock(&engine).close_task(id).unwrap();
         create_task(&engine, &project, "Three", &right_on("origin/topic")).unwrap();
         assert_eq!(rev(&root, "topic"), rev(&root, "origin/topic"));
+        lock(&engine).shutdown();
+    }
+
+    /// A new task whose base is a local branch that follows a remote fetches and fast-forwards it first, so it starts
+    /// from what is on the remote now and the local branch is brought up to date as well.
+    #[test]
+    fn a_new_task_fast_forwards_the_local_base_branch_to_the_remote() {
+        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+        let root = engine.state().project(&project).unwrap().root.clone();
+        let upstream = dir.path().join("upstream.git");
+        git(&root, &["branch", "-M", "main"]);
+        git(dir.path(), &["clone", "-q", "--bare", &root.to_string_lossy(), &upstream.to_string_lossy()]);
+        git(&root, &["remote", "add", "origin", &upstream.to_string_lossy()]);
+        // Local `main` tracks `origin/main`.
+        git(&root, &["push", "-q", "-u", "origin", "main"]);
+        // The remote's `main` moves ahead through another clone; the repo has not fetched it.
+        let other = dir.path().join("other");
+        git(dir.path(), &["clone", "-q", &upstream.to_string_lossy(), &other.to_string_lossy()]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "more"];
+        git(&other, &commit);
+        git(&other, &["push", "-q", "origin", "main"]);
+        let behind = rev(&root, "main");
+        let engine = Mutex::new(engine);
+
+        // No base chosen: the task starts from `main`, fetched and fast-forwarded before it does.
+        let id = create_task(&engine, &project, "Add a field", &TaskOptions::default()).unwrap();
+        let task = lock(&engine).state().task(id).unwrap().clone();
+        assert_eq!(task.base, "main");
+        let ahead = rev(&root, "origin/main");
+        assert_ne!(behind, ahead, "the remote was ahead to begin with");
+        assert_eq!(rev(&root, "main"), ahead, "local main was fast-forwarded to the remote");
+        assert_eq!(rev(&task.worktree, "HEAD"), ahead, "the task starts from the remote tip");
+        lock(&engine).shutdown();
+    }
+
+    /// A base branch whose name differs from the upstream it follows (`dev` tracking `origin/main`) is fast-forwarded
+    /// in place: the task keeps that branch as its base rather than switching to a branch named after the remote.
+    #[test]
+    fn a_base_that_follows_a_differently_named_remote_is_refreshed_in_place() {
+        let (dir, engine, project) = crate::engine::tests::engine_with_repo();
+        let root = engine.state().project(&project).unwrap().root.clone();
+        let upstream = dir.path().join("upstream.git");
+        git(&root, &["branch", "-M", "main"]);
+        git(dir.path(), &["clone", "-q", "--bare", &root.to_string_lossy(), &upstream.to_string_lossy()]);
+        git(&root, &["remote", "add", "origin", &upstream.to_string_lossy()]);
+        git(&root, &["push", "-q", "-u", "origin", "main"]);
+        // `dev` follows `origin/main`, under a different name.
+        git(&root, &["branch", "dev"]);
+        git(&root, &["branch", "-q", "--set-upstream-to=origin/main", "dev"]);
+        let main_before = rev(&root, "main");
+        // The remote's `main` moves ahead.
+        let other = dir.path().join("other");
+        git(dir.path(), &["clone", "-q", &upstream.to_string_lossy(), &other.to_string_lossy()]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "more"];
+        git(&other, &commit);
+        git(&other, &["push", "-q", "origin", "main"]);
+        let engine = Mutex::new(engine);
+
+        let opts = TaskOptions { base: Some("dev".into()), ..Default::default() };
+        let id = create_task(&engine, &project, "Add a field", &opts).unwrap();
+        let task = lock(&engine).state().task(id).unwrap().clone();
+        let ahead = rev(&root, "origin/main");
+        assert_eq!(task.base, "dev", "the base stays the branch the user chose, not one named after the remote");
+        assert_eq!(rev(&root, "dev"), ahead, "dev itself was fast-forwarded to the remote");
+        assert_eq!(rev(&root, "main"), main_before, "a differently named branch is left where it was");
+        assert_eq!(rev(&task.worktree, "HEAD"), ahead, "the task starts from the remote tip");
         lock(&engine).shutdown();
     }
 

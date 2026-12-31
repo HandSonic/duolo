@@ -318,6 +318,7 @@ struct Traced {
 /// `asked`: when Duolo began to wait for it.
 fn traced(connection: &Connection, secrets: &Secrets, op: &Operation, access: Access, asked: Instant) -> Traced {
     trace::start();
+    let _doing = duolo_plugin_api::native::doing(connection.target.driver().kind);
     let mut cause = None;
     // A driver may give up on an answer it doesn't expect with a panic, which would end without a word to the user.
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

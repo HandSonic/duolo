@@ -122,6 +122,7 @@ pub fn serve(input: impl BufRead, output: impl std::io::Write + Send + 'static, 
 impl Server {
     /// Starts the background loops, and the agents that were running when the host restarted to update.
     pub fn start(host: Arc<HostState>, light: bool) -> Arc<Self> {
+        duolo_core::log::keep_notes();
         let server = Arc::new(Self {
             host,
             client: Mutex::default(),
@@ -305,8 +306,18 @@ impl Server {
                 }
                 // Answered even when it panics: the desktop would wait for minutes.
                 let work = || {
+                    let known = if desktop {
+                        commands::METHODS.contains(&method.as_str())
+                    } else {
+                        crate::viewer::allowed(&method) || matches!(method.as_str(), "attach" | "write" | "resize")
+                    };
+                    if known && !crate::QUIET_COMMANDS.contains(&method.as_str()) {
+                        duolo_core::errors::action(&method);
+                    }
                     let work = std::panic::AssertUnwindSafe(|| match &viewer {
-                        Some(viewer) => server.handle_viewer(viewer, &method, params),
+                        Some(viewer) => server
+                            .handle_viewer(viewer, &method, params)
+                            .inspect_err(|err| err.record_viewer_failure(&method)),
                         None => server.handle(&out, &tunnels, &method, params),
                     });
                     let panicked = |_| Err(Error::internal(format!("{method} panicked")));
@@ -350,6 +361,7 @@ impl Server {
                 Ok(message) => message,
                 Err(err) => {
                     eprintln!("serve: unreadable message: {err}");
+                    duolo_core::errors::failed_std("serve.message", &err);
                     continue;
                 }
             };

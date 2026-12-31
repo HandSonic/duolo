@@ -5,7 +5,7 @@ vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(), listen: vi.fn() }));
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Automation, Snapshot, Task } from "./api";
+import { api, type Automation, type Snapshot, type Task } from "./api";
 import { REMOTE_BASE, hostIndex, merge, projectOn, remapAutomations, remoteProject, remoteTask, fromUnc, resetHosts, route, sameHost, setHostStatus, setRemote, taskOn, folderOnHost, onWindowsDrive, syncHost, knownHosts, followHosts, hosts } from "./hosts";
 
 function task(id: number, extra: Partial<Task> = {}): Task {
@@ -307,4 +307,28 @@ it("sends what is typed for a remote task in order, one call at a time, and drop
   void type("c");
   await settled();
   expect(calls[5].args.data).toBe("c");
+
+  calls[5].end();
+  await settled();
+
+  // An agent that ended refuses what the mouse does on its last screen: what is typed into another one still goes.
+  const refused = [type("d"), type("e")].map((p) => p.then(() => "ok", () => "lost"));
+  const elsewhere = route("write", { task, agent: 1, data: "ls" })!;
+  await settled();
+  calls[6].end({ code: "agentNotRunning" });
+  expect(await Promise.all(refused)).toEqual(["lost", "lost"]);
+  await settled();
+  expect(calls[7].args).toMatchObject({ agent: 1, data: "ls" });
+  calls[7].end();
+  await elsewhere;
+  expect(calls).toHaveLength(8);
+});
+
+it("asks for a server's file with the task's number there", async () => {
+  vi.mocked(invoke).mockResolvedValue({});
+  const host = "ssh:dev@server";
+  await api.viewDocument("a.rs", { worktree: "/work", host }, { terminal: { task: remoteTask(host, 7), agent: 2 } });
+  expect(invoke).toHaveBeenLastCalledWith("view_document", expect.objectContaining({ host, task: 7, agent: 2 }));
+  await api.viewDocument("a.rs", { worktree: "/work", host: undefined }, { terminal: { task: 7, agent: 2 } });
+  expect(invoke).toHaveBeenLastCalledWith("view_document", expect.objectContaining({ task: 7, agent: 2 }));
 });
