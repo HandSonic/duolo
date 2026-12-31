@@ -23,31 +23,43 @@ export function usageLine(t: ReturnType<typeof useI18n>["t"], locale: string, us
   return compactSummaryText(t, usage.windows);
 }
 
-/**
- * Which account a task's writer uses (docs/design/task-accounts.md): Auto (the one chosen for the agent, switching when
- * one runs out) or one account, only that one. Left out while the agent has fewer than two accounts. `task`: an
- * existing task, whose host's accounts these are.
- */
+/** [`AccountChoice`] among the accounts of `agent` on this computer, for what is still to be made. */
 export function AccountPicker({
   agent,
-  task,
   value,
   onPick,
   onAccounts,
 }: {
   agent: string;
-  task?: number;
   value: string | null;
   onPick(id: string | null): void;
   onAccounts?(accounts: AgentAccount[]): void;
 }) {
-  const { t, locale } = useI18n();
-  const [open, setOpen] = useState(false);
-  const { accounts, rows } = useAccountUsage(agent, task, ignore);
+  const { accounts, rows } = useAccountUsage(agent, undefined, ignore);
   useEffect(() => {
     if (accounts) onAccounts?.(accounts);
   }, [accounts, onAccounts]);
-  if (!accounts || accounts.length < 2) return null;
+  return accounts && <AccountChoice accounts={accounts} rows={rows} value={value} onPick={onPick} />;
+}
+
+/**
+ * Which account a task's writer uses (docs/design/task-accounts.md): Auto (the one chosen for the agent, switching when
+ * one runs out) or one account, only that one. Left out while the agent has fewer than two accounts.
+ */
+export function AccountChoice({
+  accounts,
+  rows,
+  value,
+  onPick,
+}: {
+  accounts: AgentAccount[];
+  rows: AccountUsage[];
+  value: string | null;
+  onPick(id: string | null): void;
+}) {
+  const { t, locale } = useI18n();
+  const [open, setOpen] = useState(false);
+  if (accounts.length < 2) return null;
   const at = value == null ? -1 : accounts.findIndex((a) => a.id === value);
   const chosen = accounts.findIndex((a) => a.chosen);
   const pick = (id: string | null) => {

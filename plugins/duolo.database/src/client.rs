@@ -325,7 +325,10 @@ impl Client {
         candidates.extend(self.installed().map(Some));
         let mut last = String::new();
         for dir in candidates {
-            match (self.load)(dir.as_deref()) {
+            let doing = duolo_plugin_api::native::doing(self.kind);
+            let answer = (self.load)(dir.as_deref());
+            drop(doing);
+            match answer {
                 Ok(version) => {
                     *loaded = Some((dir, version));
                     return Ok(());

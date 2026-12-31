@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import { buildApp } from "../src/app.js";
 import { authOptions, createAuth } from "../src/auth.js";
@@ -26,6 +26,13 @@ const contract = JSON.parse(readFileSync(new URL("../../mobile/contract/reports.
 let app: FastifyInstance;
 let db: pg.Pool;
 const alerts: ErrorAlert[] = [];
+let refuse = false;
+let beforeAck: (() => Promise<void>) | undefined;
+async function delivered() {
+  await vi.waitFor(async () => {
+    expect((await db.query("select 1 from error_alert")).rowCount).toBe(0);
+  });
+}
 
 async function admin(sql: string) {
   const client = new pg.Client({ connectionString: ADMIN_URL });
@@ -47,7 +54,11 @@ beforeAll(async () => {
   await migrate(db, authOptions(config, db, mailer));
   app = await buildApp({
     config, pool: db, auth: createAuth(config, db, mailer), push: { send: async () => "sent" },
-    alert: async (error) => alerts.push(error),
+    alert: async (error) => {
+      if (refuse) throw new Error("temporarily offline");
+      alerts.push(error);
+      await beforeAck?.();
+    },
   });
 });
 
@@ -58,6 +69,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  refuse = false;
+  beforeAck = undefined;
   alerts.length = 0;
   await db.query("delete from error_group");
 });
@@ -75,7 +88,32 @@ it("takes every kind of report the clients send and lists them by error", async 
   expect(groups).toHaveLength(contract.accepted.length);
   expect(groups[0]).toMatchObject({ kind: "panic", reports: 2, times: "6", versions: ["0.3.0"], systems: ["macos"] });
   const { reports } = (await send("GET", `/v1/reports/groups/${groups[0].id}`, undefined, developer)).json();
-  expect(reports[0]).toEqual(contract.accepted[0]);
+  expect(reports[0]).toEqual({ ...contract.accepted[0], received_at: expect.any(String) });
+});
+
+it("keeps a legacy failure group and its alert history when clients add new facts", async () => {
+  const sample = contract.accepted[2];
+  const record = sample.record as Extract<ErrorRecord, { kind: "failure" }>;
+  // The ID assigned to command.create_task by the server before grouping by facts.
+  const id = "e3b6b7cc04052167";
+  await db.query("insert into error_group (id, kind, title, alerted_at) values ($1, 'failure', 'known', now())", [id]);
+  const older = { ...record, facts: { agent: "codex", launch: "npm_shim" } };
+  await db.query("insert into error_report (group_id, day, count, record) values ($1, $2, 1, $3)", [id, sample.day, older]);
+  const reports = [older, record, { ...record, facts: { ...record.facts, host: "local" } }].map(record => ({ ...sample, record }));
+  expect((await send("POST", "/v1/reports", { reports })).statusCode).toBe(200);
+  const { groups } = (await send("GET", "/v1/reports/groups", undefined, developer)).json();
+  expect(groups).toMatchObject([{ id, reports: 4 }]);
+  expect(alerts).toHaveLength(0);
+});
+
+it("distinguishes new failures even when the first sample had no facts", async () => {
+  const sample = contract.accepted[2];
+  const report = (facts?: Record<string, string>) => ({ ...sample, record: { ...sample.record, facts } });
+  await send("POST", "/v1/reports", { reports: [report()] });
+  await send("POST", "/v1/reports", { reports: [report({ host: "ssh" }), report({ host: "local" })] });
+  await delivered();
+  expect(alerts).toHaveLength(3);
+  expect(new Set(alerts.map(a => a.id)).size).toBe(3);
 });
 
 it("refuses a whole request with anything it doesn't know", async () => {
@@ -109,6 +147,7 @@ it("tells the developers once about a new error, and not about one the user can 
 
 it("tells when a known error is suddenly common", async () => {
   await send("POST", "/v1/reports", { reports: [contract.accepted[0]] });
+  await delivered();
   await db.query("update error_group set alerted_at = now() - interval '2 days'");
   alerts.length = 0;
   for (let i = 0; i < 19; i++) await send("POST", "/v1/reports", { reports: [contract.accepted[0]] });
@@ -167,4 +206,56 @@ it("forgets reports after 30 days and bundles after 14", async () => {
   expect((await db.query("select record->>'kind' as kind from error_report")).rows).toEqual([{ kind: "ui" }]);
   expect((await db.query("select kind from error_group")).rows).toEqual([{ kind: "ui" }]);
   expect((await db.query("select 1 from diagnostic where id = $1", [id])).rowCount).toBe(0);
+});
+
+it("locks the group before the pending alert when acknowledging a webhook", async () => {
+  const writer = await db.connect();
+  try {
+    await writer.query("begin");
+    // Pause the acknowledgement behind the same group update as an incoming report.
+    beforeAck = async () => { await writer.query("update error_group set last_seen = now()"); };
+    expect((await send("POST", "/v1/reports", { reports: [contract.accepted[0]] })).statusCode).toBe(200);
+    await vi.waitFor(async () => {
+      const { rowCount } = await writer.query(
+        "select pid from pg_stat_activity where datname = current_database() and pg_backend_pid() = any(pg_blocking_pids(pid))",
+      );
+      expect(rowCount).toBe(1);
+    }, { timeout: 3000 });
+    // The writer must still be able to touch the pending row without waiting for the acknowledgement.
+    expect((await writer.query("select group_id from error_alert for update nowait")).rowCount).toBe(1);
+  } finally {
+    await writer.query("rollback");
+    writer.release();
+  }
+  await delivered();
+  expect(alerts).toHaveLength(1);
+});
+
+it("leaves a failed webhook pending until the retry is accepted", async () => {
+  refuse = true;
+  const reports = [contract.accepted[0]];
+  expect((await send("POST", "/v1/reports", { reports })).statusCode).toBe(200);
+  await vi.waitFor(async () => {
+    const { rows } = await db.query("select alerted_at, attempts, retry_at < now() + interval '1 minute' as backed_off from error_group g join error_alert a on a.group_id = g.id");
+    expect(rows).toEqual([{ alerted_at: null, attempts: 1, backed_off: true }]);
+  });
+  refuse = false;
+  await db.query("update error_alert set retry_at = now() - interval '1 minute'");
+  await Promise.all([1, 2].map(() => send("POST", "/v1/reports", { reports })));
+  await delivered();
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].spiking).toBe(false);
+  expect((await db.query("select 1 from error_group where alerted_at is not null")).rowCount).toBe(1);
+});
+
+it("separates failure reasons, hosts and stages while ignoring volatile details", () => {
+  const failure = contract.accepted[2].record as Extract<ErrorRecord, { kind: "failure" }>;
+  const id = (facts: Record<string, string>) => groupOf({ ...failure, facts }).id;
+  expect(id({ reason: "disk_full" })).not.toBe(id({ reason: "permission_denied" }));
+  expect(id({ host: "ssh" })).not.toBe(id({ host: "local" }));
+  expect(id({ stage: "start" })).not.toBe(id({ stage: "resume" }));
+  expect(id({ ran_ms: "1234" })).toBe(id({ ran_ms: "5000" }));
+  const unclassified = { ...failure, code: "internal", cause: undefined };
+  const at = (site: string) => groupOf({ ...unclassified, facts: { site } }).id;
+  expect(at("duolo-host.commands:15")).not.toBe(at("duolo-host.commands:18"));
 });

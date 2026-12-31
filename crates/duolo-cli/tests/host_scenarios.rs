@@ -110,6 +110,57 @@ fn all_gone(pids: &[u32], timeout: Duration) -> bool {
 
 const SERVE: &str = r#"echo $$ >> "$PIDS"; exec "$DUOLO" serve --stdio"#;
 
+/// Exercise both directions through the real host protocol, with a lost reply on each leg.
+#[test]
+fn a_remote_error_preserves_its_stage_and_waits_for_acknowledgement() {
+    use duolo_core::errors::{Error, Program, Record};
+    use duolo_core::reports::{state, Report, Reports, State};
+    use duolo_core::{Paths, Settings};
+
+    let s = setup();
+    s.connect("reports", SERVE);
+    s.connected("reports");
+    let remote = Paths::at(s.dir.path().join("remote-reports"));
+    let asked = json!({ "worktree": remote.root(), "path": "absent.md" });
+    let failure = s.hosts.call("reports", "view_document", asked).unwrap_err();
+    let error = serde_json::to_value(failure).unwrap();
+    assert_eq!(error["cause"], "io.NotFound");
+    assert_eq!(error["stage"], "read");
+    assert_eq!(error["host_os"], std::env::consts::OS);
+    assert!(error["site"].as_str().unwrap().starts_with("duolo-host.commands:"));
+    assert!(error["os_error"].is_number());
+
+    let record = Record::new(
+        Program::Serve,
+        Error::Failure {
+            name: "command.view_document".into(),
+            code: "cannotOpenFile".into(),
+            cause: Some("io.NotFound".into()),
+        },
+    );
+    let queue = Reports::new(&remote);
+    queue.add(&record, 7);
+    let call = |method, params| s.hosts.call("reports", method, params).unwrap();
+    let offer = || call("offer_error_reports", Value::Null);
+    let first = offer();
+    if state(&Settings::default(), duolo_core::config::DEFAULT_SERVER) == State::Environment {
+        assert_eq!(first, Value::Null);
+    } else {
+        let desktop = Reports::new(&Paths::at(s.dir.path().join("desktop")));
+        let (id, batch): (String, Vec<Report>) = serde_json::from_value(first.clone()).unwrap();
+        assert_eq!(batch[0].count, 7);
+        assert!(desktop.receive(&id, batch.clone()));
+        assert_eq!(offer(), first);
+        assert!(desktop.receive(&id, batch));
+        assert_eq!(desktop.due()[0].count, 7);
+        for _ in 0..2 {
+            call("acknowledge_error_reports", json!({ "token": id }));
+        }
+        assert_eq!(offer(), Value::Null);
+    }
+    s.hosts.disconnect_all(Duration::from_secs(10));
+}
+
 /// A login message or a `.bashrc` that prints something comes before the protocol (T3 #3709: a silent hang at
 /// "Connecting to WSL…"). Lines that aren't the protocol are skipped.
 #[test]

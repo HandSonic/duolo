@@ -12,7 +12,7 @@ use crate::accounts::{self, Account, RunAs};
 use crate::hooks::{self, HookEvent};
 use crate::manifest::{
     AskSpec, ChatEffort, HeadlessSpec, Keys, Manifest, OwnKeySpec, PromptVia, Screen, SwitchSpec, TrustScope,
-    TrustSpec, EFFORT, INSTRUCTIONS, INSTRUCTIONS_JSON, MODEL, SESSION, SETTINGS,
+    TrustSpec, EFFORT, FILE, INSTRUCTIONS, INSTRUCTIONS_JSON, MODEL, SESSION, SETTINGS,
 };
 use crate::transcript::{self, Home, Sessions, Watch};
 use crate::trust;
@@ -59,6 +59,8 @@ pub struct Start<'a> {
     pub prompt: Option<&'a str>,
     /// 给 Agent 的补充说明（例如怎么用 `duolo` 命令），插件声明了 `instructions_args` 时带上，每次启动都带。
     pub instructions: Option<&'a str>,
+    /// Instead of `instructions`: the options that name the file they are in ([`Plugin::instructions_by_file`]).
+    pub instructions_by_file: Option<&'a [String]>,
     /// 写代码时不问你能做多少事（审阅者总是只读，不看它）。
     pub permission: Permission,
     /// 用户在设置里给这种 Agent 多带的参数。
@@ -190,6 +192,11 @@ impl Plugin {
     pub(crate) fn bundled(mut self, id: &'static str) -> Self {
         self.package = Some(id);
         self
+    }
+
+    /// What an error record calls it: its id only where it ships with Duolo. Any other's is what the user called it.
+    pub fn reported_id(&self) -> &str {
+        self.package.map_or("custom", |_| self.id())
     }
 
     /// The built-in package backing this adapter, including local configuration overrides.
@@ -335,7 +342,7 @@ impl Plugin {
             format.leave_out(&path)?;
             return Ok(false);
         }
-        let placed = format.install(&path, &hooks::shared_command(program), &events)?;
+        let placed = format.install(&path, &hooks::shared_command(program, spec.powershell), &events)?;
         if let Some(approval) = spec.approve.as_deref().and_then(hooks::approval) {
             let folder = path.parent().unwrap_or(Path::new("."));
             let record = spec.approve_file.as_ref().map(|name| folder.join(name));
@@ -690,16 +697,6 @@ impl Plugin {
         account.login_command.as_deref().filter(|_| account.login_args.is_empty())
     }
 
-    /// What the user types in the agent itself to use one of the account's usage-limit resets.
-    pub fn reset_command(&self) -> Option<&str> {
-        self.manifest.account.as_ref()?.reset_command.as_deref()
-    }
-
-    /// The provider's page for using them.
-    pub fn reset_page(&self) -> Option<&str> {
-        self.manifest.account.as_ref()?.reset_page.as_deref()
-    }
-
     /// There is something to show or do about its account in Settings → AI accounts: a sign-in, a sign-in check or
     /// its usage.
     pub fn has_account(&self) -> bool {
@@ -882,6 +879,33 @@ impl Plugin {
         accounts::prepare(dir, &default, spec.map(|a| a.share.as_slice()).unwrap_or_default())
     }
 
+    /// Links what the shared config names for `account`, when it is one of Duolo's own profiles. That may have changed
+    /// since the account was added, by a tool that sets the agent up: before each run. Reads files: not under the
+    /// engine's lock.
+    #[cfg(not(unix))]
+    pub fn share_named_files(&self, _: &Account, _: &UserEnv) {}
+
+    #[cfg(unix)]
+    pub fn share_named_files(&self, account: &Account, set: &UserEnv) {
+        let Some(spec) = &self.manifest.account else { return };
+        let (Some(named), Some(dir), accounts::AccountSource::Duolo) =
+            (&spec.share_named, &account.dir, &account.source)
+        else {
+            return;
+        };
+        if let Err(err) = accounts::share_named(dir, &self.default_folder(set), named, &spec.sign_in) {
+            eprintln!("cannot share what {} names in {}: {err}", named.file, dir.display());
+            duolo_core::errors::failed_std("accounts.share", &err);
+        }
+    }
+
+    /// [`Plugin::share_named_files`] for all the profiles in `own_root`.
+    pub fn share_named_in(&self, own_root: &Path, set: &UserEnv) {
+        if self.manifest.account.as_ref().is_some_and(|a| a.share_named.is_some()) {
+            accounts::own(own_root).iter().for_each(|account| self.share_named_files(account, set));
+        }
+    }
+
     /// Older profiles may predate the first session. Only backfill explicitly shared directories in Duolo's
     /// own profiles, leaving optional files and externally managed accounts alone.
     #[cfg(unix)]
@@ -896,6 +920,7 @@ impl Plugin {
             for name in directories.clone() {
                 if let Err(err) = accounts::share_path(&dir, &default, name) {
                     eprintln!("cannot restore shared directory in {}: {err}", dir.display());
+                    duolo_core::errors::failed_std("accounts.share", &err);
                 }
             }
         }
@@ -1183,8 +1208,10 @@ impl Plugin {
         if let Some(model) = start.model.filter(|_| start.role == AgentRole::Writer && !self.sets_model(start.args)) {
             args.extend(self.model_args(model));
         }
-        // 批处理文件经过 cmd.exe，带不了长句子，不带。
-        if let Some(text) = start.instructions.filter(|_| !batch) {
+        // A batch file goes through cmd.exe, which can't carry the text; the path of a file with it gets through.
+        if let Some(by_file) = start.instructions_by_file {
+            args.extend(by_file.iter().cloned());
+        } else if let Some(text) = start.instructions.filter(|_| !batch) {
             args.extend(self.instructions_args(text));
         }
         if let (Some(file), Some(spec)) = (start.hooks, &self.manifest.hooks) {
@@ -1210,7 +1237,12 @@ impl Plugin {
             }
             match (start.prompt, spec.prompt) {
                 (None, _) => {}
-                (Some(prompt), _) if batch => paste = Some(prompt.to_string()),
+                // With what goes in front of it: the flag, or a space.
+                (Some(prompt), _)
+                    if batch || !process::fits_an_argument(&format!("{} {prompt}", spec.prompt_flag), &args) =>
+                {
+                    paste = Some(prompt.to_string())
+                }
                 (Some(prompt), PromptVia::Paste) => paste = Some(prompt.to_string()),
                 (Some(prompt), PromptVia::Flag) => args.push(format!("{}{prompt}", spec.prompt_flag)),
                 (Some(prompt), PromptVia::Argument) => {
@@ -1574,6 +1606,12 @@ impl Plugin {
         crate::manifest::parse_models(format, output)
     }
 
+    /// Whether `output`, in which [`Plugin::parse_models`] found none, says that there are none.
+    pub fn lists_no_models(&self, output: &str) -> bool {
+        let format = self.manifest.models.as_ref().map(|m| m.format).unwrap_or_default();
+        crate::manifest::lists_no_models(format, output)
+    }
+
     /// Prefer direct HTTP for agents that declare it. Older declarations keep their stdio bridge.
     pub fn mcp_server_args(&self, exe: &Path, name: &str, plugin: &str, http_url: Option<&str>) -> Vec<String> {
         let http = &self.manifest.start.mcp_http_args;
@@ -1593,6 +1631,36 @@ impl Plugin {
         fill_instructions(&self.manifest.start.instructions_args, text)
     }
 
+    /// The options that give it Duolo's instructions in `file` (`[start].instructions_by_file`), in chat mode (`chat`)
+    /// or in its terminal. None where they go another way: it declares none, its version is unknown or doesn't read a
+    /// file yet, chat mode has options of its own, the user's (`own_args`, or `args` in config.toml)
+    /// have the option for a file (theirs would be overridden) or for the text (Claude Code 2.1.40 doesn't start with
+    /// both), or the path itself would not get through cmd.exe.
+    pub fn instructions_by_file(&self, file: &str, chat: bool, own_args: &[String]) -> Option<Vec<String>> {
+        let spec = self.manifest.start.instructions_by_file.as_ref()?;
+        let program = if chat { self.chat_command() } else { self.command() };
+        if chat
+            && self.manifest.chat.as_ref().is_none_or(|c| c.instructions_args.is_some() || c.instructions_in_session)
+        {
+            return None;
+        }
+        let version = if program == self.command() { self.version() } else { known_version(program) };
+        let options = [self.instructions_option(), self.instructions_file_option()];
+        let names = |arg: &String| options.contains(&arg.split('=').next());
+        if !version.is_some_and(|v| duolo_core::text::reaches(&v, &spec.since))
+            || self.manifest.start.args.iter().chain(own_args).any(names)
+        {
+            return None;
+        }
+        let args: Vec<String> = spec.args.iter().map(|a| a.replace(FILE, file)).collect();
+        (!process::trips_cmd(&args) || !process::runs_through_cmd(program)).then_some(args)
+    }
+
+    /// The option of [`Plugin::instructions_by_file`], like [`Plugin::instructions_option`].
+    pub fn instructions_file_option(&self) -> Option<&str> {
+        option_name(&self.manifest.start.instructions_by_file.as_ref()?.args, FILE)
+    }
+
     /// The instructions file it reads from its working directory (`[start].instructions_file`).
     pub fn instructions_file(&self) -> Option<&str> {
         self.manifest.start.instructions_file.as_deref()
@@ -1608,7 +1676,13 @@ impl Plugin {
         };
         let meta = chat && self.manifest.chat.as_ref().is_some_and(|c| c.instructions_meta.is_some());
         match () {
-            _ if !args.is_empty() && !process::known_through_cmd(self.command()) => InstructionsVia::Options,
+            _ if chat && self.instructions_in_session() => InstructionsVia::Session,
+            _ if !args.is_empty()
+                && (!process::known_through_cmd(self.command())
+                    || self.instructions_by_file("file", chat, &[]).is_some()) =>
+            {
+                InstructionsVia::Options
+            }
             _ if meta => InstructionsVia::Meta,
             _ if self.instructions_file().is_some() => InstructionsVia::File,
             _ => InstructionsVia::Message,
@@ -1627,10 +1701,21 @@ impl Plugin {
         }
     }
 
+    /// The request that opens its session in chat mode carries the instructions (`[chat].instructions_in_session`).
+    pub fn instructions_in_session(&self) -> bool {
+        self.manifest.chat.as_ref().is_some_and(|c| c.instructions_in_session)
+    }
+
     /// The `_meta` that opens an ACP session with the instructions (`[chat].instructions_meta`).
     pub fn chat_instructions_meta(&self, text: &str) -> Option<serde_json::Value> {
         let meta = self.manifest.chat.as_ref()?.instructions_meta.as_ref()?;
         serde_json::from_str(&meta.replace(INSTRUCTIONS_JSON, &serde_json::Value::from(text).to_string())).ok()
+    }
+
+    /// Why it ended at once, going by what it `said` (`[start].exit_reasons`); None when it isn't one of those known.
+    pub fn exit_reason(&self, said: &str) -> Option<&str> {
+        let mut known = self.manifest.start.exit_reasons.iter();
+        known.find(|(_, words)| words.iter().any(|w| said.contains(w.as_str()))).map(|(reason, _)| reason.as_str())
     }
 
     /// How the text begins that ends a turn cut short by a lost connection (`[chat].connection_errors`).
@@ -1707,10 +1792,11 @@ impl Plugin {
     }
 
     /// [`Plugin::instructions_args`] for chat mode: `[chat].instructions_args`, or the terminal's when that is not
-    /// written. Empty through a Windows batch file other than an npm shim, which cannot carry the multi-line text.
+    /// written. Empty where the session's request carries them, and through cmd.exe, which cannot carry the text
+    /// ([`process::runs_through_cmd`]).
     pub fn chat_instructions_args(&self, text: &str) -> Vec<String> {
         let Some(spec) = &self.manifest.chat else { return Vec::new() };
-        if process::runs_through_cmd(self.chat_command()) {
+        if spec.instructions_in_session || process::runs_through_cmd(self.chat_command()) {
             return Vec::new();
         }
         let args = spec.instructions_args.as_ref().unwrap_or(&self.manifest.start.instructions_args);
@@ -1892,6 +1978,32 @@ impl Plugin {
         missing(worktree) && duolo_core::paths::real(worktree).is_some_and(|real| real == worktree || missing(&real))
     }
 
+    /// Whether nothing is left of session `id` in `home`; None when that can't be told, which must not be taken for
+    /// gone: starting over gives the agent its request again. Looks through folders: not under the engine's lock.
+    pub fn session_gone(&self, cwd: &Path, home: &Home, id: &str) -> Option<bool> {
+        if !transcript::is_session_id(id) {
+            return None;
+        }
+        let spec = self.manifest.transcript.as_ref();
+        let kept = spec.and_then(|spec| Some((spec, transcript::format(&spec.format).filter(|f| f.watches())?)));
+        if let Some((spec, format)) = kept {
+            let data = home.data_dir(&spec.home, &transcript_envs(spec), cwd);
+            if format.session_path(&data, cwd, id).is_some() {
+                return Some(self.session_file_missing(cwd, home, id));
+            }
+            if std::fs::read_dir(&data).is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound) {
+                return None;
+            }
+            let real = duolo_core::paths::real(cwd);
+            return Some(![Some(cwd), real.as_deref()].into_iter().flatten().any(|dir| format.keeps(&data, dir, id)));
+        }
+        if let Some(spec) = &self.manifest.history {
+            let data = home.data_dir(&spec.home, &[&spec.home_env], cwd);
+            return transcript::indexed_history(spec.format, &data, cwd, Some(id)).ok().map(|rows| rows.is_empty());
+        }
+        transcript::session_database_one(&self.session_database(home)?, id).ok().map(|found| found.is_none())
+    }
+
     /// How large session `session`'s context is now. A window the record doesn't say is the declared one: by the model
     /// that answered (`context_windows`, at most `context_window` while the agent's `context_window_cap_env` is on),
     /// else `context_window`. None when the usage or the window can't be read, and when the context is past a declared
@@ -2007,6 +2119,7 @@ impl Plugin {
         for name in &spec.sign_in {
             if let Err(err) = accounts::delete_in(folder, name) {
                 eprintln!("cannot delete {name} of a removed {} account: {err}", self.id());
+                duolo_core::errors::failed_std("accounts.delete", &err);
             }
         }
     }
@@ -2124,6 +2237,8 @@ impl Plugin {
 /// How Duolo's instructions reach an agent, the surest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InstructionsVia {
+    /// The request that opens the session, in a field made for them (`[chat].instructions_in_session`).
+    Session,
     /// Options that add them to its system prompt (`instructions_args`).
     Options,
     /// The `_meta` of the ACP session (`[chat].instructions_meta`).
@@ -2706,6 +2821,44 @@ mod tests {
         assert_eq!(rows.iter().map(|(_, r)| r.id.as_str()).collect::<Vec<_>>(), ["ses_home"]);
     }
 
+    /// Codex compresses old records and moves archived ones: those aren't gone, though Duolo doesn't read them.
+    #[test]
+    fn a_session_is_gone_only_when_nothing_is_left_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::At(dir.path().join("home"));
+        let cwd = dir.path().join("work");
+        let codex_home = dir.path().join("home/.codex");
+        let day = codex_home.join("sessions/2026/12/01");
+        let archived = codex_home.join("archived_sessions");
+        for folder in [&cwd, &day, &archived] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(day.join("rollout-2026-12-01-plain.jsonl"), "").unwrap();
+        std::fs::write(day.join("rollout-2026-12-01-packed.jsonl.zst"), "").unwrap();
+        std::fs::write(archived.join("rollout-2026-12-01-put-away.jsonl"), "").unwrap();
+        let registry = crate::Registry::builtin();
+        let gone = |kind: &str, id: &str| registry.get(&AgentKind(kind.into())).unwrap().session_gone(&cwd, &home, id);
+        for id in ["plain", "packed", "put-away"] {
+            assert_eq!(gone("codex", id), Some(false), "{id}");
+        }
+        assert_eq!(gone("codex", "never-was"), Some(true));
+        assert_eq!(gone("claude", "never-was"), Some(true));
+        // No way to look for these: not known to be gone.
+        assert_eq!(gone("goose", "20261201_1"), None);
+        assert_eq!(gone("codex", "../plain"), None);
+    }
+
+    #[test]
+    fn codex_ending_over_the_network_or_its_config_is_told_apart() {
+        let registry = crate::Registry::builtin();
+        let codex = registry.get(&AgentKind("codex".into())).unwrap();
+        let said = "Error loading configuration: Failed to load cloud config bundle (workspace-managed policies).";
+        assert_eq!(codex.exit_reason(said), Some("network"));
+        assert_eq!(codex.exit_reason("Error loading config.toml: invalid type"), Some("config"));
+        assert_eq!(codex.exit_reason("thread 'main' panicked at src/main.rs"), None);
+        assert_eq!(registry.get(&AgentKind("claude".into())).unwrap().exit_reason(said), None);
+    }
+
     #[test]
     fn an_approval_for_the_question_tool_is_not_one() {
         let registry = crate::Registry::builtin();
@@ -3163,7 +3316,45 @@ a/b/three
         };
         assert_eq!(chat(""), ["--system", "hi"]);
         assert!(chat("instructions_args = []").is_empty());
+        let codex = crate::Registry::builtin().get(&AgentKind("codex".into())).unwrap().clone();
+        assert!(codex.chat_instructions_args("hi").is_empty(), "in the thread's request instead");
+        assert!(!codex.instructions_args("hi").is_empty());
         assert_eq!(chat("instructions_args = [\"--append\", \"{instructions}\"]"), ["--append", "hi"]);
+    }
+
+    /// Only a version known to read one is given the file, and only where the text would have gone in options.
+    #[test]
+    fn instructions_go_by_file_from_the_version_that_reads_it() {
+        let plugin = |version: Option<&str>, extra: &str| {
+            let text = format!(
+                "schema = 1\nid = \"x\"\nname = \"X\"\ncommand = \"x\"\n[start]\n\
+                 instructions_args = [\"--system\", \"{{instructions}}\"]\n\
+                 instructions_by_file = {{ args = [\"--system-file\", \"{{file}}\"], since = \"2.1.0\" }}\n{extra}"
+            );
+            let mut plugin = Plugin::new(Manifest::parse(&text).unwrap(), None);
+            plugin.release = Some(version.map(str::to_string));
+            plugin
+        };
+        let acp = "[chat]\nprotocol = \"acp\"\n";
+        let new = plugin(Some("2.1.0"), acp);
+        let file_args = vec!["--system-file".to_string(), "/d/i.md".to_string()];
+        let by_file = Some(file_args.clone());
+        assert_eq!(new.instructions_by_file("/d/i.md", false, &[]), by_file);
+        assert_eq!(new.instructions_by_file("/d/i.md", true, &[]), by_file);
+        assert_eq!(new.instructions_file_option(), Some("--system-file"));
+        for old in [Some("2.0.9"), Some("2.0.0rc1"), None] {
+            assert_eq!(plugin(old, acp).instructions_by_file("/d/i.md", false, &[]), None, "{old:?}");
+        }
+        for own in ["--system", "--system=mine", "--system-file", "--system-file=/me.md"] {
+            assert_eq!(new.instructions_by_file("/d/i.md", false, &[own.into()]), None, "{own}");
+        }
+        assert_eq!(plugin(Some("2.1.0"), "").instructions_by_file("/d/i.md", true, &[]), None, "it has no chat mode");
+        let apart = plugin(Some("2.1.0"), &format!("{acp}instructions_args = []"));
+        assert_eq!(apart.instructions_by_file("/d/i.md", true, &[]), None, "its chat command takes none");
+
+        let start = Start { instructions: Some("a|b"), instructions_by_file: Some(&file_args), ..write("go") };
+        assert_eq!(new.launch_as(start, false).args, ["--system-file", "/d/i.md", "go"]);
+        assert_eq!(new.launch_as(start, true).args, ["--system-file", "/d/i.md"], "a path gets through cmd.exe");
     }
 
     /// `{instructions_json}` quotes the text, so an option of its own syntax (Codex's `-c`) reads it whole.
@@ -3219,6 +3410,8 @@ a/b/three
         assert_eq!(surface("", acp), (Surface::Chat, Message));
         assert_eq!(surface("", ""), (Surface::Terminal, Message));
         assert_eq!(surface("", &format!("{acp}\nonly = true")), (Surface::Chat, Message));
+        let session = "[chat]\nprotocol = \"codex\"\ninstructions_in_session = true";
+        assert_eq!(surface(args, session), (Surface::Chat, Session));
     }
 
     #[test]
@@ -3296,6 +3489,7 @@ a/b/three
             hooks: None,
             prompt: Some(prompt),
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3336,6 +3530,7 @@ a/b/three
             hooks: None,
             prompt: Some("again"),
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3353,6 +3548,7 @@ a/b/three
             hooks: None,
             prompt: None,
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3376,6 +3572,7 @@ a/b/three
             hooks: None,
             prompt: Some("- fix"),
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3396,6 +3593,7 @@ a/b/three
             hooks: None,
             prompt: None,
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3415,6 +3613,7 @@ a/b/three
             hooks: None,
             prompt: Some("go"),
             instructions: Some("use duolo"),
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3560,6 +3759,7 @@ minimum_version = "0.80.4"
             hooks: Some("/h/s.json"),
             prompt: Some("go"),
             instructions: None,
+            instructions_by_file: None,
             permission: Permission::Own,
             args: &[],
             model: None,
@@ -3737,6 +3937,43 @@ disable = ["--disable", "{feature}"]
             assert!(link.status.success(), "{link:?}");
         }
         assert!(!apart(&app) && !apart(&duolo));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_as_another_account_finds_what_the_config_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, own) = (dir.path().join("default"), dir.path().join("1"));
+        std::fs::create_dir_all(&home).unwrap();
+        let codex = crate::Registry::builtin().get(&AgentKind("codex".into())).unwrap().clone();
+        let mut settings = duolo_core::Settings::default();
+        let vars = [("CODEX_HOME".to_string(), home.display().to_string())];
+        settings.agent_env.insert("codex".into(), vars.into_iter().collect());
+        let set = settings.env_for("codex");
+        std::fs::write(home.join("config.toml"), "model = \"m\"\n").unwrap();
+        codex.prepare_account(&own, &set).unwrap();
+        // A tool sets Codex up after the account was added.
+        std::fs::write(home.join("config.toml"), "model_catalog_json = \"tool-models.json\"\n").unwrap();
+        std::fs::write(home.join("tool-models.json"), "{}").unwrap();
+        let account = |source| Account { dir: Some(own.clone()), source };
+        codex.share_named_files(&account(crate::AccountSource::App("Orca".into())), &set);
+        assert!(!own.join("tool-models.json").exists(), "another app's");
+        codex.share_named_in(dir.path(), &set);
+        assert!(own.join("tool-models.json").is_file());
+
+        // Its sign-in stays the account's own, whatever the config says.
+        std::fs::write(home.join("auth.json"), "default's").unwrap();
+        std::os::unix::fs::symlink(home.join("auth.json"), home.join("alias.json")).unwrap();
+        std::fs::hard_link(home.join("auth.json"), home.join("same.json")).unwrap();
+        std::fs::write(home.join("env.json"), "a server's").unwrap();
+        let config = "model_catalog_json = \"auth.json\"\nmodel_instructions_file = \"alias.json\"\n\
+                      experimental_compact_prompt_file = \"same.json\"\n\
+                      [mcp_servers.local.env]\nconfig_file = \"env.json\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        codex.share_named_in(dir.path(), &set);
+        for name in ["auth.json", "alias.json", "same.json", "env.json"] {
+            assert!(own.join(name).symlink_metadata().is_err(), "{name}");
+        }
     }
 
     #[test]

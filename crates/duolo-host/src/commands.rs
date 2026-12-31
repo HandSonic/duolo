@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use duolo_core::{AgentKey, AgentKind, AutomationId, Command, CommandResult, ProjectId, TaskEvent, TaskId};
 use duolo_core::{Permission, Surface, UserError};
-use duolo_engine::{automation, ops, AutomationDraft, LineComment, Size};
+use duolo_engine::{automation, ops, AccountSeen, AutomationDraft, LineComment, Size};
 use serde::{Deserialize, Serialize};
 
 use crate::view::{self, ChatCommandView, DiffView, RewindPointView};
@@ -155,8 +155,21 @@ host_commands! {
 
     /// The error records of a remote host, which the desktop sends with its own (`reports`).
     fn take_error_reports(host) -> Vec<duolo_core::reports::Report> {
-        let paths = host.engine().paths().clone();
-        Ok(crate::reports::take(&paths))
+        Ok(crate::reports::take(host.paths()))
+    }
+
+    fn offer_error_reports(host) -> Option<(String, Vec<duolo_core::reports::Report>)> {
+        Ok(crate::reports::offer(host.paths()))
+    }
+
+    fn acknowledge_error_reports(host, token: String) -> () {
+        duolo_core::reports::Reports::new(host.paths()).acknowledge(&token);
+        Ok(())
+    }
+
+    /// Only for the text the user previews when preparing a diagnostic bundle.
+    fn diagnostic_tail(host) -> String {
+        Ok(crate::reports::diagnostic_tail(host))
     }
 
     /// The desktop's language, for a remote host: what it says for the user and the language its agents reply in
@@ -459,11 +472,6 @@ host_commands! {
         Ok(())
     }
 
-    /// A usage-limit reset may have been used in the agent itself: what waits for the account goes on if so.
-    fn limit_reset_used(host, agent: String, id: String) -> bool {
-        crate::accounts::limit_reset_used(host, &AgentKind(agent), &id)
-    }
-
     /// Removes an account, preserving private sessions and leaving external sign-ins in place.
     fn remove_account(host, agent: String, id: String) -> () {
         crate::accounts::remove_account(host, &AgentKind(agent), &id)
@@ -474,15 +482,19 @@ host_commands! {
         crate::accounts::set_usage_keys(host, &AgentKind(agent), &id, keys)
     }
 
-    /// The quota of the writer's account. Explicit refreshes bypass the cache and join any pending fetch.
-    fn account_usage(host, task: u64, force: Option<bool>) -> Option<view::UsageView> {
+    /// The quota of the writer's account. `force` bypasses the cache and joins any pending fetch; `resume`: the user asked
+    /// for it, and what waits for the account goes on when it is back (`crate::accounts::refresh_usage`).
+    fn account_usage(host, task: u64, force: Option<bool>, resume: Option<bool>) -> Option<view::UsageView> {
         let target = host.engine().usage_target(TaskId(task));
-        Ok(target.map(|target| {
-            view::UsageView::new(if force == Some(true) {
-                host.usage.force(&target)
+        Ok(target.and_then(|target| {
+            if resume == Some(true) {
+                crate::accounts::refresh_usage(host, &[target]).pop()
+            } else if force == Some(true) {
+                Some(host.usage.force(&target))
             } else {
-                host.usage.get_background(&target)
-            })
+                Some(host.usage.get_background(&target))
+            }
+            .map(view::UsageView::new)
         }))
     }
 
@@ -492,11 +504,17 @@ host_commands! {
         Ok(crate::tokens::report(host, days, offset))
     }
 
-    /// Every account of an agent with its quota, in the order of `agent_accounts`.
-    fn agent_usage(host, agent: String, force: Option<bool>) -> Vec<view::UsageView> {
+    /// Every account of an agent with its quota, in the order of `agent_accounts`; `force` and `resume` as in
+    /// `account_usage`.
+    fn agent_usage(host, agent: String, force: Option<bool>, resume: Option<bool>) -> Vec<view::UsageView> {
         let reader = host.engine().account_reader(&AgentKind(agent))?;
         let targets = reader.usage_targets(&reader.read());
-        Ok(host.usage.all(&targets, force == Some(true)).into_iter().map(view::UsageView::new).collect())
+        let usages = if resume == Some(true) {
+            crate::accounts::refresh_usage(host, &targets)
+        } else {
+            host.usage.all(&targets, force == Some(true))
+        };
+        Ok(usages.into_iter().map(view::UsageView::new).collect())
     }
 
     /// What voice input needs of a task here to hear its words right (the desktop records and builds the hotwords):
@@ -562,6 +580,48 @@ host_commands! {
     fn save_paste(host, name: String, data: String) -> String {
         let dir = host.paths().root().join("pastes");
         write_paste(&dir, &name, &data)
+    }
+
+    /// The version of a file `view_document` showed as it is now, null when it is gone. `path` is that view's.
+    fn document_version(_host, path: String, worktree: String) -> Option<String> {
+        let meta = Path::new(&worktree).join(path).metadata().ok().filter(|m| m.is_file());
+        Ok(meta.map(|m| crate::viewer::version_of(&m)))
+    }
+
+    /// A file for the side panel, read only: a browser's, or the desktop's when the file is on this host. `path` is
+    /// taken as an agent wrote it from `cwd`, else from where the terminal it was printed in is, else from the task's
+    /// folder; or, with `exact`, as a file's own in that.
+    fn view_document(
+        host,
+        path: String,
+        worktree: String,
+        cwd: Option<String>,
+        task: Option<u64>,
+        agent: Option<u32>,
+        line: Option<usize>,
+        exact: Option<bool>,
+    ) -> view::DocumentView {
+        let terminal = || {
+            let key = AgentKey { task: TaskId(task?), agent: agent? };
+            let pid = host.engine().session(key)?.pid()?;
+            duolo_engine::terminal_directory(pid)
+        };
+        let base = match exact {
+            Some(true) => None,
+            _ => cwd.map(PathBuf::from).or_else(terminal),
+        };
+        let base = base.unwrap_or_else(|| PathBuf::from(&worktree));
+        let file = match path.strip_prefix("~/") {
+            Some(rest) if exact != Some(true) => duolo_core::process::home_dir().join(rest),
+            _ => base.join(&path),
+        };
+        crate::viewer::document(&file, Path::new(&worktree), line).map_err(|err| {
+            let user = match err.kind() {
+                std::io::ErrorKind::PermissionDenied => UserError::ProjectAccessDenied { path: file.display().to_string() },
+                _ => UserError::CannotOpenFile { path },
+            };
+            crate::Error::from(user).with_io(&err).at_stage("read").into()
+        })
     }
 
     /// A file on this host an agent's text names, for the desktop to open its own copy: its name and content.
@@ -758,17 +818,18 @@ host_commands! {
     }
 
     /// The account the task's writer uses (an account's folder; none: the one chosen for the agent), from its next
-    /// start, or now when `restart` (docs/design/task-accounts.md).
-    fn set_task_account(host, task: u64, account: Option<String>, restart: bool) -> () {
+    /// start, or now when `restart` (docs/design/task-accounts.md). `seen`: what the user was shown when asked. Not asked
+    /// (a phone, an older desktop), what is typed in its terminal and not sent keeps it where it is.
+    fn set_task_account(host, task: u64, account: Option<String>, restart: bool, seen: Option<AccountSeen>) -> () {
         launches();
         if restart {
             ops::find_writer(&host.engine, TaskId(task));
         }
-        host.engine().set_task_account(TaskId(task), account.as_deref(), restart)
+        host.engine().set_task_account(TaskId(task), account.as_deref(), restart, seen.as_ref())
     }
 
     /// The task's running writer `agent` goes on with `account`, just chosen for its kind. `drop_draft`: the user knows that what is
-    /// typed in its terminal and not sent is lost.
+    /// typed in its terminal and not sent is lost. Only desktops of 0.2.54 and 0.2.55 ask for it, of a host they reach.
     fn follow_chosen_account(host, task: u64, agent: u32, account: String, drop_draft: bool) -> () {
         launches();
         ops::follow_chosen_account(&host.engine, key(task, agent), &account, drop_draft)
@@ -1043,16 +1104,18 @@ host_commands! {
     fn write(host, task: u64, agent: u32, data: String, scroll: Option<bool>) -> () {
         if scroll.unwrap_or(false) {
             host.engine().write_scroll(key(task, agent), data.as_bytes())
+                .map_err(|e| crate::Error::from(e).at_stage("scroll").into())
         } else {
             let mut engine = host.engine();
             engine.typed_on_desktop(key(task, agent), data.as_bytes());
             engine.write(key(task, agent), data.as_bytes())
+                .map_err(|e| crate::Error::from(e).at_stage("input").into())
         }
     }
 
     /// A new line in the agent's input (⇧↵).
     fn newline(host, task: u64, agent: u32) -> () {
-        host.engine().newline(key(task, agent))
+        host.engine().newline(key(task, agent)).map_err(|e| crate::Error::from(e).at_stage("input").into())
     }
 
     /// Releases an input-box hold and delivers queued messages now when the agent can take them.

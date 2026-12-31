@@ -333,12 +333,12 @@ impl UsageCache {
 
     /// Return a fresh snapshot, waiting for a provider request when the cache expires.
     pub fn get(&self, target: &UsageTarget) -> AccountUsage {
-        self.get_with(target, Read::Automatic)
+        self.get_with(target, Read::Automatic).0
     }
 
     /// Give the sidebar a placeholder immediately on its first read.
     pub fn get_background(&self, target: &UsageTarget) -> AccountUsage {
-        self.get_with(target, Read::Sidebar)
+        self.get_with(target, Read::Sidebar).0
     }
 
     /// What is known now, without asking the provider or waiting for a request already running.
@@ -348,16 +348,18 @@ impl UsageCache {
 
     /// An explicit refresh bypasses the automatic interval and joins any request already running.
     pub fn force(&self, target: &UsageTarget) -> AccountUsage {
-        self.get_with(target, Read::Manual)
+        self.get_with(target, Read::Manual).0
     }
 
-    fn get_with(&self, target: &UsageTarget, mode: Read) -> AccountUsage {
+    /// The usage, and whether this call asked the provider for it: a request joined may be from before it.
+    fn get_with(&self, target: &UsageTarget, mode: Read) -> (AccountUsage, bool) {
         let key = key_of(target);
         let (flight, background) = {
             let mut entries = self.lock();
             let entry = entries.entry(key.clone()).or_default();
             entry.request(mode, Instant::now())
         };
+        let mut asked = false;
         if let Some(flight) = flight {
             if background {
                 let (cache, key, target) = (self.clone(), key.clone(), target.clone());
@@ -365,10 +367,13 @@ impl UsageCache {
                     flight.get_or_init(|| cache.refresh(&key, &target, &flight));
                 });
             } else {
-                flight.get_or_init(|| self.refresh(&key, target, &flight));
+                flight.get_or_init(|| {
+                    asked = true;
+                    self.refresh(&key, target, &flight);
+                });
             }
         }
-        self.read(&key, target)
+        (self.read(&key, target), asked)
     }
 
     /// Spends one of the account's usage-limit resets, then reads its usage again (its windows start over). Takes
@@ -383,15 +388,24 @@ impl UsageCache {
 
     /// 几个账号一起查（各自一个线程），顺序和 `targets` 一样。
     pub fn all(&self, targets: &[UsageTarget], force: bool) -> Vec<AccountUsage> {
+        let mode = if force { Read::Manual } else { Read::Automatic };
+        self.all_with(targets, mode).into_iter().map(|(usage, _)| usage).collect()
+    }
+
+    /// [`UsageCache::force`] for each of `targets`, and whether it was asked for by this call: only then does it say
+    /// anything about what was known before the call.
+    pub fn ask_all(&self, targets: &[UsageTarget]) -> Vec<(AccountUsage, bool)> {
+        self.all_with(targets, Read::Manual)
+    }
+
+    fn all_with(&self, targets: &[UsageTarget], mode: Read) -> Vec<(AccountUsage, bool)> {
         std::thread::scope(|scope| {
-            let handles: Vec<_> = targets
-                .iter()
-                .map(|target| scope.spawn(move || if force { self.force(target) } else { self.get(target) }))
-                .collect();
+            let handles: Vec<_> =
+                targets.iter().map(|target| scope.spawn(move || self.get_with(target, mode))).collect();
             handles
                 .into_iter()
                 .zip(targets)
-                .map(|(h, t)| h.join().unwrap_or_else(|_| self.read(&key_of(t), t)))
+                .map(|(h, t)| h.join().unwrap_or_else(|_| (self.read(&key_of(t), t), false)))
                 .collect()
         })
     }
@@ -734,6 +748,30 @@ mod tests {
         cache.landed(&key, &target, &new, Ok(fetched(Instant::now())));
         let now = cache.cached(&target);
         assert!(now.problem.is_none() && now.windows.len() == 1);
+    }
+
+    /// Joined: it may have been asked for before what the caller knows, so the caller is told it isn't its own.
+    #[test]
+    fn a_request_joined_is_not_the_callers_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(duolo_core::Paths::at(dir.path())).unwrap();
+        let target = engine.usage_target_of(&AgentKind("minimax".into()), "", false).unwrap();
+        let (cache, key) = (UsageCache::default(), key_of(&target));
+        let running = cache.lock().entry(key.clone()).or_default().request(Read::Automatic, Instant::now()).0.unwrap();
+        let joined = std::thread::scope(|scope| {
+            let (started, wait) = std::sync::mpsc::channel();
+            let (flight, cache, key, target) = (&running, &cache, &key, &target);
+            scope.spawn(move || {
+                flight.get_or_init(|| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                    cache.landed(key, target, flight, Ok(fetched(Instant::now())));
+                })
+            });
+            wait.recv().unwrap();
+            cache.ask_all(std::slice::from_ref(target)).pop().unwrap()
+        });
+        assert!(joined.0.windows.len() == 1 && !joined.1);
     }
 
     #[test]
