@@ -41,7 +41,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await pool?.end();
-  await admin(`drop database if exists ${dbName} with (force)`);
+  await admin(`drop database if exists ${dbName}`);
 });
 
 const date = (ago: number) => new Date(Date.now() - ago * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);

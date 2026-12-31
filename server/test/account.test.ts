@@ -50,7 +50,7 @@ beforeAll(async () => {
     await db.end();
     const admin = new pg.Client({ connectionString: ADMIN_URL });
     await admin.connect();
-    await admin.query(`drop database if exists ${dbName} with (force)`);
+    await admin.query(`drop database if exists ${dbName}`);
     await admin.end();
   };
 });

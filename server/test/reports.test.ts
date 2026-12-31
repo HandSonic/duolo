@@ -65,7 +65,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await db?.end();
-  await admin(`drop database if exists ${dbName} with (force)`);
+  await admin(`drop database if exists ${dbName}`);
 });
 
 beforeEach(async () => {

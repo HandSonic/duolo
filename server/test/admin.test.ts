@@ -43,7 +43,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await pool?.end();
-  await admin(`drop database if exists ${dbName} with (force)`);
+  await admin(`drop database if exists ${dbName}`);
 });
 
 async function signIn(email: string, code?: string) {
