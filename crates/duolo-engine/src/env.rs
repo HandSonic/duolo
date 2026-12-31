@@ -143,6 +143,7 @@ fn signed_in_as(agents: &Registry, plugin: &duolo_agent::Plugin, account: Option
     if plugin.uses_own_provider(&account, &set) {
         return Some(true);
     }
+    plugin.share_named_files(&account, &set);
     signed_in(OneShot { env_remove: agents.env_remove(), ..plugin.account_status_of(&account, &set)? })
 }
 
@@ -345,6 +346,14 @@ mod tests {
         assert!(excluded("antigravity", "/Applications/Antigravity IDE.app/Contents/Resources/app/bin/agy"));
         assert!(excluded("antigravity", "/usr/share/antigravity/bin/agy"));
         assert!(!excluded("antigravity", r"C:\Users\me\AppData\Local\agy\bin\agy.exe"));
+        // ZCode's desktop app, not its CLI from npm.
+        assert!(excluded("zcode", r"C:\Users\me\AppData\Local\Programs\ZCode\ZCode.exe"));
+        assert!(excluded("zcode", r"D:\Apps\ZCode\zcode.EXE"));
+        assert!(excluded("zcode", "/opt/ZCode/zcode"));
+        assert!(excluded("zcode", "/Applications/ZCode.app/Contents/MacOS/ZCode"));
+        assert!(!excluded("zcode", "/opt/homebrew/bin/zcode"));
+        assert!(!excluded("zcode", r"C:\Users\me\AppData\Roaming\npm\zcode.cmd"));
+        assert!(!excluded("zcode", "/home/me/.zcode/runtime/current/bin/zcode.mjs"));
     }
 
     /// A launcher can otherwise report a cached upgrade that the actual start flags disable.

@@ -41,6 +41,7 @@ const search = (value: string) => act(async () => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const shown = () => document.querySelector(".plugin-name")?.textContent;
+const refresh = () => act(async () => document.querySelector<HTMLButtonElement>(".plugin-toolbar .icon-btn")!.click());
 
 it.each(["result", "error"])("ignores a late %s from a previous catalog search", async (outcome) => {
   let finish!: () => void;
@@ -76,7 +77,7 @@ it("keeps a manual refresh ahead of a previous read for the same query", async (
     finish = () => resolve(view("Old"));
   }));
   await debounce();
-  await act(async () => document.querySelector<HTMLButtonElement>(".plugin-toolbar .icon-btn")!.click());
+  await refresh();
   expect(api.pluginCatalog).toHaveBeenLastCalledWith("", true);
   await act(async () => finish());
   expect(shown()).toBe("All");
@@ -84,22 +85,63 @@ it("keeps a manual refresh ahead of a previous read for the same query", async (
   expect(shown()).toBeUndefined();
 });
 
-it("shows refreshed catalog data for a search made during the download", async () => {
-  let version = "cached";
-  let finish!: () => void;
-  vi.mocked(api.pluginCatalog).mockImplementation(async (query) => view(query + " " + version));
+const searchDuringRefresh = async () => {
   await debounce();
+  let finish!: (result: CatalogView) => void;
   vi.mocked(api.pluginCatalog).mockImplementationOnce(() => new Promise((resolve) => {
-    finish = () => {
-      version = "fresh";
-      resolve(view("All fresh"));
-    };
+    finish = resolve;
   }));
-  await act(async () => document.querySelector<HTMLButtonElement>(".plugin-toolbar .icon-btn")!.click());
+  await refresh();
   await search("New");
   await debounce();
+  return finish;
+};
+
+it("shows refreshed catalog data for a search made during the download", async () => {
+  let version = "cached";
+  vi.mocked(api.pluginCatalog).mockImplementation(async (query) => view(query + " " + version));
+  const finish = await searchDuringRefresh();
   expect(shown()).toBe("New cached");
-  await act(async () => finish());
+  version = "fresh";
+  await act(async () => finish(view("All fresh")));
   expect(api.pluginCatalog).toHaveBeenLastCalledWith("New", false);
   expect(shown()).toBe("New fresh");
+});
+
+it.each([
+  { cached: 1, current: 1, warn: true },
+  { cached: 1, current: 2, warn: false },
+  { cached: null, current: null, warn: false },
+])("warns only when the new search uses the failed refresh's cache ($cached → $current)", async ({ cached, current, warn }) => {
+  const finish = await searchDuringRefresh();
+  const latest = view("New");
+  vi.mocked(api.pluginCatalog).mockResolvedValueOnce({ ...latest, entries: current == null ? [] : latest.entries, fetchedAt: current });
+  await act(async () => finish({ ...view("Old"), errors: ["offline"], fetchedAt: cached }));
+  expect(shown()).toBe(current == null ? undefined : "New");
+  expect(!!document.querySelector('[role="status"]')).toBe(warn);
+  expect(onError).not.toHaveBeenCalled();
+});
+
+it("drops the pending cache read and its warning when the search changes again", async () => {
+  const finish = await searchDuringRefresh();
+  let reply!: (result: CatalogView) => void;
+  vi.mocked(api.pluginCatalog).mockImplementationOnce(() => new Promise((resolve) => {
+    reply = resolve;
+  }));
+  await act(async () => finish({ ...view("Old"), errors: ["offline"] }));
+  await search("Newest");
+  await debounce();
+  await act(async () => reply(view("New")));
+  expect(shown()).toBe("Newest");
+  expect(document.querySelector('[role="status"]')).toBeNull();
+});
+
+it("reports a rejected refresh through onError and keeps the current results", async () => {
+  await debounce();
+  const error = new Error("catalog command failed");
+  vi.mocked(api.pluginCatalog).mockRejectedValueOnce(error);
+  await refresh();
+  expect(onError).toHaveBeenCalledWith(error);
+  expect(shown()).toBe("All");
+  expect(document.querySelector('[role="status"]')).toBeNull();
 });

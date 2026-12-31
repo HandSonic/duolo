@@ -173,6 +173,9 @@ pub enum UserError {
     /// go on with it.
     #[error("the session of task {task:?} is not known, so it was not started again")]
     WouldStartOver { task: String },
+    /// Starting the agent again would lose what is typed in its terminal and not sent.
+    #[error("something typed in the terminal of task {task:?} is not sent, so its agent was not started again")]
+    UnsentDraft { task: String },
     #[error("task not found")]
     TaskNotFound,
     #[error("the task is being closed")]
@@ -571,6 +574,7 @@ impl UserError {
             Self::TaskChanged => "taskChanged",
             Self::AccountChanged => "accountChanged",
             Self::WouldStartOver { .. } => "wouldStartOver",
+            Self::UnsentDraft { .. } => "unsentDraft",
             Self::TaskNotFound => "taskNotFound",
             Self::TaskClosing => "taskClosing",
             Self::Quitting => "quitting",
@@ -773,7 +777,7 @@ impl UserError {
                 params.insert("location", location.clone());
                 params.insert("detail", detail.clone());
             }
-            Self::WouldStartOver { task } => {
+            Self::WouldStartOver { task } | Self::UnsentDraft { task } => {
                 params.insert("task", task.clone());
             }
             Self::AcpNoBuild { agent } | Self::AcpNotListed { agent } | Self::ChooseAccount { agent } => {
@@ -1201,6 +1205,7 @@ mod tests {
             UserError::TaskChanged,
             UserError::AccountChanged,
             UserError::WouldStartOver { task: "a".into() },
+            UserError::UnsentDraft { task: "a".into() },
             UserError::HostDisconnected { host: "h".into() },
             UserError::HostNotResponding { host: "h".into() },
             UserError::HostOtherBuild { host: "h".into(), theirs: "1".into(), ours: "2".into() },

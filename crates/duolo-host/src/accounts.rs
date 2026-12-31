@@ -9,8 +9,8 @@ use anyhow::Result;
 use duolo_core::settings::AccountNote;
 use duolo_core::wire::{AccountOverview, AccountsOverview, AgentAccounts, ExtraUsageOverview, UsageWindowOverview};
 use duolo_core::AgentKind;
-use duolo_engine::usage::AccountUsage;
-use duolo_engine::{Account, AccountList, AccountStatus, UsageWindow};
+use duolo_engine::usage::{AccountUsage, UsageTarget};
+use duolo_engine::{Account, AccountList, AccountStatus};
 
 use crate::view::{self, ExtraUsageView, UsageView};
 use crate::HostState;
@@ -46,47 +46,20 @@ pub fn reset_usage_limit(host: &HostState, kind: &AgentKind, id: &str, token: bo
     }
 }
 
-/// What was known of an account's usage when an agent was opened to use one of its resets, by agent and account.
-pub type OpenResets = Mutex<HashMap<(AgentKind, String), AccountUsage>>;
-
-/// An agent opens for the user to use one of the account's resets there. Its usage is read in the background meanwhile,
-/// so how it was is noted now, for [`limit_reset_used`].
-pub fn limit_reset_opened(host: &HostState, kind: &AgentKind, id: &str) {
-    let Some(target) = host.engine().usage_target_of(kind, id, false) else { return };
-    let mut resets = host.resets.lock().unwrap_or_else(|p| p.into_inner());
-    resets.insert((kind.clone(), id.to_string()), host.usage.cached(&target));
-}
-
-/// The agent opened for a reset ([`limit_reset_opened`]) is done, or was interrupted: whether a credit was spent or
-/// usage returned meanwhile. What waits for the account then goes on.
-pub fn limit_reset_used(host: &HostState, kind: &AgentKind, id: &str) -> Result<bool> {
-    use duolo_core::UserError;
-    let target = host.engine().usage_target_of(kind, id, false).ok_or(UserError::AccountNotFound)?;
-    let opened = host.resets.lock().unwrap_or_else(|p| p.into_inner()).remove(&(kind.clone(), id.to_string()));
-    let Some(before) = opened else { return Ok(false) };
-    let usage = host.usage.force(&target);
-    if usage.problem.is_some() {
-        return Ok(false);
-    }
-    let changed = spent(before.reset_credits, usage.reset_credits) || fell(&before.windows, &usage.windows);
-    let available = !usage.windows.is_empty() && usage.windows.iter().all(|w| w.percent < 100.0);
-    // Closed without using one: what waits keeps its wait, rather than being refused again.
-    if available && changed {
-        duolo_engine::ops::limit_reset(&host.engine, kind, id);
-    }
-    Ok(changed)
-}
-
-/// Whether usage returned in a window between two readings: within a window it only grows, and one that is gone hasn't
-/// started again. Says so also where the number of resets isn't known, which is asked for only once a limit is used up.
-fn fell(before: &[UsageWindow], after: &[UsageWindow]) -> bool {
-    let now = |w: &UsageWindow| after.iter().find(|a| (a.minutes, &a.model) == (w.minutes, &w.model));
-    !after.is_empty() && before.iter().any(|w| now(w).map_or(0.0, |now| now.percent) < w.percent)
-}
-
-/// Whether a reset was used between two readings. A count that couldn't be read says nothing.
-fn spent(before: Option<u32>, after: Option<u32>) -> bool {
-    before.zip(after).is_some_and(|(before, after)| after < before)
+/// The usage of `targets`, in their order, which the user asked to be read again: an account that is back is used again,
+/// and what waits for it goes on. Not for a reading that only has to be new, as after a sign-in ([`UsageCache::force`]).
+///
+/// [`UsageCache::force`]: duolo_engine::usage::UsageCache::force
+pub fn refresh_usage(host: &HostState, targets: &[UsageTarget]) -> Vec<AccountUsage> {
+    let before = host.engine().known_out();
+    let read = host.usage.ask_all(targets).into_iter();
+    read.map(|(usage, asked)| {
+        if asked {
+            duolo_engine::ops::usage_read_again(&host.engine, &usage, &before);
+        }
+        usage
+    })
+    .collect()
 }
 
 /// An agent's accounts and whether each is signed in (settings → AI accounts).
@@ -435,41 +408,6 @@ mod tests {
 
         assert!(set_usage_keys(&host, &minimax, "", keys(&[("PATH", Some("x"))])).is_err(), "not one it declares");
         assert_eq!(duolo_engine::held::slow_calls(), before, "the store was used under the engine's lock");
-    }
-
-    #[test]
-    fn using_the_last_reset_counts() {
-        assert!(spent(Some(2), Some(1)) && spent(Some(1), Some(0)));
-        assert!(!spent(Some(1), Some(1)) && !spent(None, Some(1)) && !spent(Some(1), None), "not known is not used");
-    }
-
-    /// Before a limit is used up the number of resets isn't known, and the reading may be from before it was.
-    #[test]
-    fn a_reset_shows_in_the_usage_that_returned() {
-        let window = |minutes, percent| UsageWindow { minutes, percent, resets_at: None, model: None };
-        let opus = |percent| UsageWindow { model: Some("Opus".into()), ..window(10080, percent) };
-        let before = [window(300, 50.0), window(10080, 30.0), opus(20.0)];
-        assert!(fell(&before, &[window(300, 0.0), window(10080, 30.0), opus(20.0)]));
-        assert!(fell(&before, &[window(10080, 30.0), opus(20.0)]), "the 5 hours haven't started again");
-        // Another one is still used up.
-        assert!(fell(&[window(300, 100.0), window(10080, 100.0)], &[window(300, 0.0), window(10080, 100.0)]));
-        assert!(!fell(&before, &before) && !fell(&before, &[window(300, 51.0), window(10080, 30.0), opus(20.5)]));
-        assert!(!fell(&before, &[]) && !fell(&[], &before), "nothing to compare");
-    }
-
-    /// What was known as the agent opened is compared with, once, not what a reading in the background found since.
-    #[test]
-    fn a_reset_is_told_from_how_the_usage_was_when_the_agent_opened() {
-        let (_dir, host, _store) = host();
-        let claude = AgentKind("claude".into());
-        let noted = || host.resets.lock().unwrap().len();
-        limit_reset_opened(&host, &claude, "/gone");
-        assert_eq!(noted(), 0);
-        limit_reset_opened(&host, &claude, "");
-        limit_reset_opened(&host, &claude, "");
-        assert_eq!(noted(), 1);
-        assert!(limit_reset_used(&host, &claude, "/gone").is_err());
-        assert_eq!(noted(), 1, "another account's");
     }
 
     #[test]

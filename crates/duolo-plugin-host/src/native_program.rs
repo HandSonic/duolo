@@ -53,6 +53,7 @@ pub fn run_if_asked(
         let serve = args.get(3).is_some_and(|arg| arg == SERVE_ARG);
         errors::install(&paths, if serve { Program::Serve } else { program });
     }
+    duolo_plugin_api::native::tell_doing();
     serve(id, (entry.make)());
     Some(ExitCode::SUCCESS)
 }

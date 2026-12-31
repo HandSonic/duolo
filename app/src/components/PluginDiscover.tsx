@@ -31,18 +31,21 @@ export function PluginDiscover({
   const [botOn, setBotOn] = useState(false);
   useEffect(() => void api.dispatchEnabled().then(setBotOn, () => {}), []);
   // Refresh and install can finish after the search changes. Only the latest read for this query can update the list.
-  const read = useRef<((refresh?: boolean) => Promise<void>) | null>(null);
+  const read = useRef<((refresh?: boolean, fallback?: CatalogView) => Promise<void>) | null>(null);
   useEffect(() => {
     let revision = 0;
-    const load = async (refresh = false) => {
+    const load = async (refresh = false, fallback?: CatalogView) => {
       window.clearTimeout(timer);
       const request = ++revision;
       try {
         const next = await api.pluginCatalog(query, refresh);
-        if (request === revision) setView(next);
-        else if (refresh) {
+        if (request === revision) {
+          // A cache hit doesn't repeat the download error. Keep its warning only for the same fetch time.
+          const sameCache = fallback?.fetchedAt != null && fallback.fetchedAt === next.fetchedAt;
+          setView(sameCache && !next.errors.length ? { ...next, errors: fallback.errors } : next);
+        } else if (refresh) {
           // A newer search may have read the old index while the refresh was downloading.
-          await read.current?.();
+          await read.current?.(false, next);
         }
       } catch (err) {
         if (request === revision) onError(err);

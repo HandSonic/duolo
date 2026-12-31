@@ -44,7 +44,7 @@ it("discards an older response when the account is refreshed", async () => {
   const update = vi.fn();
   const poll = pollAccountUsage(5, update);
   await poll.refresh(true);
-  expect(read).toHaveBeenLastCalledWith(5, true);
+  expect(read).toHaveBeenLastCalledWith(5, true, false);
   reply(pending);
   await vi.advanceTimersByTimeAsync(500);
   expect(update.mock.calls).toEqual([[ready]]);
@@ -108,7 +108,7 @@ it("refreshing an account list updates the sidebar and other open list on its ho
   const details = pollAgentUsage("sample", 5, panel, vi.fn());
   await vi.advanceTimersByTimeAsync(0);
   await details.refresh(true);
-  expect(lists.mock.calls.filter(([, force]) => force)).toEqual([["sample", true, 5]]);
+  expect(lists.mock.calls.filter(([, force]) => force)).toEqual([["sample", true, 5, false]]);
   expect(sidebar).toHaveBeenLastCalledWith(newer);
   expect(settings).toHaveBeenLastCalledWith([newer]);
   expect(panel).toHaveBeenLastCalledWith([newer]);
@@ -123,7 +123,7 @@ it("an open settings list automatically reads the cache again", async () => {
   const poll = pollAgentUsage("sample", undefined, update, vi.fn());
   await vi.advanceTimersByTimeAsync(60_000);
   expect(update.mock.calls).toEqual([[[ready]], [[newer]]]);
-  expect(api.agentUsage).toHaveBeenLastCalledWith("sample", false, undefined);
+  expect(api.agentUsage).toHaveBeenLastCalledWith("sample", false, undefined, false);
   poll.stop();
 });
 

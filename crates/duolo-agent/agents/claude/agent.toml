@@ -52,10 +52,6 @@ sign_in_errors = ["authentication_failed"]
 own_key = { vars = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"], settings = "settings.json", setting = "apiKeyHelper", folder_settings = [".claude/settings.json", ".claude/settings.local.json"], declined = { var = "ANTHROPIC_API_KEY", file = ".claude.json", list = "/customApiKeyResponses/rejected" } }
 # 左下角的额度：读这个账号的 OAuth 令牌（只读、不刷新），查 /usage 用的同一个接口。
 usage = "claude"
-# Its usage-limit resets (Anthropic gives them now and then): Claude Code asks which one and confirms. The page is where
-# Anthropic's help says to use them (support.claude.com, "What is a limit reset?"); not every account has the command.
-reset_command = "/limit-reset"
-reset_page = "https://claude.ai/settings/usage"
 
 [start]
 mcp_http_args = ["--mcp-config", '{"mcpServers":{"{name}":{"type":"http","url":{url_json},"headers":{"Authorization":"Bearer ${DUOLO_TOOLS_SESSION}"}}}}']
@@ -69,6 +65,8 @@ session_id_args = ["--session-id", "{session}"]
 review_args = ["--permission-mode", "plan"]
 # Duolo 的补充说明（怎么用 `duolo` 命令建定时任务）追加到系统提示后面，不换掉 Claude Code 自己的。
 instructions_args = ["--append-system-prompt", "{instructions}"]
+# Reached a mock model from the terminal and in print mode on 2.1.40, 2.1.80, 2.1.113 and 2.1.345; 2.0.0 doesn't know it.
+instructions_by_file = { args = ["--append-system-prompt-file", "{file}"], since = "2.1.40" }
 # 不在启动时自己升级（升级由用户决定，也免得升级到一半换了界面）。
 # 打开"下一步建议"：回答完后把建议的下一句灰着写进输入框（Tab 采用），不然要等服务器分批放开。
 env = { DISABLE_AUTOUPDATER = "1", CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = "1" }

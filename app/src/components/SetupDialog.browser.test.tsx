@@ -114,7 +114,7 @@ describe("SetupDialog", () => {
 
     expect(environment.status).toBe("done");
     const reviewers = [...document.querySelectorAll(".review-body .menu-item")].map((item) => item.textContent ?? "");
-    expect(reviewers, "both independent reviewers are available").toHaveLength(2);
+    expect(reviewers, "both new reviewers are listed with the writer").toHaveLength(3);
     expect(reviewers.some((name) => name.includes("Reviewer B"))).toBe(true);
   });
 
@@ -509,32 +509,6 @@ it.each([
   expect(check).toHaveBeenCalledWith("inside", account);
   expect(document.querySelector(".setup-result .warn") === null).toBe(expected);
   expect(document.querySelector(".setup-result")).not.toBeNull();
-  await act(async () => root!.unmount());
-  root = null;
-  await settle();
-});
-
-it.each([true, false])("checks usage after an interrupted reset and closes only when the change is confirmed (%s)", async (changed) => {
-  mockIPC(() => undefined, { shouldMockEvents: true });
-  vi.spyOn(api, "agentPlugins").mockResolvedValue([
-    { id: "inside", name: "Inside", accounts: true, resetCommand: "/reset" } as Awaited<ReturnType<typeof api.agentPlugins>>[number],
-  ]);
-  await loadPlugins();
-  const checks = [agent("inside", "Inside", true)];
-  vi.spyOn(api, "setupStart").mockResolvedValue({ run: 1, account: null });
-  vi.spyOn(api, "setupStop").mockResolvedValue(undefined);
-  const refresh = vi.spyOn(api, "limitResetUsed").mockResolvedValue(changed);
-  const close = vi.fn();
-  root = createRoot(document.body.appendChild(document.createElement("div")));
-  await act(async () =>
-    root!.render(<SetupDialog agent={agentOptions(checks)[0]} step="limitReset" account="/accounts/2" checkEnv={async () => checks} onClose={close} />),
-  );
-  await settle();
-  await act(async () => emit("setup-exit", { run: 1, success: false }));
-  await settle();
-  expect(refresh).toHaveBeenCalledWith("inside", "/accounts/2");
-  expect(close).toHaveBeenCalledTimes(changed ? 1 : 0);
-  expect(document.querySelector(".setup-result .warn") === null).toBe(changed);
   await act(async () => root!.unmount());
   root = null;
   await settle();
